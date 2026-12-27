@@ -298,6 +298,16 @@ func (w *Worker) connectAndAuth(ctx context.Context) (*imapclient.Client, net.Co
 		_ = conn.Close()
 	}
 
+	// Wait for the server's initial "* OK" greeting before issuing LOGIN/AUTHENTICATE;
+	// strict servers such as QQ Mail (XMIMAP4Server) silently drop premature pipelined commands.
+	if err := client.WaitGreeting(); err != nil {
+		cleanupOnErr()
+		if ctx.Err() != nil {
+			return nil, nil, nil, false, ctx.Err()
+		}
+		return nil, nil, nil, false, fmt.Errorf("IMAP greeting failed: %w", err)
+	}
+
 	// Authenticate using password or OAuth2 XOAUTH2.
 	switch w.account.AuthType {
 	case config.AuthOAuthMicrosoft, config.AuthOAuthGoogle:
@@ -665,6 +675,10 @@ func TestConnection(ctx context.Context, acc config.EmailAccount, globalProxy st
 		_ = client.Close()
 		_ = conn.Close()
 	}()
+
+	if err := client.WaitGreeting(); err != nil {
+		return "", fmt.Errorf("等待 IMAP 服务器问候响应失败: %w", err)
+	}
 
 	switch acc.AuthType {
 	case config.AuthOAuthMicrosoft, config.AuthOAuthGoogle:

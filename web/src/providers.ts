@@ -5,11 +5,17 @@ export type AuthModeId = 'password' | 'oauth_microsoft' | 'oauth_google';
 export interface ProviderDomain {
   suffix: string;
   imapHost: string;
+  credentialUrl?: string;
 }
 
 export interface ProviderAuthMode {
   id: AuthModeId;
   label: string;
+}
+
+export interface CredentialLinkInfo {
+  label: string;
+  url: string;
 }
 
 export interface EmailProviderDef {
@@ -22,6 +28,7 @@ export interface EmailProviderDef {
   authModes: ProviderAuthMode[];
   passwordLabel?: string;
   passwordPlaceholder?: string;
+  credentialLink?: CredentialLinkInfo;
   sendImapId: boolean;
   showImapIdOption: boolean;
   tip: string;
@@ -40,6 +47,10 @@ export const EMAIL_PROVIDERS: EmailProviderDef[] = [
     authModes: [{ id: 'password', label: '客户端授权码' }],
     passwordLabel: 'QQ 邮箱 16 位授权码',
     passwordPlaceholder: '在 QQ 邮箱网页版 → 设置 → 账户中生成',
+    credentialLink: {
+      label: '打开 QQ 邮箱网页版',
+      url: 'https://mail.qq.com',
+    },
     sendImapId: false,
     showImapIdOption: false,
     tip: 'QQ 邮箱与 Foxmail 别名共用同一套 IMAP 服务, 请填入网页端生成的 16 位授权码 (非 QQ 密码).',
@@ -49,13 +60,17 @@ export const EMAIL_PROVIDERS: EmailProviderDef[] = [
     name: '网易邮箱',
     subtitle: '163 · 126 · yeah.net',
     domains: [
-      { suffix: '@163.com', imapHost: 'imap.163.com' },
-      { suffix: '@126.com', imapHost: 'imap.126.com' },
-      { suffix: '@yeah.net', imapHost: 'imap.yeah.net' },
+      { suffix: '@163.com', imapHost: 'imap.163.com', credentialUrl: 'https://mail.163.com' },
+      { suffix: '@126.com', imapHost: 'imap.126.com', credentialUrl: 'https://mail.126.com' },
+      { suffix: '@yeah.net', imapHost: 'imap.yeah.net', credentialUrl: 'https://mail.yeah.net' },
     ],
     authModes: [{ id: 'password', label: '客户端授权码' }],
     passwordLabel: '网易邮箱客户端授权码',
     passwordPlaceholder: '在网易邮箱网页版开启 IMAP/SMTP 后获取',
+    credentialLink: {
+      label: '打开网易邮箱网页版',
+      url: 'https://mail.163.com',
+    },
     sendImapId: true,
     showImapIdOption: true,
     tip: '切换后缀会自动联动对应的网易 IMAP 服务器, 并默认开启 IMAP ID 兼容, 避免 Unsafe Login 拦截.',
@@ -70,10 +85,14 @@ export const EMAIL_PROVIDERS: EmailProviderDef[] = [
       { id: 'oauth_google', label: 'Google OAuth2' },
     ],
     passwordLabel: 'Google 16 位应用专用密码',
-    passwordPlaceholder: '在 Google 账号安全性 → 两步验证中生成',
+    passwordPlaceholder: '粘贴 16 位应用专用密码 (含空格会自动清理)',
+    credentialLink: {
+      label: '前往获取应用专用密码',
+      url: 'https://myaccount.google.com/apppasswords',
+    },
     sendImapId: false,
     showImapIdOption: false,
-    tip: '国内网络请先在全局设置或下方填写代理; 推荐 16 位应用专用密码, 桌面与无头服务器通用且不过期.',
+    tip: '需先开启 Google 两步验证; Google 近年隐藏了设置页入口, 可直接点下方按钮跳转或复制链接到登录了 Gmail 的浏览器打开.',
   },
   {
     id: 'outlook',

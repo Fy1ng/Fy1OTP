@@ -96,6 +96,7 @@ export function App() {
   const [oauthFlow, setOAuthFlow] = useState<OAuthFlowStatus | null>(null);
   const [oauthBusy, setOAuthBusy] = useState(false);
   const [oauthCopied, setOAuthCopied] = useState(false);
+  const [oauthLinkCopied, setOAuthLinkCopied] = useState(false);
   const [oauthErr, setOAuthErr] = useState('');
 
   // Pairing & simulator state
@@ -638,6 +639,7 @@ export function App() {
     setOAuthMode(defaultMode);
     setOAuthFlow(null);
     setOAuthCopied(false);
+    setOAuthLinkCopied(false);
     setOAuthErr('');
     if (autoStart && acc.authType === 'oauth_microsoft') {
       await launchOAuthFlow(acc, defaultMode, acc.oauthClientId || '', '');
@@ -671,6 +673,16 @@ export function App() {
       // ignore clipboard errors; still open login URL
     }
     await openExternalURL(uri);
+  }
+
+  async function copyOAuthLink(uri: string) {
+    try {
+      await navigator.clipboard.writeText(uri);
+      setOAuthLinkCopied(true);
+      window.setTimeout(() => setOAuthLinkCopied(false), 2000);
+    } catch {
+      flashNotice('error', '复制链接失败, 请手动复制下方地址.');
+    }
   }
 
   async function handleGeneratePairing() {
@@ -1426,6 +1438,7 @@ export function App() {
           editingAccount={editingAccount}
           onClose={() => setAccountModalOpen(false)}
           onSubmitAccount={handleSubmitAccount}
+          onOpenExternalURL={openExternalURL}
         />
       )}
 
@@ -1549,6 +1562,27 @@ export function App() {
                           </>
                         )}
                       </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() =>
+                          void copyOAuthLink(
+                            oauthFlow.verificationUri || 'https://microsoft.com/devicelogin'
+                          )
+                        }
+                      >
+                        {oauthLinkCopied ? (
+                          <>
+                            <Check size={14} aria-hidden="true" />
+                            <span>已复制链接</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={14} aria-hidden="true" />
+                            <span>复制登录链接</span>
+                          </>
+                        )}
+                      </button>
                       <span className="field-hint" translate="no">
                         {oauthFlow.verificationUri}
                       </span>
@@ -1556,13 +1590,32 @@ export function App() {
                   </>
                 ) : (
                   oauthFlow.authUrl && (
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => void openExternalURL(oauthFlow.authUrl!)}
-                    >
-                      打开浏览器完成授权
-                    </button>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => void openExternalURL(oauthFlow.authUrl!)}
+                      >
+                        打开浏览器完成授权
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void copyOAuthLink(oauthFlow.authUrl!)}
+                      >
+                        {oauthLinkCopied ? (
+                          <>
+                            <Check size={14} aria-hidden="true" />
+                            <span>已复制链接</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={14} aria-hidden="true" />
+                            <span>复制授权链接</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   )
                 )}
                 <div className="field-hint" style={{ marginTop: 10 }}>

@@ -510,3 +510,191 @@ func TestWorkerCancelsPromptlyWhenIMAPServerHangsDuringLogin(t *testing.T) {
 	}
 }
 
+func TestWaitsForServerGreetingBeforeSendingLogin(t *testing.T) {
+	// Emulate QQ Mail's XMIMAP4Server: delays initial "* OK" greeting and silently drops
+	// any command pipelined by the client before the greeting is transmitted.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen strict imap: %v", err)
+	}
+	defer ln.Close()
+
+	var mu sync.Mutex
+	sawPremature := false
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				// Drain and discard any premature bytes sent during the 80ms pre-greeting window.
+				_ = conn.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+				discard := make([]byte, 512)
+				if n, _ := conn.Read(discard); n > 0 {
+					mu.Lock()
+					sawPremature = true
+					mu.Unlock()
+				}
+				_ = conn.SetReadDeadline(time.Time{})
+
+				_, _ = fmt.Fprint(conn, "* OK [CAPABILITY IMAP4 IMAP4rev1 ID AUTH=PLAIN AUTH=LOGIN] StrictQQMail Ready\r\n")
+				br := bufio.NewReader(conn)
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil {
+						return
+					}
+					line = strings.TrimRight(line, "\r\n")
+					parts := strings.SplitN(line, " ", 3)
+					if len(parts) < 2 {
+						continue
+					}
+					tag, cmd := parts[0], strings.ToUpper(parts[1])
+					switch cmd {
+					case "LOGIN":
+						_, _ = fmt.Fprintf(conn, "%s OK LOGIN completed\r\n", tag)
+					case "CAPABILITY":
+						_, _ = fmt.Fprint(conn, "* CAPABILITY IMAP4rev1 IDLE ID\r\n")
+						_, _ = fmt.Fprintf(conn, "%s OK CAPABILITY completed\r\n", tag)
+					case "EXAMINE":
+						_, _ = fmt.Fprint(conn, "* 0 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n")
+						_, _ = fmt.Fprintf(conn, "%s OK [READ-ONLY] EXAMINE completed\r\n", tag)
+					case "IDLE":
+						_, _ = fmt.Fprint(conn, "+ idling\r\n")
+						for {
+							l2, err := br.ReadString('\n')
+							if err != nil {
+								return
+							}
+							if strings.EqualFold(strings.TrimSpace(l2), "DONE") {
+								_, _ = fmt.Fprintf(conn, "%s OK IDLE terminated\r\n", tag)
+								break
+							}
+						}
+					case "LOGOUT":
+						_, _ = fmt.Fprintf(conn, "%s OK LOGOUT\r\n", tag)
+						return
+					default:
+						_, _ = fmt.Fprintf(conn, "%s OK\r\n", tag)
+					}
+				}
+			}(c)
+		}
+	}()
+
+	acc := config.EmailAccount{
+		ID:       "acc_strict_qq",
+		Version:  1,
+		Name:     "Strict QQ",
+		Email:    "123456@qq.com",
+		IMAPHost: "127.0.0.1",
+		IMAPPort: ln.Addr().(*net.TCPAddr).Port,
+		UseTLS:   false,
+		AuthType: config.AuthPassword,
+		Password: "authcode16chars",
+		Mailbox:  "INBOX",
+		Enabled:  true,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	msg, err := TestConnection(ctx, acc, "", nil, nil)
+	if err != nil {
+		t.Fatalf("TestConnection failed against strict greeting server: %v", err)
+	}
+	if !strings.Contains(msg, "IDLE") {
+		t.Fatalf("expected IDLE capability detected after LOGIN, got %q", msg)
+	}
+
+	// Also verify background Worker connects and enters IDLE without premature pipelining.
+	dir := t.TempDir()
+	t.Setenv("FY1OTP_MASTER_KEY", "strict-test-key")
+	cfgStore, err := config.OpenStore(dir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	_, err = cfgStore.Update(func(c *config.ServerConfig) error {
+		c.Accounts = []config.EmailAccount{acc}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Update config: %v", err)
+	}
+	otpStore := otp.NewStore(300, nil)
+	defer otpStore.Close()
+	idleReady := make(chan struct{}, 1)
+	mgr := NewManager(cfgStore, otpStore, nil, nil, func(st AccountStatus) {
+		if st.State == StateIdle {
+			select {
+			case idleReady <- struct{}{}:
+			default:
+			}
+		}
+	})
+	mgr.SyncFromConfig()
+	defer mgr.Stop()
+
+	select {
+	case <-idleReady:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("worker failed to reach IDLE on strict greeting server; status=%+v", mgr.StatusOf(acc.ID))
+	}
+
+	mu.Lock()
+	premature := sawPremature
+	mu.Unlock()
+	if premature {
+		t.Fatalf("client sent IMAP bytes before receiving server greeting")
+	}
+}
+
+func TestGreetingWaitRespectsContextCancel(t *testing.T) {
+	// Blackhole TCP listener that accepts connection and never sends a greeting.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen blackhole: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 64)
+				for {
+					if _, err := conn.Read(buf); err != nil {
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+
+	acc := config.EmailAccount{
+		Email:    "a@qq.com",
+		IMAPHost: "127.0.0.1",
+		IMAPPort: ln.Addr().(*net.TCPAddr).Port,
+		UseTLS:   false,
+		AuthType: config.AuthPassword,
+		Password: "pw",
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = TestConnection(ctx, acc, "", nil, nil)
+	if err == nil {
+		t.Fatalf("expected error from silent blackhole server")
+	}
+	if time.Since(start) > 1500*time.Millisecond {
+		t.Fatalf("greeting wait did not abort promptly on context cancel: elapsed=%v", time.Since(start))
+	}
+}
+
+

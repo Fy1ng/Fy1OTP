@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, ShieldCheck } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, ShieldCheck } from 'lucide-react';
 import {
   EMAIL_PROVIDERS,
   assembleEmail,
@@ -32,6 +32,7 @@ interface EmailAccountModalProps {
   editingAccount: EmailAccount | null;
   onClose: () => void;
   onSubmitAccount: (payload: AccountFormPayload, editingId?: string) => Promise<void>;
+  onOpenExternalURL: (url: string) => void | Promise<void>;
 }
 
 const AUTH_MODE_LABELS: Record<AuthModeId, string> = {
@@ -44,6 +45,7 @@ export function EmailAccountModal({
   editingAccount,
   onClose,
   onSubmitAccount,
+  onOpenExternalURL,
 }: EmailAccountModalProps) {
   const isEdit = Boolean(editingAccount);
 
@@ -84,6 +86,7 @@ export function EmailAccountModal({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [credLinkCopied, setCredLinkCopied] = useState(false);
 
   const modalRef = useRef<HTMLDivElement | null>(null);
   const emailInputRef = useRef<HTMLInputElement | null>(null);
@@ -94,6 +97,7 @@ export function EmailAccountModal({
   const isComposingRef = useRef(false);
   const justPastedRef = useRef(false);
   const splitSeqRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
   const localInputRef = useRef(initialSplit.localPart);
 
   function updateLocalInput(next: string) {
@@ -109,6 +113,9 @@ export function EmailAccountModal({
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     return () => {
       cancelPendingSplit();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
       if (opener && opener.isConnected) {
         opener.focus();
       }
@@ -148,6 +155,7 @@ export function EmailAccountModal({
     setSendImapId(p.sendImapId);
     setAdvancedOpen(false);
     setFormError('');
+    setCredLinkCopied(false);
   }
 
   function backToStep1() {
@@ -158,6 +166,7 @@ export function EmailAccountModal({
     setStep(1);
     setProvider(null);
     setFormError('');
+    setCredLinkCopied(false);
   }
 
   function syncDomainFromValue(rawValue: string) {
@@ -240,6 +249,7 @@ export function EmailAccountModal({
     cancelPendingSplit();
     setDomainIdx(idx);
     setImapHost(provider.domains[idx].imapHost);
+    setCredLinkCopied(false);
     const parsed = splitEmailForProvider(localInputRef.current, provider);
     if (parsed.matched) {
       updateLocalInput(parsed.localPart);
@@ -262,6 +272,41 @@ export function EmailAccountModal({
   const showSuffixMode = Boolean(provider && provider.domains.length > 0 && !freeEmailOverride);
   const showAliasDropdown = Boolean(showSuffixMode && provider && provider.domains.length > 1);
   const showStaticSuffix = Boolean(showSuffixMode && provider && provider.domains.length === 1);
+
+  const activeCredentialLink = useMemo(() => {
+    if (!provider || authType !== 'password' || !provider.credentialLink) return null;
+    const domainUrl = provider.domains[domainIdx]?.credentialUrl;
+    const url = domainUrl || provider.credentialLink.url;
+    return {
+      label: provider.credentialLink.label,
+      url,
+      displayUrl: url.replace(/^https?:\/\//, ''),
+    };
+  }, [provider, authType, domainIdx]);
+
+  async function copyCredentialLink(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = url;
+      ta.setAttribute('readonly', 'true');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCredLinkCopied(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCredLinkCopied(false);
+      copyTimerRef.current = null;
+    }, 2000);
+  }
 
   const submitLabel = useMemo(() => {
     if (saving) return '保存中…';
@@ -310,6 +355,14 @@ export function EmailAccountModal({
     setFormError('');
     setSaving(true);
     try {
+      let normalizedPassword = password;
+      if (
+        provider.id === 'gmail' &&
+        authType === 'password' &&
+        /^[a-zA-Z]{4}(?:\s+[a-zA-Z]{4}){3}$/.test(password.trim())
+      ) {
+        normalizedPassword = password.replace(/\s+/g, '');
+      }
       await onSubmitAccount(
         {
           name: name.trim() || finalEmail,
@@ -319,7 +372,7 @@ export function EmailAccountModal({
           imapPort: Number(imapPort) || 993,
           useTls,
           authType,
-          password,
+          password: normalizedPassword,
           mailbox: mailbox.trim() || 'INBOX',
           sendImapId,
           proxyUrl: proxyUrl.trim(),
@@ -541,6 +594,44 @@ export function EmailAccountModal({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                   />
+                  {activeCredentialLink && (
+                    <div className="cred-link-row">
+                      <button
+                        type="button"
+                        id="acc-open-cred-url"
+                        className="btn btn-sm"
+                        onClick={() => void onOpenExternalURL(activeCredentialLink.url)}
+                      >
+                        <ExternalLink size={13} aria-hidden="true" />
+                        <span>{activeCredentialLink.label}</span>
+                      </button>
+                      <button
+                        type="button"
+                        id="acc-copy-cred-url"
+                        className="btn btn-sm"
+                        onClick={() => void copyCredentialLink(activeCredentialLink.url)}
+                      >
+                        {credLinkCopied ? (
+                          <>
+                            <Check size={13} aria-hidden="true" />
+                            <span>已复制链接</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={13} aria-hidden="true" />
+                            <span>复制链接</span>
+                          </>
+                        )}
+                      </button>
+                      <span
+                        className="cred-link-url"
+                        translate="no"
+                        title={activeCredentialLink.url}
+                      >
+                        {activeCredentialLink.displayUrl}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
 
