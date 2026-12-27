@@ -18,6 +18,9 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { APIError, api, wsURL } from './api';
+import { CustomSelect } from './components/CustomSelect';
+import { EmailAccountModal, type AccountFormPayload } from './components/EmailAccountModal';
+import { ProviderLogo } from './components/ProviderLogos';
 import type {
   AccountStatus,
   DesktopBootstrap,
@@ -33,73 +36,6 @@ import type {
 
 type Tab = 'otps' | 'accounts' | 'pairing' | 'settings';
 type ConnState = 'connecting' | 'connected' | 'disconnected' | 'auth_required';
-
-interface EmailPreset {
-  id: string;
-  label: string;
-  imapHost: string;
-  imapPort: number;
-  authType: 'password' | 'oauth_microsoft' | 'oauth_google';
-  sendImapId: boolean;
-  hint: string;
-}
-
-const EMAIL_PRESETS: EmailPreset[] = [
-  {
-    id: 'qq',
-    label: 'QQ 邮箱',
-    imapHost: 'imap.qq.com',
-    imapPort: 993,
-    authType: 'password',
-    sendImapId: false,
-    hint: '需在 QQ 邮箱网页端设置中开启 IMAP 并使用 16 位授权码 (非登录密码).',
-  },
-  {
-    id: '163',
-    label: '网易 163',
-    imapHost: 'imap.163.com',
-    imapPort: 993,
-    authType: 'password',
-    sendImapId: true,
-    hint: '已自动勾选发送 IMAP ID 以避免网易 Unsafe Login 拦截, 需填授权码.',
-  },
-  {
-    id: 'gmail',
-    label: 'Gmail',
-    imapHost: 'imap.gmail.com',
-    imapPort: 993,
-    authType: 'password',
-    sendImapId: false,
-    hint: '推荐开启两步验证后填 16 位应用专用密码; 国内环境请在设置中配置代理.',
-  },
-  {
-    id: 'outlook',
-    label: 'Outlook 个人版',
-    imapHost: 'outlook.office365.com',
-    imapPort: 993,
-    authType: 'oauth_microsoft',
-    sendImapId: false,
-    hint: '已内置微软默认应用 ID, 填写邮箱地址后点「保存并立即授权」, 按提示输入设备码登录即可.',
-  },
-  {
-    id: 'm365_edu',
-    label: 'M365 教育邮箱',
-    imapHost: 'outlook.office365.com',
-    imapPort: 993,
-    authType: 'oauth_microsoft',
-    sendImapId: false,
-    hint: '适用于微软 365 托管的高校邮箱, 已内置默认应用 ID, 填好邮箱点「保存并立即授权」即可.',
-  },
-  {
-    id: 'custom',
-    label: '高校 / 自建邮箱',
-    imapHost: '',
-    imapPort: 993,
-    authType: 'password',
-    sendImapId: false,
-    hint: '填写学校或自建邮局的 IMAP 服务器地址、端口与邮箱密码/客户端授权码.',
-  },
-];
 
 function stateLabel(st?: WorkerState): { text: string; cls: string } {
   switch (st) {
@@ -149,22 +85,6 @@ export function App() {
   // Account modal state
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<EmailAccount | null>(null);
-  const [accForm, setAccForm] = useState({
-    name: '',
-    provider: 'qq',
-    email: '',
-    imapHost: 'imap.qq.com',
-    imapPort: 993,
-    useTls: true,
-    authType: 'password' as 'password' | 'oauth_microsoft' | 'oauth_google',
-    password: '',
-    mailbox: 'INBOX',
-    sendImapId: false,
-    proxyUrl: '',
-    oauthClientId: '',
-    enabled: true,
-  });
-  const [accFormError, setAccFormError] = useState('');
   const [testingId, setTestingId] = useState('');
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }>>({});
 
@@ -280,16 +200,17 @@ export function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  // Escape closes active modal.
+  // Escape closes active modal unless already handled by an open popover/dropdown.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === 'Escape') {
         setAccountModalOpen(false);
         setOAuthAccount(null);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
   }, []);
 
   const loadAll = useCallback(async (expectedEpoch?: number) => {
@@ -618,87 +539,26 @@ export function App() {
 
   function openNewAccountModal() {
     setEditingAccount(null);
-    setAccFormError('');
-    applyPreset(EMAIL_PRESETS[0]);
     setAccountModalOpen(true);
   }
 
   function openEditAccountModal(acc: EmailAccount) {
     setEditingAccount(acc);
-    setAccFormError('');
-    setAccForm({
-      name: acc.name,
-      provider: acc.provider || 'custom',
-      email: acc.email,
-      imapHost: acc.imapHost,
-      imapPort: acc.imapPort,
-      useTls: acc.useTls,
-      authType: acc.authType,
-      password: '',
-      mailbox: acc.mailbox || 'INBOX',
-      sendImapId: acc.sendImapId,
-      proxyUrl: acc.proxyUrl || '',
-      oauthClientId: acc.oauthClientId || '',
-      enabled: acc.enabled,
-    });
     setAccountModalOpen(true);
   }
 
-  function applyPreset(p: EmailPreset) {
-    setAccForm((prev) => ({
-      ...prev,
-      provider: p.id,
-      imapHost: p.imapHost,
-      imapPort: p.imapPort,
-      authType: p.authType,
-      sendImapId: p.sendImapId,
-    }));
-  }
+  async function handleSubmitAccount(payload: AccountFormPayload, editingId?: string) {
+    const savedAcc = editingId
+      ? await api.updateAccount(editingId, payload)
+      : await api.createAccount(payload);
+    setAccountModalOpen(false);
+    await loadAll();
 
-  async function handleSaveAccount(e: React.FormEvent) {
-    e.preventDefault();
-    if (!accForm.email.trim() || !accForm.imapHost.trim()) {
-      setAccFormError('请填写邮箱地址与 IMAP 服务器地址');
-      return;
-    }
-    if (!editingAccount && accForm.authType === 'password' && !accForm.password.trim()) {
-      setAccFormError('密码/授权码模式下请填写密码或客户端授权码');
-      return;
-    }
-    setAccFormError('');
-    try {
-      const payload = {
-        name: accForm.name.trim() || accForm.email.trim(),
-        provider: accForm.provider,
-        email: accForm.email.trim(),
-        imapHost: accForm.imapHost.trim(),
-        imapPort: Number(accForm.imapPort) || 993,
-        useTls: accForm.useTls,
-        authType: accForm.authType,
-        password: accForm.password,
-        mailbox: accForm.mailbox.trim() || 'INBOX',
-        sendImapId: accForm.sendImapId,
-        proxyUrl: accForm.proxyUrl.trim(),
-        oauthClientId: accForm.oauthClientId.trim(),
-        enabled: accForm.enabled,
-      };
-      let savedAcc: EmailAccount;
-      if (editingAccount) {
-        savedAcc = await api.updateAccount(editingAccount.id, payload);
-      } else {
-        savedAcc = await api.createAccount(payload);
-      }
-      setAccountModalOpen(false);
-      await loadAll();
-
-      const needsOAuth = savedAcc.authType !== 'password' && !savedAcc.hasOAuthToken;
-      if (needsOAuth) {
-        void openOAuthModal(savedAcc, savedAcc.authType === 'oauth_microsoft');
-      } else {
-        flashNotice('success', editingAccount ? '邮箱账号已更新并重启监听.' : '邮箱账号已添加并开始监听.');
-      }
-    } catch (err) {
-      setAccFormError(err instanceof Error ? err.message : '保存失败');
+    const needsOAuth = savedAcc.authType !== 'password' && !savedAcc.hasOAuthToken;
+    if (needsOAuth) {
+      void openOAuthModal(savedAcc, savedAcc.authType === 'oauth_microsoft');
+    } else {
+      flashNotice('success', editingId ? '邮箱账号已更新并重启监听.' : '邮箱账号已添加并开始监听.');
     }
   }
 
@@ -942,7 +802,6 @@ export function App() {
     );
   }
 
-  const currentPreset = EMAIL_PRESETS.find((p) => p.id === accForm.provider);
   const wsStatusText =
     connState === 'connected'
       ? '实时连接正常'
@@ -1198,6 +1057,7 @@ export function App() {
                       <div key={acc.id} className="account-row">
                         <div className="account-info">
                           <div className="account-title">
+                            <ProviderLogo provider={acc.provider} size={22} />
                             <span>{acc.name}</span>
                             <span className={`pill ${st.cls}`}>{st.text}</span>
                             {acc.authType !== 'password' && (
@@ -1342,14 +1202,16 @@ export function App() {
                 <div className="form-grid">
                   <div className="field">
                     <label htmlFor="sim-channel">来源渠道</label>
-                    <select
+                    <CustomSelect
                       id="sim-channel"
+                      ariaLabel="来源渠道"
                       value={simChannel}
-                      onChange={(e) => setSimChannel(e.target.value as 'sms' | 'email')}
-                    >
-                      <option value="sms">手机短信</option>
-                      <option value="email">电子邮件</option>
-                    </select>
+                      options={[
+                        { value: 'sms', label: '手机短信' },
+                        { value: 'email', label: '电子邮件' },
+                      ]}
+                      onChange={(val) => setSimChannel(val as 'sms' | 'email')}
+                    />
                   </div>
                   <div className="field">
                     <label htmlFor="sim-sender">发件号码 / 邮箱</label>
@@ -1394,16 +1256,18 @@ export function App() {
                   <div className="form-grid">
                     <div className="field">
                       <label htmlFor="desk-mode">运行模式</label>
-                      <select
+                      <CustomSelect
                         id="desk-mode"
+                        ariaLabel="运行模式"
                         value={desktopForm.mode}
-                        onChange={(e) =>
-                          setDesktopForm((prev) => ({ ...prev, mode: e.target.value as 'local' | 'remote' }))
+                        options={[
+                          { value: 'local', label: '本机独立运行 (内嵌后台核心)' },
+                          { value: 'remote', label: '远程控制面板 (连接家庭主机 / 无头服务)' },
+                        ]}
+                        onChange={(val) =>
+                          setDesktopForm((prev) => ({ ...prev, mode: val as 'local' | 'remote' }))
                         }
-                      >
-                        <option value="local">本机独立运行 (内嵌后台核心)</option>
-                        <option value="remote">远程控制面板 (连接家庭主机 / 无头服务)</option>
-                      </select>
+                      />
                     </div>
                     {desktopForm.mode === 'remote' && (
                       <>
@@ -1556,197 +1420,30 @@ export function App() {
         </main>
       </div>
 
-      {/* Add / Edit Account Modal */}
+      {/* Add / Edit Account Modal (2-step provider wizard) */}
       {accountModalOpen && (
-        <div className="modal-backdrop" onClick={() => setAccountModalOpen(false)}>
-          <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleSaveAccount}>
-            <div className="card-header">
-              <h3 className="card-title">{editingAccount ? '编辑邮箱账号' : '添加邮箱监听'}</h3>
-            </div>
-
-            {!editingAccount && (
-              <div className="preset-row">
-                {EMAIL_PRESETS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`btn ${accForm.provider === p.id ? 'btn-primary' : ''}`}
-                    onClick={() => applyPreset(p)}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {currentPreset && (
-              <div className="banner info" style={{ marginBottom: 14 }}>
-                <span>{currentPreset.hint}</span>
-              </div>
-            )}
-
-            <div className="form-grid">
-              <div className="field">
-                <label htmlFor="acc-name">显示名称</label>
-                <input
-                  id="acc-name"
-                  type="text"
-                  placeholder="例如: 个人 Gmail / 学校邮箱"
-                  value={accForm.name}
-                  onChange={(e) => setAccForm((p) => ({ ...p, name: e.target.value }))}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="acc-email">邮箱地址</label>
-                <input
-                  id="acc-email"
-                  type="email"
-                  placeholder="name@example.com"
-                  value={accForm.email}
-                  onChange={(e) => setAccForm((p) => ({ ...p, email: e.target.value }))}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="acc-host">IMAP 服务器</label>
-                <input
-                  id="acc-host"
-                  type="text"
-                  placeholder="imap.example.com"
-                  value={accForm.imapHost}
-                  onChange={(e) => setAccForm((p) => ({ ...p, imapHost: e.target.value }))}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="acc-port">IMAP 端口</label>
-                <input
-                  id="acc-port"
-                  type="number"
-                  value={accForm.imapPort}
-                  onChange={(e) => setAccForm((p) => ({ ...p, imapPort: Number(e.target.value) || 993 }))}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="acc-auth">认证方式</label>
-                <select
-                  id="acc-auth"
-                  value={accForm.authType}
-                  onChange={(e) =>
-                    setAccForm((p) => ({
-                      ...p,
-                      authType: e.target.value as 'password' | 'oauth_microsoft' | 'oauth_google',
-                    }))
-                  }
-                >
-                  <option value="password">密码 / 客户端授权码</option>
-                  <option value="oauth_microsoft">微软 OAuth2</option>
-                  <option value="oauth_google">Google OAuth2</option>
-                </select>
-              </div>
-              {accForm.authType === 'password' ? (
-                <div className="field">
-                  <label htmlFor="acc-pass">
-                    授权码 / 密码 {editingAccount?.hasPassword ? '(留空保持原密钥)' : ''}
-                  </label>
-                  <input
-                    id="acc-pass"
-                    type="password"
-                    placeholder="填写邮箱授权码或应用专用密码"
-                    value={accForm.password}
-                    onChange={(e) => setAccForm((p) => ({ ...p, password: e.target.value }))}
-                  />
-                </div>
-              ) : accForm.authType === 'oauth_microsoft' ? (
-                <div className="field">
-                  <label htmlFor="acc-cid">自定义 Client ID (可选)</label>
-                  <input
-                    id="acc-cid"
-                    type="text"
-                    placeholder="已内置默认应用 ID, 留空即可"
-                    value={accForm.oauthClientId}
-                    onChange={(e) => setAccForm((p) => ({ ...p, oauthClientId: e.target.value }))}
-                  />
-                </div>
-              ) : (
-                <div className="field">
-                  <label htmlFor="acc-cid">Google Client ID</label>
-                  <input
-                    id="acc-cid"
-                    type="text"
-                    placeholder="粘贴 Google Cloud 桌面应用 ID"
-                    value={accForm.oauthClientId}
-                    onChange={(e) => setAccForm((p) => ({ ...p, oauthClientId: e.target.value }))}
-                  />
-                </div>
-              )}
-              <div className="field">
-                <label htmlFor="acc-proxy">单独代理 (留空继承全局代理)</label>
-                <input
-                  id="acc-proxy"
-                  type="text"
-                  placeholder="http://127.0.0.1:7890"
-                  value={accForm.proxyUrl}
-                  onChange={(e) => setAccForm((p) => ({ ...p, proxyUrl: e.target.value }))}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="acc-mailbox">监听文件夹</label>
-                <input
-                  id="acc-mailbox"
-                  type="text"
-                  value={accForm.mailbox}
-                  onChange={(e) => setAccForm((p) => ({ ...p, mailbox: e.target.value }))}
-                />
-              </div>
-              <div className="field full" style={{ flexDirection: 'row', gap: 18, flexWrap: 'wrap' }}>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={accForm.useTls}
-                    onChange={(e) => setAccForm((p) => ({ ...p, useTls: e.target.checked }))}
-                  />
-                  <span>使用 TLS 加密连接 (端口 993)</span>
-                </label>
-                {(accForm.provider === '163' || accForm.provider === 'custom' || accForm.sendImapId) && (
-                  <label className="checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={accForm.sendImapId}
-                      onChange={(e) => setAccForm((p) => ({ ...p, sendImapId: e.target.checked }))}
-                    />
-                    <span>发送 IMAP ID (网易 163/126 必需)</span>
-                  </label>
-                )}
-              </div>
-            </div>
-
-            {accFormError && (
-              <div className="banner error" style={{ marginTop: 12 }}>
-                <span>{accFormError}</span>
-              </div>
-            )}
-
-            <div className="modal-actions">
-              <button type="button" className="btn" onClick={() => setAccountModalOpen(false)}>
-                取消
-              </button>
-              <button type="submit" className="btn btn-primary">
-                {accForm.authType !== 'password' && (!editingAccount || !editingAccount.hasOAuthToken)
-                  ? '保存并立即授权'
-                  : editingAccount
-                    ? '保存修改'
-                    : '添加并启动监听'}
-              </button>
-            </div>
-          </form>
-        </div>
+        <EmailAccountModal
+          editingAccount={editingAccount}
+          onClose={() => setAccountModalOpen(false)}
+          onSubmitAccount={handleSubmitAccount}
+        />
       )}
 
       {/* OAuth2 Authorization Modal */}
       {oauthAccount && (
         <div className="modal-backdrop" onClick={() => setOAuthAccount(null)}>
-          <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleStartOAuth}>
+          <form
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="oauth-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleStartOAuth}
+          >
             <div className="card-header">
-              <h3 className="card-title">OAuth2 授权 · {oauthAccount.email}</h3>
+              <h3 id="oauth-modal-title" className="card-title">
+                OAuth2 授权 · {oauthAccount.email}
+              </h3>
             </div>
 
             {oauthCaps
@@ -1768,14 +1465,16 @@ export function App() {
                 <div className="form-grid" style={{ marginTop: 10 }}>
                   <div className="field full">
                     <label htmlFor="oa-mode">授权方式</label>
-                    <select
+                    <CustomSelect
                       id="oa-mode"
+                      ariaLabel="授权方式"
                       value={oauthMode}
-                      onChange={(e) => setOAuthMode(e.target.value as 'pkce_loopback' | 'device_code')}
-                    >
-                      <option value="device_code">设备码授权 (局域网与桌面端通用)</option>
-                      <option value="pkce_loopback">本机浏览器回调</option>
-                    </select>
+                      options={[
+                        { value: 'device_code', label: '设备码授权 (局域网与桌面端通用)' },
+                        { value: 'pkce_loopback', label: '本机浏览器回调' },
+                      ]}
+                      onChange={(val) => setOAuthMode(val as 'pkce_loopback' | 'device_code')}
+                    />
                   </div>
                   <div className="field full">
                     <label htmlFor="oa-cid">自定义 Client ID (留空使用内置默认值)</label>
