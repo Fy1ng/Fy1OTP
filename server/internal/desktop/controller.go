@@ -29,6 +29,7 @@ type Controller struct {
 	webFS      fs.FS
 	prefsStore *config.DesktopPrefsStore
 	onNewOTP   func(otp.Entry)
+	openURL    func(string) error
 
 	modeMu        sync.Mutex // serializes mode/target transitions and start/stop reconciliation
 	mu            sync.Mutex
@@ -80,6 +81,13 @@ func NewController(dataDir string, webFS fs.FS, onNewOTP func(otp.Entry)) (*Cont
 		c.mu.Unlock()
 	}
 	return c, nil
+}
+
+// SetOpenURLHandler registers the native desktop browser opener (e.g. Wails app.Browser.OpenURL).
+func (c *Controller) SetOpenURLHandler(fn func(string) error) {
+	c.mu.Lock()
+	c.openURL = fn
+	c.mu.Unlock()
 }
 
 // BridgeURL returns the loopback HTTP URL the Wails WebView loads directly.
@@ -281,10 +289,39 @@ func (c *Controller) bridgeHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_desktop/bootstrap", c.handleBootstrap)
 	mux.HandleFunc("PUT /_desktop/prefs", c.handleUpdatePrefs)
+	mux.HandleFunc("POST /_desktop/open-url", c.handleOpenURL)
 	mux.HandleFunc("/api/", c.handleProxyOrLocal)
 	mux.HandleFunc("/ws", c.handleWSProxyOrLocal)
 	mux.Handle("/", c.staticUIHandler())
 	return mux
+}
+
+func (c *Controller) handleOpenURL(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+		writeBridgeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	u, err := url.Parse(strings.TrimSpace(body.URL))
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		writeBridgeErr(w, http.StatusBadRequest, "only https URLs are allowed")
+		return
+	}
+	c.mu.Lock()
+	opener := c.openURL
+	c.mu.Unlock()
+	if opener == nil {
+		writeBridgeErr(w, http.StatusNotImplemented, "browser opener unavailable")
+		return
+	}
+	if err := opener(u.String()); err != nil {
+		writeBridgeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"opened": true})
 }
 
 func (c *Controller) handleBootstrap(w http.ResponseWriter, r *http.Request) {

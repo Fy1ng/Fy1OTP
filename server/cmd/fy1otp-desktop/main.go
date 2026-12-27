@@ -157,6 +157,7 @@ func main() {
 			ctrl.Close()
 		},
 	})
+	ctrl.SetOpenURLHandler(app.Browser.OpenURL)
 
 	t := app.SystemTray.New()
 	trayMu.Lock()

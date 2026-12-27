@@ -250,5 +250,51 @@ func TestPartialAccountUpdatePreservesProxyAndOAuthClientID(t *testing.T) {
 	if updated.ProxyURL != "http://127.0.0.1:7890" || updated.OAuthClientID != "client-abc-123" || !updated.SendIMAPID {
 		t.Fatalf("partial update wiped fields: %+v", updated)
 	}
+
+	// Newly created OAuth account with no token must start paused (enabled=false) so it does not spam auth_error.
+	createOAuth := `{
+		"name":"Outlook Personal",
+		"provider":"outlook",
+		"email":"test@outlook.com",
+		"imapHost":"outlook.office365.com",
+		"imapPort":993,
+		"authType":"oauth_microsoft",
+		"enabled":true
+	}`
+	rOA, err := http.Post(ts.URL+"/api/v1/accounts", "application/json", strings.NewReader(createOAuth))
+	if err != nil || rOA.StatusCode != http.StatusCreated {
+		t.Fatalf("create oauth account failed: err=%v resp=%v", err, rOA)
+	}
+	var oaAcc struct {
+		Enabled bool `json:"enabled"`
+	}
+	_ = json.NewDecoder(rOA.Body).Decode(&oaAcc)
+	rOA.Body.Close()
+	if oaAcc.Enabled {
+		t.Fatalf("newly created OAuth account without token must stay disabled until OAuth completes")
+	}
+
+	// Verify /api/v1/oauth/providers reports built-in default Microsoft client ID.
+	rCaps, err := http.Get(ts.URL + "/api/v1/oauth/providers")
+	if err != nil || rCaps.StatusCode != http.StatusOK {
+		t.Fatalf("get oauth providers failed: err=%v resp=%v", err, rCaps)
+	}
+	var capsResp struct {
+		Providers []struct {
+			Provider           string `json:"provider"`
+			HasDefaultClientID bool   `json:"hasDefaultClientId"`
+		} `json:"providers"`
+	}
+	_ = json.NewDecoder(rCaps.Body).Decode(&capsResp)
+	rCaps.Body.Close()
+	msHasDefault := false
+	for _, p := range capsResp.Providers {
+		if p.Provider == "microsoft" && p.HasDefaultClientID {
+			msHasDefault = true
+		}
+	}
+	if !msHasDefault {
+		t.Fatalf("expected microsoft provider hasDefaultClientId=true, got %+v", capsResp.Providers)
+	}
 }
 

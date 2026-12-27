@@ -824,6 +824,11 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	if authType == "" {
 		authType = config.AuthPassword
 	}
+	// Newly created OAuth accounts have no token yet; stay paused until OAuth completes
+	// (which automatically enables the account) so the worker doesn't flash a spurious auth_error.
+	if authType != config.AuthPassword {
+		enabled = false
+	}
 	sendID := false
 	if p.SendIMAPID != nil {
 		sendID = *p.SendIMAPID

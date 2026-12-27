@@ -21,19 +21,35 @@ const (
 	ProviderMicrosoft = "microsoft"
 	ProviderGoogle    = "google"
 
+	// DefaultMicrosoftClientID is Fy1OTP's built-in public multi-tenant + personal Microsoft client ID
+	// (no secret required; supports Outlook.com personal and Microsoft 365 school/work accounts).
+	DefaultMicrosoftClientID = "0c791fc4-831c-4fe7-9df9-3d5e6ea3e003"
+
 	// Microsoft Outlook.com & M365 IMAP OAuth2 scopes
 	MicrosoftIMAPScope = "offline_access https://outlook.office.com/IMAP.AccessAsUser.All"
 	// Google Gmail IMAP OAuth2 scope
 	GoogleIMAPScope = "https://mail.google.com/"
 )
 
+// EffectiveClientID returns customID if provided, otherwise falls back to the built-in public client ID.
+func EffectiveClientID(provider, customID string) string {
+	if id := strings.TrimSpace(customID); id != "" {
+		return id
+	}
+	if strings.EqualFold(strings.TrimSpace(provider), ProviderMicrosoft) {
+		return DefaultMicrosoftClientID
+	}
+	return ""
+}
+
 // ProviderCapabilities describes what OAuth flows are viable in the current deployment mode.
 type ProviderCapabilities struct {
-	Provider       string `json:"provider"`
-	LoopbackPKCE   bool   `json:"loopbackPkce"`
-	DeviceCodeFlow bool   `json:"deviceCodeFlow"`
-	Recommended    string `json:"recommended"`
-	Notice         string `json:"notice"`
+	Provider           string `json:"provider"`
+	LoopbackPKCE       bool   `json:"loopbackPkce"`
+	DeviceCodeFlow     bool   `json:"deviceCodeFlow"`
+	HasDefaultClientID bool   `json:"hasDefaultClientId"`
+	Recommended        string `json:"recommended"`
+	Notice             string `json:"notice"`
 }
 
 // TokenResult represents an OAuth2 token response.
@@ -102,22 +118,21 @@ func NewManager(onComplete func(accountID string, expectedVersion uint64, token 
 // Capabilities returns accurate, provider-specific OAuth guidance for loopback vs LAN/headless access.
 func Capabilities(isLoopback bool) []ProviderCapabilities {
 	ms := ProviderCapabilities{
-		Provider:       ProviderMicrosoft,
-		LoopbackPKCE:   isLoopback,
-		DeviceCodeFlow: true,
-		Recommended:    "device_code",
-		Notice:         "Outlook 个人版与 Microsoft 365 教育版支持设备码授权 (局域网和本机均可用), 需填写应用 Client ID.",
-	}
-	if isLoopback {
-		ms.Recommended = "pkce_loopback"
+		Provider:           ProviderMicrosoft,
+		LoopbackPKCE:       isLoopback,
+		DeviceCodeFlow:     true,
+		HasDefaultClientID: DefaultMicrosoftClientID != "",
+		Recommended:        "device_code",
+		Notice:             "已内置微软公共应用 ID, 直接走设备码授权即可登录 Outlook 个人版与 M365 教育邮箱 (局域网和本机均可用).",
 	}
 
 	gg := ProviderCapabilities{
-		Provider:       ProviderGoogle,
-		LoopbackPKCE:   isLoopback,
-		DeviceCodeFlow: false,
-		Recommended:    "app_password",
-		Notice:         "Google 不支持用设备码申请 Gmail IMAP 权限, 且不允许局域网 HTTP IP 回调. 局域网无头服务器请直接使用 Gmail 应用专用密码; 本机桌面端可使用 OAuth 回调或应用专用密码.",
+		Provider:           ProviderGoogle,
+		LoopbackPKCE:       isLoopback,
+		DeviceCodeFlow:     false,
+		HasDefaultClientID: false,
+		Recommended:        "app_password",
+		Notice:             "Google 不支持设备码申请 Gmail 权限, 且不允许局域网 HTTP IP 回调. 推荐直接使用 Gmail 16 位应用专用密码; 若走 OAuth 仅支持本机桌面回调并需自建 Client ID.",
 	}
 	if isLoopback {
 		gg.Recommended = "pkce_loopback"
@@ -141,7 +156,7 @@ type StartRequest struct {
 // Start launches a new PKCE loopback or Microsoft device-code flow.
 func (m *Manager) Start(ctx context.Context, req StartRequest) (FlowStatus, error) {
 	req.Provider = strings.ToLower(strings.TrimSpace(req.Provider))
-	req.ClientID = strings.TrimSpace(req.ClientID)
+	req.ClientID = EffectiveClientID(req.Provider, req.ClientID)
 	if req.ClientID == "" {
 		return FlowStatus{}, errors.New("oauth clientId is required")
 	}
@@ -499,7 +514,7 @@ func (m *Manager) RefreshSingleflight(ctx context.Context, accountID, provider, 
 	m.inflight[accountID] = flight
 	m.mu.Unlock()
 
-	res, err := doRefresh(ctx, provider, clientID, refreshToken, proxyURL)
+	res, err := doRefresh(ctx, provider, EffectiveClientID(provider, clientID), refreshToken, proxyURL)
 	// Preserve existing refresh token if provider omits a rotated one (RFC 6749).
 	if err == nil && res.RefreshToken == "" {
 		res.RefreshToken = refreshToken

@@ -79,7 +79,7 @@ const EMAIL_PRESETS: EmailPreset[] = [
     imapPort: 993,
     authType: 'oauth_microsoft',
     sendImapId: false,
-    hint: '微软个人版已停用密码 IMAP, 保存后点击账号行的 "OAuth 授权" 完成登录.',
+    hint: '已内置微软默认应用 ID, 填写邮箱地址后点「保存并立即授权」, 按提示输入设备码登录即可.',
   },
   {
     id: 'm365_edu',
@@ -88,7 +88,7 @@ const EMAIL_PRESETS: EmailPreset[] = [
     imapPort: 993,
     authType: 'oauth_microsoft',
     sendImapId: false,
-    hint: '适用于使用微软 365 托管的高校邮箱, 支持设备码或本机浏览器 OAuth 授权.',
+    hint: '适用于微软 365 托管的高校邮箱, 已内置默认应用 ID, 填好邮箱点「保存并立即授权」即可.',
   },
   {
     id: 'custom',
@@ -174,6 +174,8 @@ export function App() {
   const [oauthClientSecret, setOAuthClientSecret] = useState('');
   const [oauthMode, setOAuthMode] = useState<'pkce_loopback' | 'device_code'>('device_code');
   const [oauthFlow, setOAuthFlow] = useState<OAuthFlowStatus | null>(null);
+  const [oauthBusy, setOAuthBusy] = useState(false);
+  const [oauthCopied, setOAuthCopied] = useState(false);
   const [oauthErr, setOAuthErr] = useState('');
 
   // Pairing & simulator state
@@ -523,8 +525,12 @@ export function App() {
         const st = await api.oauthStatus(oauthFlow.flowId);
         setOAuthFlow(st);
         if (st.state === 'completed') {
-          flashNotice('success', 'OAuth 授权已完成, 邮箱监听器已自动重新连接.');
+          flashNotice('success', 'OAuth 授权已完成, 邮箱监听器已自动启动.');
           await loadAll();
+          window.setTimeout(() => {
+            setOAuthAccount(null);
+            setOAuthFlow(null);
+          }, 900);
         }
       } catch {
         // ignore transient poll error
@@ -676,15 +682,21 @@ export function App() {
         oauthClientId: accForm.oauthClientId.trim(),
         enabled: accForm.enabled,
       };
+      let savedAcc: EmailAccount;
       if (editingAccount) {
-        await api.updateAccount(editingAccount.id, payload);
-        flashNotice('success', '邮箱账号已更新并重启监听.');
+        savedAcc = await api.updateAccount(editingAccount.id, payload);
       } else {
-        await api.createAccount(payload);
-        flashNotice('success', '邮箱账号已添加并开始监听.');
+        savedAcc = await api.createAccount(payload);
       }
       setAccountModalOpen(false);
       await loadAll();
+
+      const needsOAuth = savedAcc.authType !== 'password' && !savedAcc.hasOAuthToken;
+      if (needsOAuth) {
+        void openOAuthModal(savedAcc, savedAcc.authType === 'oauth_microsoft');
+      } else {
+        flashNotice('success', editingAccount ? '邮箱账号已更新并重启监听.' : '邮箱账号已添加并开始监听.');
+      }
     } catch (err) {
       setAccFormError(err instanceof Error ? err.message : '保存失败');
     }
@@ -725,40 +737,80 @@ export function App() {
     }
   }
 
-  function openOAuthModal(acc: EmailAccount) {
+  async function launchOAuthFlow(
+    acc: EmailAccount,
+    mode: 'pkce_loopback' | 'device_code',
+    customClientId: string,
+    clientSecret: string
+  ) {
+    const provider = acc.authType === 'oauth_google' ? 'google' : 'microsoft';
+    const trimmedCid = customClientId.trim();
+    if (provider === 'google' && !trimmedCid) {
+      setOAuthErr('Google OAuth 需要填写自行创建的桌面应用 Client ID');
+      return;
+    }
+    setOAuthErr('');
+    setOAuthBusy(true);
+    try {
+      if (trimmedCid !== (acc.oauthClientId || '')) {
+        await api.updateAccount(acc.id, { oauthClientId: trimmedCid });
+      }
+      const flow = await api.startOAuth({
+        provider,
+        mode,
+        accountId: acc.id,
+        clientId: trimmedCid || undefined,
+        clientSecret: clientSecret.trim() || undefined,
+      });
+      setOAuthFlow(flow);
+    } catch (err) {
+      setOAuthErr(err instanceof Error ? err.message : '启动授权失败');
+    } finally {
+      setOAuthBusy(false);
+    }
+  }
+
+  async function openOAuthModal(acc: EmailAccount, autoStart = false) {
+    const defaultMode = acc.authType === 'oauth_microsoft' ? 'device_code' : 'pkce_loopback';
     setOAuthAccount(acc);
     setOAuthClientId(acc.oauthClientId || '');
     setOAuthClientSecret('');
-    setOAuthMode(acc.authType === 'oauth_microsoft' ? 'device_code' : 'pkce_loopback');
+    setOAuthMode(defaultMode);
     setOAuthFlow(null);
+    setOAuthCopied(false);
     setOAuthErr('');
+    if (autoStart && acc.authType === 'oauth_microsoft') {
+      await launchOAuthFlow(acc, defaultMode, acc.oauthClientId || '', '');
+    }
   }
 
   async function handleStartOAuth(e: React.FormEvent) {
     e.preventDefault();
     if (!oauthAccount) return;
-    if (!oauthClientId.trim()) {
-      setOAuthErr('请填写 OAuth 应用的 Client ID');
-      return;
+    await launchOAuthFlow(oauthAccount, oauthMode, oauthClientId, oauthClientSecret);
+  }
+
+  async function openExternalURL(uri: string) {
+    if (bootstrap?.isDesktop) {
+      try {
+        await api.openDesktopURL(uri);
+        return;
+      } catch {
+        // fall through to window.open
+      }
     }
-    setOAuthErr('');
+    window.open(uri, '_blank', 'noopener,noreferrer');
+  }
+
+  async function copyDeviceCodeAndOpen(code: string, uri: string) {
     try {
-      // Persist clientId on account first so token refresh knows it (partial update preserves proxy/other fields).
-      await api.updateAccount(oauthAccount.id, {
-        oauthClientId: oauthClientId.trim(),
-      });
-      const provider = oauthAccount.authType === 'oauth_google' ? 'google' : 'microsoft';
-      const flow = await api.startOAuth({
-        provider,
-        mode: oauthMode,
-        accountId: oauthAccount.id,
-        clientId: oauthClientId.trim(),
-        clientSecret: oauthClientSecret.trim() || undefined,
-      });
-      setOAuthFlow(flow);
-    } catch (err) {
-      setOAuthErr(err instanceof Error ? err.message : '启动授权失败');
+      await navigator.clipboard.writeText(code);
+      setOAuthCopied(true);
+      window.setTimeout(() => setOAuthCopied(false), 2000);
+    } catch {
+      // ignore clipboard errors; still open login URL
     }
+    await openExternalURL(uri);
   }
 
   async function handleGeneratePairing() {
@@ -1172,8 +1224,12 @@ export function App() {
                         </div>
                         <div className="account-actions">
                           {acc.authType !== 'password' && (
-                            <button type="button" className="btn btn-primary" onClick={() => openOAuthModal(acc)}>
-                              OAuth 授权
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              onClick={() => void openOAuthModal(acc, acc.authType === 'oauth_microsoft')}
+                            >
+                              {acc.hasOAuthToken ? '重新授权' : 'OAuth 授权'}
                             </button>
                           )}
                           <button
@@ -1581,9 +1637,9 @@ export function App() {
                     }))
                   }
                 >
-                  <option value="password">密码 / IMAP 授权码 / 应用专用密码</option>
-                  <option value="oauth_microsoft">微软 OAuth2 (Outlook / M365 教育版)</option>
-                  <option value="oauth_google">Google OAuth2 (仅本机桌面回调)</option>
+                  <option value="password">密码 / 客户端授权码</option>
+                  <option value="oauth_microsoft">微软 OAuth2</option>
+                  <option value="oauth_google">Google OAuth2</option>
                 </select>
               </div>
               {accForm.authType === 'password' ? (
@@ -1594,17 +1650,29 @@ export function App() {
                   <input
                     id="acc-pass"
                     type="password"
+                    placeholder="填写邮箱授权码或应用专用密码"
                     value={accForm.password}
                     onChange={(e) => setAccForm((p) => ({ ...p, password: e.target.value }))}
                   />
                 </div>
-              ) : (
+              ) : accForm.authType === 'oauth_microsoft' ? (
                 <div className="field">
-                  <label htmlFor="acc-cid">OAuth Client ID</label>
+                  <label htmlFor="acc-cid">自定义 Client ID (可选)</label>
                   <input
                     id="acc-cid"
                     type="text"
-                    placeholder="保存后点击账号行 OAuth 授权"
+                    placeholder="已内置默认应用 ID, 留空即可"
+                    value={accForm.oauthClientId}
+                    onChange={(e) => setAccForm((p) => ({ ...p, oauthClientId: e.target.value }))}
+                  />
+                </div>
+              ) : (
+                <div className="field">
+                  <label htmlFor="acc-cid">Google Client ID</label>
+                  <input
+                    id="acc-cid"
+                    type="text"
+                    placeholder="粘贴 Google Cloud 桌面应用 ID"
                     value={accForm.oauthClientId}
                     onChange={(e) => setAccForm((p) => ({ ...p, oauthClientId: e.target.value }))}
                   />
@@ -1638,14 +1706,16 @@ export function App() {
                   />
                   <span>使用 TLS 加密连接 (端口 993)</span>
                 </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={accForm.sendImapId}
-                    onChange={(e) => setAccForm((p) => ({ ...p, sendImapId: e.target.checked }))}
-                  />
-                  <span>发送 IMAP ID (网易 163/126 必需)</span>
-                </label>
+                {(accForm.provider === '163' || accForm.provider === 'custom' || accForm.sendImapId) && (
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={accForm.sendImapId}
+                      onChange={(e) => setAccForm((p) => ({ ...p, sendImapId: e.target.checked }))}
+                    />
+                    <span>发送 IMAP ID (网易 163/126 必需)</span>
+                  </label>
+                )}
               </div>
             </div>
 
@@ -1660,7 +1730,11 @@ export function App() {
                 取消
               </button>
               <button type="submit" className="btn btn-primary">
-                {editingAccount ? '保存修改' : '添加并启动监听'}
+                {accForm.authType !== 'password' && (!editingAccount || !editingAccount.hasOAuthToken)
+                  ? '保存并立即授权'
+                  : editingAccount
+                    ? '保存修改'
+                    : '添加并启动监听'}
               </button>
             </div>
           </form>
@@ -1686,31 +1760,47 @@ export function App() {
                 </div>
               ))}
 
-            <div className="form-grid">
-              <div className="field full">
-                <label htmlFor="oa-mode">授权方式</label>
-                <select
-                  id="oa-mode"
-                  value={oauthMode}
-                  onChange={(e) => setOAuthMode(e.target.value as 'pkce_loopback' | 'device_code')}
-                >
-                  {oauthAccount.authType === 'oauth_microsoft' && (
-                    <option value="device_code">设备码授权 (局域网无头与桌面端通用)</option>
-                  )}
-                  <option value="pkce_loopback">本机浏览器回调 (PKCE Loopback)</option>
-                </select>
-              </div>
-              <div className="field full">
-                <label htmlFor="oa-cid">OAuth Client ID</label>
-                <input
-                  id="oa-cid"
-                  type="text"
-                  value={oauthClientId}
-                  onChange={(e) => setOAuthClientId(e.target.value)}
-                  placeholder="Azure 应用 ID 或 Google Desktop Client ID"
-                />
-              </div>
-              {oauthAccount.authType === 'oauth_google' && (
+            {oauthAccount.authType === 'oauth_microsoft' ? (
+              <details style={{ marginBottom: 12 }}>
+                <summary className="field-hint" style={{ cursor: 'pointer' }}>
+                  高级选项: 切换授权方式或自定义 Azure Client ID
+                </summary>
+                <div className="form-grid" style={{ marginTop: 10 }}>
+                  <div className="field full">
+                    <label htmlFor="oa-mode">授权方式</label>
+                    <select
+                      id="oa-mode"
+                      value={oauthMode}
+                      onChange={(e) => setOAuthMode(e.target.value as 'pkce_loopback' | 'device_code')}
+                    >
+                      <option value="device_code">设备码授权 (局域网与桌面端通用)</option>
+                      <option value="pkce_loopback">本机浏览器回调</option>
+                    </select>
+                  </div>
+                  <div className="field full">
+                    <label htmlFor="oa-cid">自定义 Client ID (留空使用内置默认值)</label>
+                    <input
+                      id="oa-cid"
+                      type="text"
+                      value={oauthClientId}
+                      onChange={(e) => setOAuthClientId(e.target.value)}
+                      placeholder="已内置默认应用 ID, 留空即可"
+                    />
+                  </div>
+                </div>
+              </details>
+            ) : (
+              <div className="form-grid">
+                <div className="field full">
+                  <label htmlFor="oa-cid">Google Client ID</label>
+                  <input
+                    id="oa-cid"
+                    type="text"
+                    value={oauthClientId}
+                    onChange={(e) => setOAuthClientId(e.target.value)}
+                    placeholder="Google Cloud 桌面应用 Client ID"
+                  />
+                </div>
                 <div className="field full">
                   <label htmlFor="oa-csec">Client Secret (部分 Google 客户端需要)</label>
                   <input
@@ -1720,45 +1810,68 @@ export function App() {
                     onChange={(e) => setOAuthClientSecret(e.target.value)}
                   />
                 </div>
-              )}
-            </div>
+              </div>
+            )}
+
+            {oauthBusy && !oauthFlow && (
+              <div className="card" style={{ marginTop: 12, background: 'var(--surface-subtle)' }}>
+                <span className="field-hint">正在向微软请求一次性设备码…</span>
+              </div>
+            )}
 
             {oauthFlow && (
-              <div className="card" style={{ marginTop: 14, background: 'var(--surface-subtle)' }}>
+              <div className="card" style={{ marginTop: 12, background: 'var(--surface-subtle)' }}>
                 {oauthFlow.mode === 'device_code' && oauthFlow.userCode ? (
                   <>
-                    <div className="field-hint">1. 打开验证页面并输入下方一次性设备码:</div>
-                    <div className="otp-code" style={{ fontSize: 22, margin: '8px 0' }} translate="no">
+                    <div className="field-hint">点击下方按钮自动复制设备码并打开微软登录页, 粘贴后完成授权:</div>
+                    <div className="otp-code" style={{ fontSize: 24, margin: '10px 0 12px' }} translate="no">
                       {oauthFlow.userCode}
                     </div>
-                    <a
-                      href={oauthFlow.verificationUri}
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{ color: 'var(--accent)', fontWeight: 600 }}
-                    >
-                      {oauthFlow.verificationUri}
-                    </a>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() =>
+                          void copyDeviceCodeAndOpen(
+                            oauthFlow.userCode!,
+                            oauthFlow.verificationUri || 'https://microsoft.com/devicelogin'
+                          )
+                        }
+                      >
+                        {oauthCopied ? (
+                          <>
+                            <Check size={14} aria-hidden="true" />
+                            <span>已复制并打开登录页</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={14} aria-hidden="true" />
+                            <span>复制设备码并打开微软登录页</span>
+                          </>
+                        )}
+                      </button>
+                      <span className="field-hint" translate="no">
+                        {oauthFlow.verificationUri}
+                      </span>
+                    </div>
                   </>
                 ) : (
                   oauthFlow.authUrl && (
-                    <a
-                      href={oauthFlow.authUrl}
-                      target="_blank"
-                      rel="noreferrer"
+                    <button
+                      type="button"
                       className="btn btn-primary"
-                      style={{ textDecoration: 'none' }}
+                      onClick={() => void openExternalURL(oauthFlow.authUrl!)}
                     >
                       打开浏览器完成授权
-                    </a>
+                    </button>
                   )
                 )}
                 <div className="field-hint" style={{ marginTop: 10 }}>
                   当前状态:{' '}
                   {oauthFlow.state === 'pending'
-                    ? '等待完成授权…'
+                    ? '等待你在浏览器中完成确认…'
                     : oauthFlow.state === 'completed'
-                      ? '授权成功!'
+                      ? '授权成功! 即将自动启动邮箱监听…'
                       : `失败 (${oauthFlow.error || oauthFlow.state})`}
                 </div>
               </div>
@@ -1774,8 +1887,8 @@ export function App() {
               <button type="button" className="btn" onClick={() => setOAuthAccount(null)}>
                 关闭
               </button>
-              <button type="submit" className="btn btn-primary">
-                生成授权流程
+              <button type="submit" className="btn" disabled={oauthBusy}>
+                {oauthBusy ? '请求中…' : oauthFlow ? '重新获取授权码' : '发起授权'}
               </button>
             </div>
           </form>

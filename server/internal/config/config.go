@@ -367,6 +367,7 @@ func (s *Store) UpdateAccountTokens(accountID string, expectedVersion uint64, ne
 				}
 				cfg.Accounts[i].TokenExpiry = expiry
 				if bumpVersion {
+					cfg.Accounts[i].Enabled = true
 					cfg.Accounts[i].Version++
 				}
 				committed = true

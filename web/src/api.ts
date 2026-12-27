@@ -70,6 +70,13 @@ export const api = {
     });
   },
 
+  openDesktopURL(url: string) {
+    return req<{ opened: boolean }>('/_desktop/open-url', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    });
+  },
+
   health() {
     return req<{ status: string; version: string; authRequired: boolean }>('/api/v1/health');
   },
@@ -173,7 +180,7 @@ export const api = {
     provider: string;
     mode: string;
     accountId: string;
-    clientId: string;
+    clientId?: string;
     clientSecret?: string;
     tenant?: string;
   }) {

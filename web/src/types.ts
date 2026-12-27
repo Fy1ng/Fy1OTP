@@ -103,6 +103,7 @@ export interface OAuthCapability {
   provider: string;
   loopbackPkce: boolean;
   deviceCodeFlow: boolean;
+  hasDefaultClientId?: boolean;
   recommended: string;
   notice: string;
 }
