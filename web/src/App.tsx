@@ -1,0 +1,1786 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'qrcode';
+import {
+  Check,
+  Copy,
+  KeyRound,
+  Lock,
+  Mail,
+  Plus,
+  QrCode,
+  RefreshCw,
+  Send,
+  Settings,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import { APIError, api, wsURL } from './api';
+import type {
+  AccountStatus,
+  DesktopBootstrap,
+  EmailAccount,
+  OAuthCapability,
+  OAuthFlowStatus,
+  OTPEntry,
+  PairingSession,
+  ServerInfo,
+  ServerSettings,
+  WorkerState,
+} from './types';
+
+type Tab = 'otps' | 'accounts' | 'pairing' | 'settings';
+type ConnState = 'connecting' | 'connected' | 'disconnected' | 'auth_required';
+
+interface EmailPreset {
+  id: string;
+  label: string;
+  imapHost: string;
+  imapPort: number;
+  authType: 'password' | 'oauth_microsoft' | 'oauth_google';
+  sendImapId: boolean;
+  hint: string;
+}
+
+const EMAIL_PRESETS: EmailPreset[] = [
+  {
+    id: 'qq',
+    label: 'QQ 邮箱',
+    imapHost: 'imap.qq.com',
+    imapPort: 993,
+    authType: 'password',
+    sendImapId: false,
+    hint: '需在 QQ 邮箱网页端设置中开启 IMAP 并使用 16 位授权码 (非登录密码).',
+  },
+  {
+    id: '163',
+    label: '网易 163',
+    imapHost: 'imap.163.com',
+    imapPort: 993,
+    authType: 'password',
+    sendImapId: true,
+    hint: '已自动勾选发送 IMAP ID 以避免网易 Unsafe Login 拦截, 需填授权码.',
+  },
+  {
+    id: 'gmail',
+    label: 'Gmail',
+    imapHost: 'imap.gmail.com',
+    imapPort: 993,
+    authType: 'password',
+    sendImapId: false,
+    hint: '推荐开启两步验证后填 16 位应用专用密码; 国内环境请在设置中配置代理.',
+  },
+  {
+    id: 'outlook',
+    label: 'Outlook 个人版',
+    imapHost: 'outlook.office365.com',
+    imapPort: 993,
+    authType: 'oauth_microsoft',
+    sendImapId: false,
+    hint: '微软个人版已停用密码 IMAP, 保存后点击账号行的 "OAuth 授权" 完成登录.',
+  },
+  {
+    id: 'm365_edu',
+    label: 'M365 教育邮箱',
+    imapHost: 'outlook.office365.com',
+    imapPort: 993,
+    authType: 'oauth_microsoft',
+    sendImapId: false,
+    hint: '适用于使用微软 365 托管的高校邮箱, 支持设备码或本机浏览器 OAuth 授权.',
+  },
+  {
+    id: 'custom',
+    label: '高校 / 自建邮箱',
+    imapHost: '',
+    imapPort: 993,
+    authType: 'password',
+    sendImapId: false,
+    hint: '填写学校或自建邮局的 IMAP 服务器地址、端口与邮箱密码/客户端授权码.',
+  },
+];
+
+function stateLabel(st?: WorkerState): { text: string; cls: string } {
+  switch (st) {
+    case 'idle':
+      return { text: '实时推送 (IDLE)', cls: 'ok' };
+    case 'polling':
+      return { text: '轮询监听', cls: 'ok' };
+    case 'connecting':
+      return { text: '连接中…', cls: 'blue' };
+    case 'reconnecting':
+      return { text: '断线重连中', cls: 'warn' };
+    case 'auth_error':
+      return { text: '认证失败', cls: 'err' };
+    default:
+      return { text: '已停用', cls: '' };
+  }
+}
+
+function formatRemaining(expiresAtISO: string, nowMs: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.parse(expiresAtISO) - nowMs) / 1000));
+  const m = Math.floor(diffSec / 60);
+  const s = diffSec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export function App() {
+  const [tab, setTab] = useState<Tab>('otps');
+  const [bootstrap, setBootstrap] = useState<DesktopBootstrap | null>(null);
+  const [connState, setConnState] = useState<ConnState>('connecting');
+  const [connError, setConnError] = useState<string>('');
+  const [notice, setNotice] = useState<{ kind: 'info' | 'success' | 'error'; text: string } | null>(null);
+
+  const [otps, setOtps] = useState<OTPEntry[]>([]);
+  const [accounts, setAccounts] = useState<EmailAccount[]>([]);
+  const [settings, setSettings] = useState<ServerSettings | null>(null);
+  const [info, setInfo] = useState<ServerInfo | null>(null);
+  const [oauthCaps, setOAuthCaps] = useState<OAuthCapability[]>([]);
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [copiedId, setCopiedId] = useState<string>('');
+
+  // Auth unlock state
+  const [unlockSecret, setUnlockSecret] = useState('');
+  const [unlockError, setUnlockError] = useState('');
+  const [unlockBusy, setUnlockBusy] = useState(false);
+
+  // Account modal state
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [editingAccount, setEditingAccount] = useState<EmailAccount | null>(null);
+  const [accForm, setAccForm] = useState({
+    name: '',
+    provider: 'qq',
+    email: '',
+    imapHost: 'imap.qq.com',
+    imapPort: 993,
+    useTls: true,
+    authType: 'password' as 'password' | 'oauth_microsoft' | 'oauth_google',
+    password: '',
+    mailbox: 'INBOX',
+    sendImapId: false,
+    proxyUrl: '',
+    oauthClientId: '',
+    enabled: true,
+  });
+  const [accFormError, setAccFormError] = useState('');
+  const [testingId, setTestingId] = useState('');
+  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }>>({});
+
+  // OAuth modal state
+  const [oauthAccount, setOAuthAccount] = useState<EmailAccount | null>(null);
+  const [oauthClientId, setOAuthClientId] = useState('');
+  const [oauthClientSecret, setOAuthClientSecret] = useState('');
+  const [oauthMode, setOAuthMode] = useState<'pkce_loopback' | 'device_code'>('device_code');
+  const [oauthFlow, setOAuthFlow] = useState<OAuthFlowStatus | null>(null);
+  const [oauthErr, setOAuthErr] = useState('');
+
+  // Pairing & simulator state
+  const [pairing, setPairing] = useState<PairingSession | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [simChannel, setSimChannel] = useState<'sms' | 'email'>('sms');
+  const [simSender, setSimSender] = useState('10690012345');
+  const [simBody, setSimBody] = useState('【Cloudflare】您的验证码是 482910，5分钟内有效，请勿泄露。');
+  const [simBusy, setSimBusy] = useState(false);
+
+  // Settings form state
+  const [settingsForm, setSettingsForm] = useState({
+    lanEnabled: false,
+    listenAddr: '127.0.0.1:18492',
+    otpTtlSeconds: 300,
+    globalProxy: '',
+    allowedHostsText: '',
+    authEnabled: false,
+    newSharedSecret: '',
+  });
+  const [desktopForm, setDesktopForm] = useState({
+    mode: 'local' as 'local' | 'remote',
+    remoteUrl: '',
+    newRemoteToken: '',
+    startHidden: false,
+    autoStart: false,
+  });
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const pingTimerRef = useRef<number | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const epochRef = useRef<number>(0);
+  const lastSeqRef = useRef<number>(0);
+  const reconnectDelayRef = useRef<number>(2000);
+
+  const stopLiveTransport = useCallback(() => {
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (pingTimerRef.current !== null) {
+      window.clearInterval(pingTimerRef.current);
+      pingTimerRef.current = null;
+    }
+    if (wsRef.current) {
+      wsRef.current.onopen = null;
+      wsRef.current.onmessage = null;
+      wsRef.current.onclose = null;
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+  }, []);
+
+  const clearTargetState = useCallback(() => {
+    lastSeqRef.current = 0;
+    setOtps([]);
+    setAccounts([]);
+    setSettings(null);
+    setSettingsForm({
+      lanEnabled: false,
+      listenAddr: '',
+      otpTtlSeconds: 300,
+      globalProxy: '',
+      allowedHostsText: '',
+      authEnabled: false,
+      newSharedSecret: '',
+    });
+    setInfo(null);
+    setOAuthCaps([]);
+    setPairing(null);
+    setQrDataUrl('');
+    setTestResults({});
+  }, []);
+
+  const flashNotice = useCallback((kind: 'info' | 'success' | 'error', text: string) => {
+    setNotice({ kind, text });
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    if (kind !== 'error') {
+      noticeTimerRef.current = window.setTimeout(() => {
+        setNotice(null);
+        noticeTimerRef.current = null;
+      }, 3500);
+    }
+  }, []);
+
+  const switchTab = useCallback((next: Tab) => {
+    setTab(next);
+    setNotice(null);
+  }, []);
+
+  // 1-second timer for honest live countdown & local expiry pruning.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const t = Date.now();
+      setNowMs(t);
+      setOtps((prev) => prev.filter((item) => Date.parse(item.expiresAt) > t));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Escape closes active modal.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAccountModalOpen(false);
+        setOAuthAccount(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const loadAll = useCallback(async (expectedEpoch?: number) => {
+    const ep = expectedEpoch ?? epochRef.current;
+    try {
+      const boot = await api.getDesktopBootstrap();
+      if (ep !== epochRef.current) return false;
+      if (boot) {
+        setBootstrap(boot);
+        setDesktopForm({
+          mode: boot.prefs.mode,
+          remoteUrl: boot.prefs.remoteUrl,
+          newRemoteToken: '',
+          startHidden: boot.prefs.startHidden,
+          autoStart: boot.prefs.autoStart,
+        });
+      }
+
+      const [otpRes, accRes, setRes, infoRes, oauthRes] = await Promise.all([
+        api.listOTPs(true),
+        api.listAccounts(),
+        api.getSettings(),
+        api.info(),
+        api.getOAuthProviders(),
+      ]);
+      if (ep !== epochRef.current) return false;
+
+      const fetchedSeq = otpRes.seq ?? 0;
+      if (fetchedSeq >= lastSeqRef.current) {
+        lastSeqRef.current = fetchedSeq;
+        setOtps(otpRes.items ?? []);
+      }
+      setAccounts(accRes.accounts ?? []);
+      setSettings(setRes);
+      setInfo(infoRes);
+      setOAuthCaps(oauthRes.providers ?? []);
+      setSettingsForm({
+        lanEnabled: setRes.lanEnabled,
+        listenAddr: setRes.listenAddr,
+        otpTtlSeconds: setRes.otpTtlSeconds,
+        globalProxy: setRes.globalProxy,
+        allowedHostsText: (setRes.allowedHosts ?? []).join(', '),
+        authEnabled: setRes.authEnabled,
+        newSharedSecret: '',
+      });
+      setConnError('');
+      return true;
+    } catch (err) {
+      if (ep !== epochRef.current) return false;
+      if (err instanceof APIError && err.status === 401) {
+        setConnState('auth_required');
+        setConnError('');
+        return false;
+      }
+      setConnState('disconnected');
+      setConnError(err instanceof Error ? err.message : '无法连接服务');
+      return false;
+    }
+  }, []);
+
+  const connectWSRef = useRef<((ep?: number) => void) | null>(null);
+
+  const scheduleReconnect = useCallback(
+    (ep: number) => {
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+      }
+      const delay = reconnectDelayRef.current;
+      reconnectDelayRef.current = Math.min(15000, Math.round(delay * 1.6));
+      reconnectTimerRef.current = window.setTimeout(async () => {
+        reconnectTimerRef.current = null;
+        if (ep !== epochRef.current) return;
+        const ok = await loadAll(ep);
+        if (ep !== epochRef.current) return;
+        if (ok) {
+          connectWSRef.current?.(ep);
+        } else {
+          setConnState((prev) => {
+            if (prev === 'auth_required') return prev;
+            scheduleReconnect(ep);
+            return 'disconnected';
+          });
+        }
+      }, delay);
+    },
+    [loadAll]
+  );
+
+  const connectWS = useCallback(
+    (expectedEpoch?: number) => {
+      const ep = expectedEpoch ?? epochRef.current;
+      stopLiveTransport();
+      if (ep !== epochRef.current) return;
+
+      setConnState('connecting');
+      const ws = new WebSocket(wsURL());
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (ep !== epochRef.current) {
+          ws.close();
+          return;
+        }
+        reconnectDelayRef.current = 2000;
+        setConnState('connected');
+        setConnError('');
+        pingTimerRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 20000);
+      };
+
+      ws.onmessage = (evt) => {
+        if (ep !== epochRef.current) return;
+        try {
+          const msg = JSON.parse(evt.data as string) as { type: string; seq?: number; data?: unknown };
+          if (msg.type === 'pong') return;
+
+          if (msg.type === 'snapshot') {
+            lastSeqRef.current = msg.seq ?? 0;
+            const snap = msg.data as { otps?: OTPEntry[]; accounts?: AccountStatus[] } | undefined;
+            setOtps(snap?.otps ?? []);
+            if (snap?.accounts) {
+              const statusMap = new Map(snap.accounts.map((a) => [a.accountId, a]));
+              setAccounts((prev) =>
+                prev.map((acc) => {
+                  const st = statusMap.get(acc.id);
+                  return st ? { ...acc, status: st } : acc;
+                })
+              );
+            }
+            return;
+          }
+
+          // Enforce strict monotonic seq ordering; resync via fresh snapshot on gap.
+          if (typeof msg.seq === 'number' && msg.seq > 0) {
+            if (msg.seq <= lastSeqRef.current) {
+              return;
+            }
+            if (lastSeqRef.current > 0 && msg.seq > lastSeqRef.current + 1) {
+              void loadAll(ep).then((ok) => {
+                if (ok && ep === epochRef.current) connectWSRef.current?.(ep);
+              });
+              return;
+            }
+            lastSeqRef.current = msg.seq;
+          }
+
+          switch (msg.type) {
+            case 'otp.new': {
+              const entry = msg.data as OTPEntry;
+              setOtps((prev) => [entry, ...prev.filter((x) => x.id !== entry.id)]);
+              break;
+            }
+            case 'otp.used': {
+              const d = msg.data as { id: string; usedAt: string };
+              setOtps((prev) => prev.map((x) => (x.id === d.id ? { ...x, usedAt: d.usedAt } : x)));
+              break;
+            }
+            case 'otp.deleted': {
+              const d = msg.data as { id: string };
+              setOtps((prev) => prev.filter((x) => x.id !== d.id));
+              break;
+            }
+            case 'otp.cleared': {
+              setOtps([]);
+              break;
+            }
+            case 'account.status': {
+              const st = msg.data as AccountStatus;
+              setAccounts((prev) =>
+                prev.map((acc) => (acc.id === st.accountId ? { ...acc, status: st } : acc))
+              );
+              break;
+            }
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      };
+
+      ws.onclose = () => {
+        if (pingTimerRef.current !== null) {
+          window.clearInterval(pingTimerRef.current);
+          pingTimerRef.current = null;
+        }
+        if (ep !== epochRef.current) return;
+        setConnState((prev) => {
+          if (prev === 'auth_required') return prev;
+          scheduleReconnect(ep);
+          return 'disconnected';
+        });
+      };
+    },
+    [loadAll, scheduleReconnect, stopLiveTransport]
+  );
+
+  connectWSRef.current = connectWS;
+
+  const reconnectFresh = useCallback(async () => {
+    const ep = ++epochRef.current;
+    reconnectDelayRef.current = 2000;
+    stopLiveTransport();
+    clearTargetState();
+    const ok = await loadAll(ep);
+    if (ep !== epochRef.current) return;
+    if (ok) {
+      connectWS(ep);
+    } else {
+      setConnState((prev) => {
+        if (prev === 'auth_required') return prev;
+        scheduleReconnect(ep);
+        return 'disconnected';
+      });
+    }
+  }, [clearTargetState, connectWS, loadAll, scheduleReconnect, stopLiveTransport]);
+
+  useEffect(() => {
+    void reconnectFresh();
+    return () => {
+      epochRef.current++;
+      stopLiveTransport();
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    };
+  }, [reconnectFresh, stopLiveTransport]);
+
+  // Poll active OAuth flow status until completed/failed/expired.
+  useEffect(() => {
+    if (!oauthFlow || oauthFlow.state !== 'pending') return;
+    const id = window.setInterval(async () => {
+      try {
+        const st = await api.oauthStatus(oauthFlow.flowId);
+        setOAuthFlow(st);
+        if (st.state === 'completed') {
+          flashNotice('success', 'OAuth 授权已完成, 邮箱监听器已自动重新连接.');
+          await loadAll();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [oauthFlow, flashNotice, loadAll]);
+
+  const activeUnusedCount = useMemo(() => otps.filter((o) => !o.usedAt).length, [otps]);
+
+  async function handleUnlock(e: React.FormEvent) {
+    e.preventDefault();
+    if (!unlockSecret.trim()) {
+      setUnlockError('请输入访问密钥');
+      return;
+    }
+    setUnlockBusy(true);
+    setUnlockError('');
+    try {
+      await api.loginSession(unlockSecret.trim());
+      setUnlockSecret('');
+      const ok = await loadAll();
+      if (ok) connectWS();
+    } catch (err) {
+      setUnlockError(err instanceof Error ? err.message : '密钥错误');
+    } finally {
+      setUnlockBusy(false);
+    }
+  }
+
+  async function copyCode(entry: OTPEntry) {
+    try {
+      await navigator.clipboard.writeText(entry.code);
+      setCopiedId(entry.id);
+      window.setTimeout(() => setCopiedId((cur) => (cur === entry.id ? '' : cur)), 1500);
+    } catch {
+      flashNotice('error', '复制失败, 请选中验证码手动复制.');
+    }
+  }
+
+  async function handleMarkUsed(id: string) {
+    try {
+      await api.markUsed(id);
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : '操作失败');
+    }
+  }
+
+  async function handleDeleteOTP(id: string) {
+    try {
+      await api.deleteOTP(id);
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : '删除失败');
+    }
+  }
+
+  async function handleClearOTPs() {
+    try {
+      await api.clearOTPs();
+      flashNotice('info', '已清空内存中的验证码记录.');
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : '清空失败');
+    }
+  }
+
+  async function handleQuickSimulate() {
+    setSimBusy(true);
+    try {
+      const r = await api.simulateOTP({
+        channel: simChannel,
+        sender: simSender,
+        body: simBody,
+      });
+      if (!r.accepted) {
+        flashNotice('error', `未提取到验证码 (${r.reason ?? 'unknown'})`);
+      } else {
+        flashNotice('success', '模拟验证码已推送到实时列表.');
+      }
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : '模拟发送失败');
+    } finally {
+      setSimBusy(false);
+    }
+  }
+
+  function openNewAccountModal() {
+    setEditingAccount(null);
+    setAccFormError('');
+    applyPreset(EMAIL_PRESETS[0]);
+    setAccountModalOpen(true);
+  }
+
+  function openEditAccountModal(acc: EmailAccount) {
+    setEditingAccount(acc);
+    setAccFormError('');
+    setAccForm({
+      name: acc.name,
+      provider: acc.provider || 'custom',
+      email: acc.email,
+      imapHost: acc.imapHost,
+      imapPort: acc.imapPort,
+      useTls: acc.useTls,
+      authType: acc.authType,
+      password: '',
+      mailbox: acc.mailbox || 'INBOX',
+      sendImapId: acc.sendImapId,
+      proxyUrl: acc.proxyUrl || '',
+      oauthClientId: acc.oauthClientId || '',
+      enabled: acc.enabled,
+    });
+    setAccountModalOpen(true);
+  }
+
+  function applyPreset(p: EmailPreset) {
+    setAccForm((prev) => ({
+      ...prev,
+      provider: p.id,
+      imapHost: p.imapHost,
+      imapPort: p.imapPort,
+      authType: p.authType,
+      sendImapId: p.sendImapId,
+    }));
+  }
+
+  async function handleSaveAccount(e: React.FormEvent) {
+    e.preventDefault();
+    if (!accForm.email.trim() || !accForm.imapHost.trim()) {
+      setAccFormError('请填写邮箱地址与 IMAP 服务器地址');
+      return;
+    }
+    if (!editingAccount && accForm.authType === 'password' && !accForm.password.trim()) {
+      setAccFormError('密码/授权码模式下请填写密码或客户端授权码');
+      return;
+    }
+    setAccFormError('');
+    try {
+      const payload = {
+        name: accForm.name.trim() || accForm.email.trim(),
+        provider: accForm.provider,
+        email: accForm.email.trim(),
+        imapHost: accForm.imapHost.trim(),
+        imapPort: Number(accForm.imapPort) || 993,
+        useTls: accForm.useTls,
+        authType: accForm.authType,
+        password: accForm.password,
+        mailbox: accForm.mailbox.trim() || 'INBOX',
+        sendImapId: accForm.sendImapId,
+        proxyUrl: accForm.proxyUrl.trim(),
+        oauthClientId: accForm.oauthClientId.trim(),
+        enabled: accForm.enabled,
+      };
+      if (editingAccount) {
+        await api.updateAccount(editingAccount.id, payload);
+        flashNotice('success', '邮箱账号已更新并重启监听.');
+      } else {
+        await api.createAccount(payload);
+        flashNotice('success', '邮箱账号已添加并开始监听.');
+      }
+      setAccountModalOpen(false);
+      await loadAll();
+    } catch (err) {
+      setAccFormError(err instanceof Error ? err.message : '保存失败');
+    }
+  }
+
+  async function handleTestAccount(id: string) {
+    setTestingId(id);
+    try {
+      const res = await api.testAccount(id);
+      setTestResults((prev) => ({ ...prev, [id]: res }));
+    } catch (err) {
+      setTestResults((prev) => ({
+        ...prev,
+        [id]: { ok: false, message: err instanceof Error ? err.message : '测试失败' },
+      }));
+    } finally {
+      setTestingId('');
+    }
+  }
+
+  async function handleToggleAccount(acc: EmailAccount) {
+    try {
+      await api.updateAccount(acc.id, { enabled: !acc.enabled });
+      await loadAll();
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : '切换失败');
+    }
+  }
+
+  async function handleDeleteAccount(acc: EmailAccount) {
+    if (!window.confirm(`确定删除邮箱监听 "${acc.name}" 吗?`)) return;
+    try {
+      await api.deleteAccount(acc.id);
+      await loadAll();
+      flashNotice('info', `已删除账号 ${acc.name}.`);
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : '删除失败');
+    }
+  }
+
+  function openOAuthModal(acc: EmailAccount) {
+    setOAuthAccount(acc);
+    setOAuthClientId(acc.oauthClientId || '');
+    setOAuthClientSecret('');
+    setOAuthMode(acc.authType === 'oauth_microsoft' ? 'device_code' : 'pkce_loopback');
+    setOAuthFlow(null);
+    setOAuthErr('');
+  }
+
+  async function handleStartOAuth(e: React.FormEvent) {
+    e.preventDefault();
+    if (!oauthAccount) return;
+    if (!oauthClientId.trim()) {
+      setOAuthErr('请填写 OAuth 应用的 Client ID');
+      return;
+    }
+    setOAuthErr('');
+    try {
+      // Persist clientId on account first so token refresh knows it (partial update preserves proxy/other fields).
+      await api.updateAccount(oauthAccount.id, {
+        oauthClientId: oauthClientId.trim(),
+      });
+      const provider = oauthAccount.authType === 'oauth_google' ? 'google' : 'microsoft';
+      const flow = await api.startOAuth({
+        provider,
+        mode: oauthMode,
+        accountId: oauthAccount.id,
+        clientId: oauthClientId.trim(),
+        clientSecret: oauthClientSecret.trim() || undefined,
+      });
+      setOAuthFlow(flow);
+    } catch (err) {
+      setOAuthErr(err instanceof Error ? err.message : '启动授权失败');
+    }
+  }
+
+  async function handleGeneratePairing() {
+    const ep = epochRef.current;
+    try {
+      const ps = await api.createPairing();
+      if (ep !== epochRef.current) return;
+      const url = await QRCode.toDataURL(ps.qrPayload, { width: 184, margin: 1 });
+      if (ep !== epochRef.current) return;
+      setPairing(ps);
+      setQrDataUrl(url);
+    } catch (err) {
+      if (ep !== epochRef.current) return;
+      flashNotice('error', err instanceof Error ? err.message : '生成配对码失败');
+    }
+  }
+
+  async function handleSaveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      const hosts = settingsForm.allowedHostsText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const updated = await api.updateSettings({
+        lanEnabled: settingsForm.lanEnabled,
+        listenAddr: settingsForm.listenAddr.trim(),
+        otpTtlSeconds: Number(settingsForm.otpTtlSeconds) || 300,
+        globalProxy: settingsForm.globalProxy.trim(),
+        allowedHosts: hosts,
+        authEnabled: settingsForm.authEnabled,
+        newSharedSecret: settingsForm.newSharedSecret.trim() || undefined,
+      });
+      setSettings(updated);
+      setSettingsForm((prev) => ({
+        ...prev,
+        listenAddr: updated.listenAddr,
+        lanEnabled: updated.lanEnabled,
+        newSharedSecret: '',
+      }));
+      flashNotice('success', '服务配置已保存 (修改监听地址或端口需重启服务生效).');
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : '保存设置失败');
+    }
+  }
+
+  async function handleSaveDesktopPrefs(e: React.FormEvent) {
+    e.preventDefault();
+    if (desktopForm.mode === 'remote' && !desktopForm.remoteUrl.trim()) {
+      flashNotice('error', '远程模式需要填写目标主机地址 (例如 http://192.168.1.10:18492).');
+      return;
+    }
+    try {
+      // Tear down old target transport & state BEFORE switching so stale remote events cannot leak in.
+      epochRef.current++;
+      stopLiveTransport();
+      clearTargetState();
+
+      const boot = await api.updateDesktopPrefs({
+        mode: desktopForm.mode,
+        remoteUrl: desktopForm.remoteUrl.trim(),
+        newRemoteToken: desktopForm.newRemoteToken.trim() || undefined,
+        startHidden: desktopForm.startHidden,
+        autoStart: desktopForm.autoStart,
+      });
+      setBootstrap(boot);
+      setDesktopForm((prev) => ({ ...prev, newRemoteToken: '' }));
+      flashNotice(
+        'success',
+        boot.prefs.mode === 'remote'
+          ? `已切换为远程面板模式 (${boot.prefs.remoteUrl}), 本地监听已停止.`
+          : '已切换为本机独立运行模式.'
+      );
+      await reconnectFresh();
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : '保存桌面偏好失败');
+      await reconnectFresh();
+    }
+  }
+
+  async function switchBackToLocalQuick() {
+    try {
+      epochRef.current++;
+      stopLiveTransport();
+      clearTargetState();
+      const boot = await api.updateDesktopPrefs({ mode: 'local' });
+      setBootstrap(boot);
+      setDesktopForm((prev) => ({ ...prev, mode: 'local' }));
+      await reconnectFresh();
+      flashNotice('info', '已切回本机独立运行模式.');
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : '切换失败');
+    }
+  }
+
+  // Auth lock screen when server requires sharedSecret
+  if (connState === 'auth_required') {
+    return (
+      <div className="auth-gate">
+        <form className="auth-card" onSubmit={handleUnlock}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+            <Lock size={20} aria-hidden="true" />
+            <h1 className="page-title">解锁 Fy1OTP</h1>
+          </div>
+          <p className="field-hint" style={{ marginBottom: 16 }}>
+            当前服务已启用访问密钥保护. 解锁后将通过安全会话连接实时推送.
+          </p>
+          <div className="field" style={{ marginBottom: 14 }}>
+            <label htmlFor="unlock-secret">访问密钥</label>
+            <input
+              id="unlock-secret"
+              type="password"
+              value={unlockSecret}
+              onChange={(e) => setUnlockSecret(e.target.value)}
+              placeholder="输入服务端设置的访问密钥"
+              autoFocus
+            />
+          </div>
+          {unlockError && (
+            <div className="banner error" style={{ marginBottom: 12 }}>
+              <span>{unlockError}</span>
+            </div>
+          )}
+          <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={unlockBusy}>
+            {unlockBusy ? '验证中…' : '解锁进入'}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  const currentPreset = EMAIL_PRESETS.find((p) => p.id === accForm.provider);
+  const wsStatusText =
+    connState === 'connected'
+      ? '实时连接正常'
+      : connState === 'connecting'
+        ? '正在连接…'
+        : '连接已断开 (自动重连中)';
+  const wsDotClass = connState === 'connected' ? 'ok' : connState === 'connecting' ? 'warn' : 'err';
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand-block">
+          <h1 className="brand-title" translate="no">
+            Fy1OTP
+          </h1>
+          <p className="brand-sub">
+            {bootstrap?.isDesktop
+              ? bootstrap.prefs.mode === 'remote'
+                ? '桌面端 · 远程控制模式'
+                : '桌面端 · 本机服务模式'
+              : '无头服务 · Web 管理台'}
+          </p>
+        </div>
+
+        <nav className="nav-list" aria-label="主导航">
+          <button
+            type="button"
+            className={`nav-btn ${tab === 'otps' ? 'active' : ''}`}
+            onClick={() => switchTab('otps')}
+          >
+            <KeyRound size={16} aria-hidden="true" />
+            <span>实时验证码</span>
+            {activeUnusedCount > 0 && <span className="nav-count">{activeUnusedCount}</span>}
+          </button>
+          <button
+            type="button"
+            className={`nav-btn ${tab === 'accounts' ? 'active' : ''}`}
+            onClick={() => switchTab('accounts')}
+          >
+            <Mail size={16} aria-hidden="true" />
+            <span>邮箱监听</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-btn ${tab === 'pairing' ? 'active' : ''}`}
+            onClick={() => switchTab('pairing')}
+          >
+            <Smartphone size={16} aria-hidden="true" />
+            <span>手机配对与测试</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-btn ${tab === 'settings' ? 'active' : ''}`}
+            onClick={() => switchTab('settings')}
+          >
+            <Settings size={16} aria-hidden="true" />
+            <span>设置与模式</span>
+          </button>
+        </nav>
+
+        <div className="sidebar-footer" aria-live="polite">
+          <div className="status-row">
+            <span className={`status-dot ${wsDotClass}`} aria-hidden="true" />
+            <span className="truncate">{wsStatusText}</span>
+          </div>
+          {bootstrap?.isDesktop && bootstrap.prefs.mode === 'remote' ? (
+            <div className="truncate" title={bootstrap.prefs.remoteUrl}>
+              目标: {bootstrap.prefs.remoteUrl || '未配置'}
+            </div>
+          ) : (
+            <div className="truncate" title={info?.listenAddr || bootstrap?.localListen || ''}>
+              监听: {info?.listenAddr || bootstrap?.localListen || '127.0.0.1:18492'}
+            </div>
+          )}
+        </div>
+      </aside>
+
+      <div className="main-area">
+        <header className="topbar">
+          <h2 className="page-title">
+            {tab === 'otps' && '实时验证码'}
+            {tab === 'accounts' && '多邮箱监听'}
+            {tab === 'pairing' && '手机配对与链路测试'}
+            {tab === 'settings' && '系统设置与运行模式'}
+          </h2>
+          <div className="topbar-actions">
+            {tab === 'otps' && (
+              <>
+                <button type="button" className="btn" onClick={handleQuickSimulate} disabled={simBusy}>
+                  <Send size={14} aria-hidden="true" />
+                  <span>模拟一条验证码</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleClearOTPs}
+                  disabled={otps.length === 0}
+                >
+                  <Trash2 size={14} aria-hidden="true" />
+                  <span>清空</span>
+                </button>
+              </>
+            )}
+            {tab === 'accounts' && (
+              <button type="button" className="btn btn-primary" onClick={openNewAccountModal}>
+                <Plus size={15} aria-hidden="true" />
+                <span>添加邮箱</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="content">
+          {connError && (
+            <div className="banner error" role="alert">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <WifiOff size={16} aria-hidden="true" />
+                <span>{connError}</span>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={async () => {
+                    const ok = await loadAll();
+                    if (ok) connectWS();
+                  }}
+                >
+                  重试连接
+                </button>
+                {bootstrap?.isDesktop && bootstrap.prefs.mode === 'remote' && (
+                  <button type="button" className="btn btn-primary" onClick={switchBackToLocalQuick}>
+                    切回本机模式
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {notice && (
+            <div className={`banner ${notice.kind}`} role="status">
+              <span>{notice.text}</span>
+              <button
+                type="button"
+                className="btn"
+                style={{ minHeight: 26, padding: '2px 8px' }}
+                onClick={() => setNotice(null)}
+              >
+                关闭
+              </button>
+            </div>
+          )}
+
+          {tab === 'otps' && (
+            <>
+              {otps.length === 0 ? (
+                <div className="empty-state">
+                  <ShieldCheck size={28} aria-hidden="true" />
+                  <h3>暂无有效验证码</h3>
+                  <p>
+                    验证码仅在内存短时留存 (默认 {settings?.otpTtlSeconds ?? 300} 秒自动销毁, 绝不落盘).
+                    可先添加邮箱账号, 或发送一条模拟验证码测试推送链路.
+                  </p>
+                  <div style={{ display: 'inline-flex', gap: 10 }}>
+                    <button type="button" className="btn btn-primary" onClick={() => setTab('accounts')}>
+                      去配置邮箱监听
+                    </button>
+                    <button type="button" className="btn" onClick={handleQuickSimulate} disabled={simBusy}>
+                      发送模拟测试码
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="otp-list">
+                  {otps.map((item) => (
+                    <article key={item.id} className={`otp-card ${item.usedAt ? 'used' : ''}`}>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="otp-meta">
+                          <span className="otp-issuer">{item.issuer || '未识别来源'}</span>
+                          <span className={`pill ${item.channel === 'sms' ? 'blue' : ''}`}>
+                            {item.channel === 'sms' ? '短信' : '邮箱'} · {item.sourceLabel}
+                          </span>
+                          {item.simulated && <span className="pill warn">模拟测试</span>}
+                          {item.redacted && <span className="pill">脱敏模式</span>}
+                          {item.usedAt && <span className="pill ok">已使用</span>}
+                        </div>
+                        <div className="otp-code-row">
+                          <span className="otp-code" translate="no">
+                            {item.code}
+                          </span>
+                          <span className="otp-ttl">剩余 {formatRemaining(item.expiresAt, nowMs)}</span>
+                        </div>
+                        <p className="otp-snippet">
+                          {item.redacted ? '手机端脱敏模式: 未传输原始短信正文.' : item.snippet}
+                        </p>
+                      </div>
+                      <div className="otp-actions">
+                        <button type="button" className="btn btn-primary" onClick={() => copyCode(item)}>
+                          {copiedId === item.id ? (
+                            <>
+                              <Check size={14} aria-hidden="true" />
+                              <span>已复制</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy size={14} aria-hidden="true" />
+                              <span>复制</span>
+                            </>
+                          )}
+                        </button>
+                        {!item.usedAt && (
+                          <button type="button" className="btn" onClick={() => handleMarkUsed(item.id)}>
+                            标记已用
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-icon"
+                          aria-label="删除此验证码"
+                          onClick={() => handleDeleteOTP(item.id)}
+                        >
+                          <Trash2 size={14} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === 'accounts' && (
+            <>
+              <div className="card">
+                <div className="card-header">
+                  <h3 className="card-title">已配置邮箱 ({accounts.length})</h3>
+                  <span className="field-hint">所有邮箱均以只读方式抓取, 绝不改动原邮件的未读状态</span>
+                </div>
+                {accounts.length === 0 ? (
+                  <div className="empty-state" style={{ borderStyle: 'solid' }}>
+                    <Mail size={26} aria-hidden="true" />
+                    <h3>尚未添加任何邮箱</h3>
+                    <p>支持 QQ、网易 163、Gmail、Outlook、Microsoft 365 教育版及国内高校自建 IMAP 邮箱.</p>
+                    <button type="button" className="btn btn-primary" onClick={openNewAccountModal}>
+                      添加第一个邮箱
+                    </button>
+                  </div>
+                ) : (
+                  accounts.map((acc) => {
+                    const st = stateLabel(acc.status?.state);
+                    const testRes = testResults[acc.id];
+                    return (
+                      <div key={acc.id} className="account-row">
+                        <div className="account-info">
+                          <div className="account-title">
+                            <span>{acc.name}</span>
+                            <span className={`pill ${st.cls}`}>{st.text}</span>
+                            {acc.authType !== 'password' && (
+                              <span className={`pill ${acc.hasOAuthToken ? 'ok' : 'warn'}`}>
+                                {acc.hasOAuthToken ? 'OAuth 已授权' : '待 OAuth 授权'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="account-sub" translate="no">
+                            {acc.email} · {acc.imapHost}:{acc.imapPort}
+                            {acc.proxyUrl ? ` · 代理: ${acc.proxyUrl}` : ''}
+                          </div>
+                          {acc.status?.lastError && (
+                            <div className="account-err">监听异常: {acc.status.lastError}</div>
+                          )}
+                          {testRes && (
+                            <div
+                              className="account-sub"
+                              style={{ color: testRes.ok ? 'var(--success)' : 'var(--danger)', marginTop: 4 }}
+                            >
+                              连接测试: {testRes.message}
+                            </div>
+                          )}
+                        </div>
+                        <div className="account-actions">
+                          {acc.authType !== 'password' && (
+                            <button type="button" className="btn btn-primary" onClick={() => openOAuthModal(acc)}>
+                              OAuth 授权
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={testingId === acc.id}
+                            onClick={() => handleTestAccount(acc.id)}
+                          >
+                            {testingId === acc.id ? '测试中…' : '测试连接'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={!acc.enabled}
+                            onClick={async () => {
+                              await api.checkAccountNow(acc.id);
+                              flashNotice('info', `已触发 ${acc.name} 立即检查最新邮件.`);
+                            }}
+                          >
+                            <RefreshCw size={13} aria-hidden="true" />
+                            <span>立即检查</span>
+                          </button>
+                          <button type="button" className="btn" onClick={() => openEditAccountModal(acc)}>
+                            编辑
+                          </button>
+                          <button type="button" className="btn" onClick={() => handleToggleAccount(acc)}>
+                            {acc.enabled ? '停用' : '启用'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger"
+                            onClick={() => handleDeleteAccount(acc)}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </>
+          )}
+
+          {tab === 'pairing' && (
+            <>
+              <div className="card">
+                <div className="card-header">
+                  <h3 className="card-title">Android 手机扫码配对</h3>
+                  <button type="button" className="btn btn-primary" onClick={handleGeneratePairing}>
+                    <QrCode size={15} aria-hidden="true" />
+                    <span>{pairing ? '刷新 5 分钟配对码' : '生成配对二维码'}</span>
+                  </button>
+                </div>
+                {pairing ? (
+                  <div className="qr-grid">
+                    <div className="qr-box">
+                      {qrDataUrl && <img src={qrDataUrl} alt="Fy1OTP 手机配对二维码" />}
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <p style={{ marginTop: 0 }}>
+                        配对码为 5 分钟一次性令牌, 不会在二维码中明文暴露长期访问密钥.
+                      </p>
+                      <div className="field-hint">可用局域网接入地址:</div>
+                      <pre className="code-block" translate="no">
+                        {pairing.endpoints.join('\n')}
+                      </pre>
+                      {!settings?.lanEnabled && (
+                        <div className="banner info" style={{ marginTop: 10 }}>
+                          <span>当前仅监听本机 127.0.0.1. 如需手机通过 Wi-Fi 推送, 请在「设置与模式」开启局域网监听.</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="field-hint" style={{ margin: 0 }}>
+                    点击右上角按钮生成一次性配对二维码, 供纯原生 Android 端扫码绑定; 也可先用下方 Webhook 接口对接 SmsForwarder 联调.
+                  </p>
+                )}
+              </div>
+
+              <div className="card">
+                <div className="card-header">
+                  <h3 className="card-title">Webhook 短信接入协议 (兼容 SmsForwarder / 自研 Android 端)</h3>
+                </div>
+                <div className="field-hint" translate="no">
+                  POST {info?.lanEndpoints?.[0] ?? 'http://127.0.0.1:18492'}/api/v1/ingest/sms
+                </div>
+                <pre className="code-block" translate="no">
+                  {JSON.stringify(
+                    {
+                      deviceId: 'iqoo-neo7',
+                      deviceName: 'iQOO Neo 7',
+                      simSlot: 1,
+                      messageId: 'unique-msg-id',
+                      sender: '10690012345',
+                      body: '【Cloudflare】您的验证码是 482910，5分钟内有效。',
+                      redacted: false,
+                    },
+                    null,
+                    2
+                  )}
+                </pre>
+              </div>
+
+              <div className="card">
+                <div className="card-header">
+                  <h3 className="card-title">模拟验证码投递测试</h3>
+                </div>
+                <div className="form-grid">
+                  <div className="field">
+                    <label htmlFor="sim-channel">来源渠道</label>
+                    <select
+                      id="sim-channel"
+                      value={simChannel}
+                      onChange={(e) => setSimChannel(e.target.value as 'sms' | 'email')}
+                    >
+                      <option value="sms">手机短信</option>
+                      <option value="email">电子邮件</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="sim-sender">发件号码 / 邮箱</label>
+                    <input
+                      id="sim-sender"
+                      type="text"
+                      value={simSender}
+                      onChange={(e) => setSimSender(e.target.value)}
+                    />
+                  </div>
+                  <div className="field full">
+                    <label htmlFor="sim-body">测试文本内容</label>
+                    <textarea
+                      id="sim-body"
+                      rows={3}
+                      value={simBody}
+                      onChange={(e) => setSimBody(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div style={{ marginTop: 12 }}>
+                  <button type="button" className="btn btn-primary" onClick={handleQuickSimulate} disabled={simBusy}>
+                    <Send size={14} aria-hidden="true" />
+                    <span>{simBusy ? '发送中…' : '立即投递并实时推送'}</span>
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === 'settings' && (
+            <>
+              {bootstrap?.isDesktop && (
+                <form className="card" onSubmit={handleSaveDesktopPrefs}>
+                  <div className="card-header">
+                    <h3 className="card-title">桌面端运行模式 (仅保存在本机)</h3>
+                    <span className="pill blue">
+                      <Wifi size={12} aria-hidden="true" />
+                      {bootstrap.prefs.mode === 'local' ? '本机独立运行' : '远程面板模式'}
+                    </span>
+                  </div>
+                  <div className="form-grid">
+                    <div className="field">
+                      <label htmlFor="desk-mode">运行模式</label>
+                      <select
+                        id="desk-mode"
+                        value={desktopForm.mode}
+                        onChange={(e) =>
+                          setDesktopForm((prev) => ({ ...prev, mode: e.target.value as 'local' | 'remote' }))
+                        }
+                      >
+                        <option value="local">本机独立运行 (内嵌后台核心)</option>
+                        <option value="remote">远程控制面板 (连接家庭主机 / 无头服务)</option>
+                      </select>
+                    </div>
+                    {desktopForm.mode === 'remote' && (
+                      <>
+                        <div className="field">
+                          <label htmlFor="desk-remote-url">远程服务地址</label>
+                          <input
+                            id="desk-remote-url"
+                            type="text"
+                            placeholder="http://192.168.1.10:18492"
+                            value={desktopForm.remoteUrl}
+                            onChange={(e) => setDesktopForm((p) => ({ ...p, remoteUrl: e.target.value }))}
+                          />
+                        </div>
+                        <div className="field full">
+                          <label htmlFor="desk-remote-tok">
+                            远程访问密钥 (选填{bootstrap.prefs.hasRemoteToken ? ', 已加密保存, 留空保持不变' : ''})
+                          </label>
+                          <input
+                            id="desk-remote-tok"
+                            type="password"
+                            placeholder="若远程主机未开启密钥保护请留空"
+                            value={desktopForm.newRemoteToken}
+                            onChange={(e) => setDesktopForm((p) => ({ ...p, newRemoteToken: e.target.value }))}
+                          />
+                        </div>
+                      </>
+                    )}
+                    <div className="field full" style={{ flexDirection: 'row', gap: 20, flexWrap: 'wrap' }}>
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={desktopForm.autoStart}
+                          onChange={(e) => setDesktopForm((p) => ({ ...p, autoStart: e.target.checked }))}
+                        />
+                        <span>开机静默自启动到系统托盘</span>
+                      </label>
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={desktopForm.startHidden}
+                          onChange={(e) => setDesktopForm((p) => ({ ...p, startHidden: e.target.checked }))}
+                        />
+                        <span>手动启动时默认隐藏主窗口</span>
+                      </label>
+                    </div>
+                  </div>
+                  <div style={{ marginTop: 14 }}>
+                    <button type="submit" className="btn btn-dark">
+                      应用桌面设置
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <form className="card" onSubmit={handleSaveSettings}>
+                <div className="card-header">
+                  <h3 className="card-title">核心服务配置</h3>
+                </div>
+                <div className="form-grid">
+                  <div className="field">
+                    <label htmlFor="set-listen">监听地址与端口</label>
+                    <input
+                      id="set-listen"
+                      type="text"
+                      value={settingsForm.listenAddr}
+                      onChange={(e) => setSettingsForm((p) => ({ ...p, listenAddr: e.target.value }))}
+                    />
+                    <span className="field-hint">修改监听地址/端口需重启服务生效</span>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="set-ttl">验证码内存有效期 (60~900 秒)</label>
+                    <input
+                      id="set-ttl"
+                      type="number"
+                      min={60}
+                      max={900}
+                      value={settingsForm.otpTtlSeconds}
+                      onChange={(e) =>
+                        setSettingsForm((p) => ({ ...p, otpTtlSeconds: Number(e.target.value) || 300 }))
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="set-proxy">全局网络代理 (可选)</label>
+                    <input
+                      id="set-proxy"
+                      type="text"
+                      placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:7891"
+                      value={settingsForm.globalProxy}
+                      onChange={(e) => setSettingsForm((p) => ({ ...p, globalProxy: e.target.value }))}
+                    />
+                    <span className="field-hint">Gmail / 海外教育邮箱默认继承此代理</span>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="set-hosts">额外信任主机名 (逗号分隔)</label>
+                    <input
+                      id="set-hosts"
+                      type="text"
+                      placeholder="例如 otp.myhome.ts.net"
+                      value={settingsForm.allowedHostsText}
+                      onChange={(e) => setSettingsForm((p) => ({ ...p, allowedHostsText: e.target.value }))}
+                    />
+                    <span className="field-hint">用于 Tailscale 或反向代理域名访问</span>
+                  </div>
+                  <div className="field full">
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={settingsForm.lanEnabled}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setSettingsForm((p) => ({
+                            ...p,
+                            lanEnabled: checked,
+                            listenAddr: checked ? '0.0.0.0:18492' : '127.0.0.1:18492',
+                          }));
+                        }}
+                      />
+                      <span>允许局域网设备接入 (供手机 Wi-Fi 推码与局域网 Web 访问)</span>
+                    </label>
+                  </div>
+                  <div className="field full" style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+                    <label className="checkbox-row" style={{ marginBottom: 8 }}>
+                      <input
+                        type="checkbox"
+                        checked={settingsForm.authEnabled}
+                        onChange={(e) => setSettingsForm((p) => ({ ...p, authEnabled: e.target.checked }))}
+                      />
+                      <span>开启访问密钥保护 (家庭纯内网默认可关闭; 若对外网/组网暴露建议开启)</span>
+                    </label>
+                    <input
+                      type="password"
+                      placeholder={
+                        settings?.hasSecret ? '已设置密钥, 输入新密钥可轮换 (将使旧会话失效)' : '输入新的访问密钥'
+                      }
+                      value={settingsForm.newSharedSecret}
+                      onChange={(e) => setSettingsForm((p) => ({ ...p, newSharedSecret: e.target.value }))}
+                    />
+                  </div>
+                </div>
+                <div style={{ marginTop: 16, display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <button type="submit" className="btn btn-primary" disabled={!settings}>
+                    保存服务配置
+                  </button>
+                  {!settings && <span className="field-hint">尚未成功连接目标服务, 暂不可保存服务配置</span>}
+                </div>
+              </form>
+            </>
+          )}
+        </main>
+      </div>
+
+      {/* Add / Edit Account Modal */}
+      {accountModalOpen && (
+        <div className="modal-backdrop" onClick={() => setAccountModalOpen(false)}>
+          <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleSaveAccount}>
+            <div className="card-header">
+              <h3 className="card-title">{editingAccount ? '编辑邮箱账号' : '添加邮箱监听'}</h3>
+            </div>
+
+            {!editingAccount && (
+              <div className="preset-row">
+                {EMAIL_PRESETS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`btn ${accForm.provider === p.id ? 'btn-primary' : ''}`}
+                    onClick={() => applyPreset(p)}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {currentPreset && (
+              <div className="banner info" style={{ marginBottom: 14 }}>
+                <span>{currentPreset.hint}</span>
+              </div>
+            )}
+
+            <div className="form-grid">
+              <div className="field">
+                <label htmlFor="acc-name">显示名称</label>
+                <input
+                  id="acc-name"
+                  type="text"
+                  placeholder="例如: 个人 Gmail / 学校邮箱"
+                  value={accForm.name}
+                  onChange={(e) => setAccForm((p) => ({ ...p, name: e.target.value }))}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="acc-email">邮箱地址</label>
+                <input
+                  id="acc-email"
+                  type="email"
+                  placeholder="name@example.com"
+                  value={accForm.email}
+                  onChange={(e) => setAccForm((p) => ({ ...p, email: e.target.value }))}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="acc-host">IMAP 服务器</label>
+                <input
+                  id="acc-host"
+                  type="text"
+                  placeholder="imap.example.com"
+                  value={accForm.imapHost}
+                  onChange={(e) => setAccForm((p) => ({ ...p, imapHost: e.target.value }))}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="acc-port">IMAP 端口</label>
+                <input
+                  id="acc-port"
+                  type="number"
+                  value={accForm.imapPort}
+                  onChange={(e) => setAccForm((p) => ({ ...p, imapPort: Number(e.target.value) || 993 }))}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="acc-auth">认证方式</label>
+                <select
+                  id="acc-auth"
+                  value={accForm.authType}
+                  onChange={(e) =>
+                    setAccForm((p) => ({
+                      ...p,
+                      authType: e.target.value as 'password' | 'oauth_microsoft' | 'oauth_google',
+                    }))
+                  }
+                >
+                  <option value="password">密码 / IMAP 授权码 / 应用专用密码</option>
+                  <option value="oauth_microsoft">微软 OAuth2 (Outlook / M365 教育版)</option>
+                  <option value="oauth_google">Google OAuth2 (仅本机桌面回调)</option>
+                </select>
+              </div>
+              {accForm.authType === 'password' ? (
+                <div className="field">
+                  <label htmlFor="acc-pass">
+                    授权码 / 密码 {editingAccount?.hasPassword ? '(留空保持原密钥)' : ''}
+                  </label>
+                  <input
+                    id="acc-pass"
+                    type="password"
+                    value={accForm.password}
+                    onChange={(e) => setAccForm((p) => ({ ...p, password: e.target.value }))}
+                  />
+                </div>
+              ) : (
+                <div className="field">
+                  <label htmlFor="acc-cid">OAuth Client ID</label>
+                  <input
+                    id="acc-cid"
+                    type="text"
+                    placeholder="保存后点击账号行 OAuth 授权"
+                    value={accForm.oauthClientId}
+                    onChange={(e) => setAccForm((p) => ({ ...p, oauthClientId: e.target.value }))}
+                  />
+                </div>
+              )}
+              <div className="field">
+                <label htmlFor="acc-proxy">单独代理 (留空继承全局代理)</label>
+                <input
+                  id="acc-proxy"
+                  type="text"
+                  placeholder="http://127.0.0.1:7890"
+                  value={accForm.proxyUrl}
+                  onChange={(e) => setAccForm((p) => ({ ...p, proxyUrl: e.target.value }))}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="acc-mailbox">监听文件夹</label>
+                <input
+                  id="acc-mailbox"
+                  type="text"
+                  value={accForm.mailbox}
+                  onChange={(e) => setAccForm((p) => ({ ...p, mailbox: e.target.value }))}
+                />
+              </div>
+              <div className="field full" style={{ flexDirection: 'row', gap: 18, flexWrap: 'wrap' }}>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={accForm.useTls}
+                    onChange={(e) => setAccForm((p) => ({ ...p, useTls: e.target.checked }))}
+                  />
+                  <span>使用 TLS 加密连接 (端口 993)</span>
+                </label>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={accForm.sendImapId}
+                    onChange={(e) => setAccForm((p) => ({ ...p, sendImapId: e.target.checked }))}
+                  />
+                  <span>发送 IMAP ID (网易 163/126 必需)</span>
+                </label>
+              </div>
+            </div>
+
+            {accFormError && (
+              <div className="banner error" style={{ marginTop: 12 }}>
+                <span>{accFormError}</span>
+              </div>
+            )}
+
+            <div className="modal-actions">
+              <button type="button" className="btn" onClick={() => setAccountModalOpen(false)}>
+                取消
+              </button>
+              <button type="submit" className="btn btn-primary">
+                {editingAccount ? '保存修改' : '添加并启动监听'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* OAuth2 Authorization Modal */}
+      {oauthAccount && (
+        <div className="modal-backdrop" onClick={() => setOAuthAccount(null)}>
+          <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleStartOAuth}>
+            <div className="card-header">
+              <h3 className="card-title">OAuth2 授权 · {oauthAccount.email}</h3>
+            </div>
+
+            {oauthCaps
+              .filter(
+                (c) =>
+                  c.provider === (oauthAccount.authType === 'oauth_google' ? 'google' : 'microsoft')
+              )
+              .map((cap) => (
+                <div key={cap.provider} className="banner info" style={{ marginBottom: 14 }}>
+                  <span>{cap.notice}</span>
+                </div>
+              ))}
+
+            <div className="form-grid">
+              <div className="field full">
+                <label htmlFor="oa-mode">授权方式</label>
+                <select
+                  id="oa-mode"
+                  value={oauthMode}
+                  onChange={(e) => setOAuthMode(e.target.value as 'pkce_loopback' | 'device_code')}
+                >
+                  {oauthAccount.authType === 'oauth_microsoft' && (
+                    <option value="device_code">设备码授权 (局域网无头与桌面端通用)</option>
+                  )}
+                  <option value="pkce_loopback">本机浏览器回调 (PKCE Loopback)</option>
+                </select>
+              </div>
+              <div className="field full">
+                <label htmlFor="oa-cid">OAuth Client ID</label>
+                <input
+                  id="oa-cid"
+                  type="text"
+                  value={oauthClientId}
+                  onChange={(e) => setOAuthClientId(e.target.value)}
+                  placeholder="Azure 应用 ID 或 Google Desktop Client ID"
+                />
+              </div>
+              {oauthAccount.authType === 'oauth_google' && (
+                <div className="field full">
+                  <label htmlFor="oa-csec">Client Secret (部分 Google 客户端需要)</label>
+                  <input
+                    id="oa-csec"
+                    type="password"
+                    value={oauthClientSecret}
+                    onChange={(e) => setOAuthClientSecret(e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+
+            {oauthFlow && (
+              <div className="card" style={{ marginTop: 14, background: 'var(--surface-subtle)' }}>
+                {oauthFlow.mode === 'device_code' && oauthFlow.userCode ? (
+                  <>
+                    <div className="field-hint">1. 打开验证页面并输入下方一次性设备码:</div>
+                    <div className="otp-code" style={{ fontSize: 22, margin: '8px 0' }} translate="no">
+                      {oauthFlow.userCode}
+                    </div>
+                    <a
+                      href={oauthFlow.verificationUri}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ color: 'var(--accent)', fontWeight: 600 }}
+                    >
+                      {oauthFlow.verificationUri}
+                    </a>
+                  </>
+                ) : (
+                  oauthFlow.authUrl && (
+                    <a
+                      href={oauthFlow.authUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-primary"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      打开浏览器完成授权
+                    </a>
+                  )
+                )}
+                <div className="field-hint" style={{ marginTop: 10 }}>
+                  当前状态:{' '}
+                  {oauthFlow.state === 'pending'
+                    ? '等待完成授权…'
+                    : oauthFlow.state === 'completed'
+                      ? '授权成功!'
+                      : `失败 (${oauthFlow.error || oauthFlow.state})`}
+                </div>
+              </div>
+            )}
+
+            {oauthErr && (
+              <div className="banner error" style={{ marginTop: 12 }}>
+                <span>{oauthErr}</span>
+              </div>
+            )}
+
+            <div className="modal-actions">
+              <button type="button" className="btn" onClick={() => setOAuthAccount(null)}>
+                关闭
+              </button>
+              <button type="submit" className="btn btn-primary">
+                生成授权流程
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

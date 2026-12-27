@@ -1,0 +1,121 @@
+export interface OTPEntry {
+  id: string;
+  dedupeKey: string;
+  code: string;
+  channel: 'sms' | 'email';
+  sourceLabel: string;
+  issuer: string;
+  domainHints?: string[];
+  sender: string;
+  snippet: string;
+  redacted: boolean;
+  simulated: boolean;
+  sourceTimestamp?: string;
+  receivedAt: string;
+  expiresAt: string;
+  usedAt: string | null;
+  matchConfidence?: 'high' | 'medium' | 'none';
+  matchScore?: number;
+}
+
+export type WorkerState =
+  | 'disabled'
+  | 'connecting'
+  | 'idle'
+  | 'polling'
+  | 'reconnecting'
+  | 'auth_error';
+
+export interface AccountStatus {
+  accountId: string;
+  state: WorkerState;
+  mode: string;
+  lastError: string;
+  lastSyncAt?: string;
+  updatedAt: string;
+}
+
+export interface EmailAccount {
+  id: string;
+  version: number;
+  name: string;
+  provider: string;
+  email: string;
+  imapHost: string;
+  imapPort: number;
+  useTls: boolean;
+  authType: 'password' | 'oauth_microsoft' | 'oauth_google';
+  mailbox: string;
+  sendImapId: boolean;
+  proxyUrl: string;
+  oauthClientId?: string;
+  enabled: boolean;
+  hasPassword: boolean;
+  hasOAuthToken: boolean;
+  tokenExpiry?: number;
+  status: AccountStatus;
+}
+
+export interface ServerSettings {
+  listenAddr: string;
+  lanEnabled: boolean;
+  allowedHosts: string[];
+  otpTtlSeconds: number;
+  globalProxy: string;
+  authEnabled: boolean;
+  hasSecret: boolean;
+}
+
+export interface ServerInfo {
+  version: string;
+  listenAddr: string;
+  lanEnabled: boolean;
+  lanEndpoints: string[];
+  otpTtlSeconds: number;
+  wsClients: number;
+}
+
+export interface DesktopPrefs {
+  mode: 'local' | 'remote';
+  remoteUrl: string;
+  hasRemoteToken: boolean;
+  startHidden: boolean;
+  autoStart: boolean;
+}
+
+export interface DesktopBootstrap {
+  isDesktop: boolean;
+  version: string;
+  prefs: DesktopPrefs;
+  localListen: string;
+  localError: string;
+}
+
+export interface PairingSession {
+  pairId: string;
+  endpoints: string[];
+  expiresAt: string;
+  qrPayload: string;
+  authRequired: boolean;
+}
+
+export interface OAuthCapability {
+  provider: string;
+  loopbackPkce: boolean;
+  deviceCodeFlow: boolean;
+  recommended: string;
+  notice: string;
+}
+
+export interface OAuthFlowStatus {
+  flowId: string;
+  provider: string;
+  mode: string;
+  accountId: string;
+  state: 'pending' | 'completed' | 'failed' | 'expired';
+  authUrl?: string;
+  userCode?: string;
+  verificationUri?: string;
+  error?: string;
+  expiresAt: number;
+}

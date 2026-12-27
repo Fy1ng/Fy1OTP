@@ -1,0 +1,1460 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/fy1ng/fy1otp/internal/config"
+	"github.com/fy1ng/fy1otp/internal/hub"
+	"github.com/fy1ng/fy1otp/internal/mail"
+	"github.com/fy1ng/fy1otp/internal/oauth"
+	"github.com/fy1ng/fy1otp/internal/otp"
+)
+
+const (
+	AppVersion        = "0.1.0"
+	sessionCookieName = "fy1otp_session"
+	maxJSONBodyBytes  = 256 * 1024
+)
+
+// Options configures the core HTTP/WebSocket Server.
+type Options struct {
+	DataDir             string
+	EffectiveListenAddr string // actual runtime bind addr (overrides cfg.ListenAddr in /info & pairing)
+	EnableWebUI         bool
+	WebFS               fs.FS // built frontend dist FS (optional)
+	OnNewOTP            func(entry otp.Entry)
+}
+
+type pairingSession struct {
+	PairID    string    `json:"pairId"`
+	Token     string    `json:"pairingToken"`
+	Endpoints []string  `json:"endpoints"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	Used      bool      `json:"-"`
+}
+
+// Server ties together Config, OTP Store, Email Manager, OAuth Manager, WebSocket Hub, and HTTP API.
+type Server struct {
+	opts     Options
+	cfgStore *config.Store
+	otpStore *otp.Store
+	hub      *hub.Hub
+	oauthMgr *oauth.Manager
+	mailMgr  *mail.Manager
+
+	mu       sync.Mutex
+	sessions map[string]time.Time
+	pairings map[string]*pairingSession
+
+	onNewOTP func(otp.Entry)
+}
+
+// NewServer builds and wires a complete Fy1OTP core server instance.
+func NewServer(cfgStore *config.Store, opts Options) *Server {
+	cfg := cfgStore.Get()
+	otpStore := otp.NewStore(cfg.OTPTTLSeconds, nil)
+	wsHub := hub.New()
+
+	s := &Server{
+		opts:     opts,
+		cfgStore: cfgStore,
+		otpStore: otpStore,
+		hub:      wsHub,
+		sessions: make(map[string]time.Time),
+		pairings: make(map[string]*pairingSession),
+		onNewOTP: opts.OnNewOTP,
+	}
+
+	s.oauthMgr = oauth.NewManager(func(accountID string, expectedVersion uint64, tok oauth.TokenResult) error {
+		committed, err := s.cfgStore.UpdateAccountTokens(accountID, expectedVersion, tok.AccessToken, tok.RefreshToken, tok.ExpiresAt, true)
+		if err != nil {
+			return err
+		}
+		if !committed {
+			return fmt.Errorf("账号在授权期间已被修改或删除, 请重新发起授权")
+		}
+		if s.mailMgr != nil {
+			s.mailMgr.SyncFromConfig()
+		}
+		return nil
+	})
+
+	s.mailMgr = mail.NewManager(
+		cfgStore,
+		otpStore,
+		s.oauthMgr,
+		func(req otp.IngestRequest) {
+			s.ingestAndBroadcast(req)
+		},
+		func(st mail.AccountStatus) {
+			s.hub.Broadcast(hub.Event{
+				Type: "account.status",
+				Data: st,
+			})
+		},
+	)
+
+	return s
+}
+
+// StartWorkers starts background email listeners for all enabled accounts.
+func (s *Server) StartWorkers() {
+	s.mailMgr.SyncFromConfig()
+}
+
+// Close shuts down email workers, OAuth pollers, WebSocket connections, and wipes in-memory OTPs.
+func (s *Server) Close() {
+	s.oauthMgr.Cancel()
+	s.mailMgr.Stop()
+	s.hub.Close()
+	s.otpStore.Close()
+}
+
+// LatestOTP returns the newest active unused OTP (used by Desktop Tray quick copy).
+func (s *Server) LatestOTP() (otp.Entry, bool) {
+	return s.otpStore.Latest()
+}
+
+// ConfigStore exposes the server config store.
+func (s *Server) ConfigStore() *config.Store {
+	return s.cfgStore
+}
+
+// Handler returns the complete http.Handler with Host/Origin protection, optional auth, REST API, WebSocket, and embedded Web UI.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	// Public endpoints
+	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("POST /api/v1/auth/session", s.handleLoginSession)
+	mux.HandleFunc("DELETE /api/v1/auth/session", s.handleLogoutSession)
+	mux.HandleFunc("GET /api/v1/oauth/callback", s.handleOAuthCallback)
+	mux.HandleFunc("POST /api/v1/pairing/claim", s.handlePairingClaim)
+
+	// Protected endpoints (zero-friction when AuthEnabled==false)
+	mux.Handle("GET /api/v1/info", s.requireAuth(http.HandlerFunc(s.handleInfo)))
+	mux.Handle("GET /api/v1/otps", s.requireAuth(http.HandlerFunc(s.handleListOTPs)))
+	mux.Handle("POST /api/v1/otps/{id}/used", s.requireAuth(http.HandlerFunc(s.handleMarkOTPUsed)))
+	mux.Handle("DELETE /api/v1/otps/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteOTP)))
+	mux.Handle("POST /api/v1/otps/clear", s.requireAuth(http.HandlerFunc(s.handleClearOTPs)))
+
+	mux.Handle("POST /api/v1/ingest/sms", s.requireAuth(http.HandlerFunc(s.handleIngestSMS)))
+	mux.Handle("POST /api/v1/ingest/simulate", s.requireAuth(http.HandlerFunc(s.handleSimulate)))
+
+	mux.Handle("POST /api/v1/pairing/session", s.requireAuth(http.HandlerFunc(s.handleCreatePairing)))
+
+	mux.Handle("GET /api/v1/accounts", s.requireAuth(http.HandlerFunc(s.handleListAccounts)))
+	mux.Handle("POST /api/v1/accounts", s.requireAuth(http.HandlerFunc(s.handleCreateAccount)))
+	mux.Handle("PUT /api/v1/accounts/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateAccount)))
+	mux.Handle("DELETE /api/v1/accounts/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteAccount)))
+	mux.Handle("POST /api/v1/accounts/{id}/test", s.requireAuth(http.HandlerFunc(s.handleTestAccount)))
+	mux.Handle("POST /api/v1/accounts/{id}/check-now", s.requireAuth(http.HandlerFunc(s.handleCheckAccountNow)))
+
+	mux.Handle("GET /api/v1/settings", s.requireAuth(http.HandlerFunc(s.handleGetSettings)))
+	mux.Handle("PUT /api/v1/settings", s.requireAuth(http.HandlerFunc(s.handleUpdateSettings)))
+
+	mux.Handle("GET /api/v1/oauth/providers", s.requireAuth(http.HandlerFunc(s.handleOAuthProviders)))
+	mux.Handle("POST /api/v1/oauth/start", s.requireAuth(http.HandlerFunc(s.handleOAuthStart)))
+	mux.Handle("GET /api/v1/oauth/status/{flowId}", s.requireAuth(http.HandlerFunc(s.handleOAuthStatus)))
+
+	mux.Handle("GET /ws", s.requireAuth(http.HandlerFunc(s.handleWebSocket)))
+
+	// Shared static Web UI
+	if s.opts.EnableWebUI && s.opts.WebFS != nil {
+		mux.Handle("/", spaHandler(s.opts.WebFS))
+	} else {
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/" {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"service": "Fy1OTP Headless Server",
+					"version": AppVersion,
+					"webUI":   false,
+				})
+				return
+			}
+			http.NotFound(w, r)
+		})
+	}
+
+	return s.securityMiddleware(mux)
+}
+
+func (s *Server) securityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+		}
+
+		// 1. Validate Host header to block DNS rebinding attacks.
+		if !s.isAllowedHost(r.Host) {
+			writeError(w, http.StatusForbidden, "untrusted Host header")
+			return
+		}
+
+		// 2. Validate Origin header strictly to block drive-by websites from reading localhost/LAN OTPs.
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			if !s.isAllowedOrigin(origin) {
+				writeError(w, http.StatusForbidden, "untrusted Origin header")
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Fy1OTP-Token")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Vary", "Origin")
+		}
+
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) isAllowedHost(rawHost string) bool {
+	host := stripPort(rawHost)
+	if host == "" {
+		return false
+	}
+	if isLoopbackHost(host) || host == "wails.localhost" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		for _, localIP := range detectLANIPs() {
+			if localIP == host {
+				return true
+			}
+		}
+	}
+	cfg := s.cfgStore.Get()
+	for _, ah := range cfg.AllowedHosts {
+		if strings.EqualFold(stripPort(ah), host) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) isAllowedOrigin(origin string) bool {
+	low := strings.ToLower(origin)
+	if strings.HasPrefix(low, "chrome-extension://") ||
+		strings.HasPrefix(low, "moz-extension://") ||
+		strings.HasPrefix(low, "safari-web-extension://") ||
+		strings.HasPrefix(low, "wails://") {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	return s.isAllowedHost(u.Host)
+}
+
+func (s *Server) requireAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cfg := s.cfgStore.Get()
+		if !cfg.AuthEnabled || cfg.SharedSecret == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if s.checkRequestAuth(r, cfg.SharedSecret) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		writeError(w, http.StatusUnauthorized, "authentication required")
+	})
+}
+
+func (s *Server) checkRequestAuth(r *http.Request, secret string) bool {
+	// 1. Authorization: Bearer <secret>
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(auth, "Bearer ") {
+		tok := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+		if constantEqual(tok, secret) {
+			return true
+		}
+	}
+	// 2. X-Fy1OTP-Token: <secret>
+	if tok := strings.TrimSpace(r.Header.Get("X-Fy1OTP-Token")); tok != "" {
+		if constantEqual(tok, secret) {
+			return true
+		}
+	}
+	// 3. HttpOnly session cookie (browser Web UI + browser WebSocket)
+	if cookie, err := r.Cookie(sessionCookieName); err == nil && cookie.Value != "" {
+		s.mu.Lock()
+		exp, ok := s.sessions[cookie.Value]
+		if ok && time.Now().After(exp) {
+			delete(s.sessions, cookie.Value)
+			ok = false
+		}
+		s.mu.Unlock()
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) invalidateAllSessions() {
+	s.mu.Lock()
+	clear(s.sessions)
+	s.mu.Unlock()
+	s.hub.DisconnectAll()
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfgStore.Get()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":       "ok",
+		"version":      AppVersion,
+		"authRequired": cfg.AuthEnabled && cfg.SharedSecret != "",
+	})
+}
+
+func (s *Server) handleLoginSession(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfgStore.Get()
+	if !cfg.AuthEnabled || cfg.SharedSecret == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "authRequired": false})
+		return
+	}
+	var body struct {
+		Secret string `json:"secret"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !constantEqual(strings.TrimSpace(body.Secret), cfg.SharedSecret) {
+		writeError(w, http.StatusUnauthorized, "invalid secret")
+		return
+	}
+
+	sid := randomToken(32)
+	exp := time.Now().Add(7 * 24 * time.Hour)
+	s.mu.Lock()
+	s.sessions[sid] = exp
+	s.mu.Unlock()
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    sid,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+		Secure:   r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
+		Expires:  exp,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true})
+}
+
+func (s *Server) handleLogoutSession(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
+		s.mu.Lock()
+		delete(s.sessions, c.Value)
+		s.mu.Unlock()
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
+}
+
+func (s *Server) effectiveListenAddr(cfg config.ServerConfig) string {
+	if strings.TrimSpace(s.opts.EffectiveListenAddr) != "" {
+		return strings.TrimSpace(s.opts.EffectiveListenAddr)
+	}
+	return cfg.ListenAddr
+}
+
+func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfgStore.Get()
+	listen := s.effectiveListenAddr(cfg)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":       AppVersion,
+		"listenAddr":    listen,
+		"lanEnabled":    cfg.LANEnabled || strings.HasPrefix(listen, "0.0.0.0:") || strings.HasPrefix(listen, ":"),
+		"lanEndpoints":  s.lanEndpoints(listen),
+		"otpTtlSeconds": cfg.OTPTTLSeconds,
+		"wsClients":     s.hub.ClientCount(),
+	})
+}
+
+func (s *Server) handleListOTPs(w http.ResponseWriter, r *http.Request) {
+	domain := r.URL.Query().Get("domain")
+	includeUsed := r.URL.Query().Get("includeUsed") == "true"
+	var (
+		items   []otp.Entry
+		snapSeq uint64
+	)
+	s.hub.ReadAtSeq(func(seq uint64) {
+		items, _ = s.otpStore.List(domain, includeUsed)
+		snapSeq = seq
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"seq":   snapSeq,
+		"items": items,
+	})
+}
+
+func (s *Server) handleMarkOTPUsed(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var (
+		entry   otp.Entry
+		changed bool
+		found   bool
+	)
+	seq := s.hub.Publish(func() (hub.Event, bool) {
+		entry, _, changed, found = s.otpStore.MarkUsed(id)
+		if !found || !changed {
+			return hub.Event{}, false
+		}
+		return hub.Event{
+			Type: "otp.used",
+			Data: map[string]any{"id": entry.ID, "usedAt": entry.UsedAt},
+		}, true
+	})
+	if !found {
+		writeError(w, http.StatusNotFound, "otp not found or expired")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"changed": changed,
+		"seq":     seq,
+		"otp":     entry,
+	})
+}
+
+func (s *Server) handleDeleteOTP(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var deleted bool
+	seq := s.hub.Publish(func() (hub.Event, bool) {
+		_, deleted = s.otpStore.Delete(id)
+		if !deleted {
+			return hub.Event{}, false
+		}
+		return hub.Event{
+			Type: "otp.deleted",
+			Data: map[string]any{"id": id},
+		}, true
+	})
+	if !deleted {
+		writeError(w, http.StatusNotFound, "otp not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "seq": seq})
+}
+
+func (s *Server) handleClearOTPs(w http.ResponseWriter, r *http.Request) {
+	seq := s.hub.Publish(func() (hub.Event, bool) {
+		s.otpStore.Clear()
+		return hub.Event{Type: "otp.cleared"}, true
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"cleared": true, "seq": seq})
+}
+
+type smsIngestPayload struct {
+	MessageID  string `json:"messageId"`
+	DeviceID   string `json:"deviceId"`
+	DeviceName string `json:"deviceName"`
+	SimSlot    int    `json:"simSlot"`
+	Sender     string `json:"sender"`
+	Body       string `json:"body"`
+	Code       string `json:"code"`
+	Issuer     string `json:"issuer"`
+	Redacted   bool   `json:"redacted"`
+	AgeSeconds int    `json:"ageSeconds"`
+	ReceivedAt string `json:"receivedAt"`
+}
+
+func (s *Server) handleIngestSMS(w http.ResponseWriter, r *http.Request) {
+	var p smsIngestPayload
+	if err := decodeJSON(r, &p); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.processSMSIngest(w, p, false)
+}
+
+func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request) {
+	var p struct {
+		Channel    string `json:"channel"` // "sms" | "email"
+		Sender     string `json:"sender"`
+		SenderName string `json:"senderName"`
+		Subject    string `json:"subject"`
+		Body       string `json:"body"`
+		DeviceName string `json:"deviceName"`
+	}
+	if err := decodeJSON(r, &p); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ch := strings.ToLower(strings.TrimSpace(p.Channel))
+	if ch == "" {
+		ch = "sms"
+	}
+	if p.Body == "" {
+		p.Body = "【Cloudflare】您的验证码是 482910，5分钟内有效，请勿泄露。"
+	}
+	if p.Sender == "" {
+		if ch == "email" {
+			p.Sender = "no-reply@notify.cloudflare.com"
+			if p.Subject == "" {
+				p.Subject = "Cloudflare Verification Code"
+			}
+		} else {
+			p.Sender = "10690012345"
+		}
+	}
+
+	res := otp.Extract(otp.ExtractInput{
+		Channel:    ch,
+		Sender:     p.Sender,
+		SenderName: p.SenderName,
+		Subject:    p.Subject,
+		TextBody:   p.Body,
+	})
+	if !res.Found {
+		writeJSON(w, http.StatusOK, map[string]any{"accepted": false, "reason": "no_otp_detected"})
+		return
+	}
+
+	label := p.DeviceName
+	if label == "" {
+		if ch == "email" {
+			label = "模拟邮件测试"
+		} else {
+			label = "模拟短信测试"
+		}
+	}
+
+	addRes := s.ingestAndBroadcast(otp.IngestRequest{
+		DedupeKey:   "sim:" + randomToken(8),
+		Code:        res.Code,
+		Channel:     ch,
+		SourceLabel: label,
+		Issuer:      res.Issuer,
+		DomainHints: res.DomainHints,
+		Sender:      p.Sender,
+		Snippet:     res.Snippet,
+		Simulated:   true,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"accepted": addRes.Accepted,
+		"seq":      addRes.Seq,
+		"otp":      addRes.Entry,
+	})
+}
+
+func (s *Server) processSMSIngest(w http.ResponseWriter, p smsIngestPayload, simulated bool) {
+	if len(p.Sender) > 128 || len(p.Issuer) > 128 || len(p.DeviceName) > 128 || len(p.Body) > 4096 {
+		writeError(w, http.StatusBadRequest, "field length exceeds limit")
+		return
+	}
+
+	// Strict redacted contract: never accept plaintext body when redacted=true.
+	if p.Redacted {
+		if strings.TrimSpace(p.Body) != "" {
+			writeError(w, http.StatusBadRequest, "redacted mode must not include non-empty body")
+			return
+		}
+		if !otp.ValidateClientCode(p.Code) {
+			writeError(w, http.StatusBadRequest, "redacted mode requires a valid code (3-16 ASCII alnum/hyphen chars)")
+			return
+		}
+	}
+
+	deviceID := strings.TrimSpace(p.DeviceID)
+	if deviceID == "" {
+		deviceID = "webhook"
+	}
+	var dedupeKey string
+	if msgID := strings.TrimSpace(p.MessageID); msgID != "" {
+		dedupeKey = "sms:" + deviceID + ":" + msgID
+	} else {
+		bucket := time.Now().Unix() / 120
+		h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%d", deviceID, p.Sender, p.Body, p.Code, bucket)))
+		dedupeKey = "sms:" + deviceID + ":" + hex.EncodeToString(h[:8])
+	}
+
+	var srcTS *time.Time
+	if p.ReceivedAt != "" {
+		if t, err := time.Parse(time.RFC3339, p.ReceivedAt); err == nil {
+			u := t.UTC()
+			srcTS = &u
+		}
+	}
+
+	code := strings.TrimSpace(p.Code)
+	issuer := strings.TrimSpace(p.Issuer)
+	var domainHints []string
+	snippet := ""
+
+	if !p.Redacted {
+		ext := otp.Extract(otp.ExtractInput{
+			Channel:  "sms",
+			Sender:   p.Sender,
+			TextBody: p.Body,
+		})
+		if ext.Found {
+			code = ext.Code
+			if issuer == "" {
+				issuer = ext.Issuer
+			}
+			domainHints = ext.DomainHints
+			snippet = ext.Snippet
+		} else if !otp.ValidateClientCode(code) {
+			writeJSON(w, http.StatusOK, map[string]any{"accepted": false, "reason": "no_otp_detected"})
+			return
+		}
+	}
+
+	sourceLabel := strings.TrimSpace(p.DeviceName)
+	if sourceLabel == "" {
+		sourceLabel = "手机短信"
+	}
+	if p.SimSlot > 0 {
+		sourceLabel = fmt.Sprintf("%s (SIM%d)", sourceLabel, p.SimSlot)
+	}
+
+	res := s.ingestAndBroadcast(otp.IngestRequest{
+		DedupeKey:       dedupeKey,
+		Code:            code,
+		Channel:         "sms",
+		SourceLabel:     sourceLabel,
+		Issuer:          issuer,
+		DomainHints:     domainHints,
+		Sender:          p.Sender,
+		Snippet:         snippet,
+		Redacted:        p.Redacted,
+		Simulated:       simulated,
+		SourceTimestamp: srcTS,
+		AgeSeconds:      p.AgeSeconds,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"accepted":  res.Accepted,
+		"duplicate": res.Duplicate,
+		"reason":    res.Reason,
+		"seq":       res.Seq,
+		"otp":       res.Entry,
+	})
+}
+
+func (s *Server) ingestAndBroadcast(req otp.IngestRequest) otp.AddResult {
+	var res otp.AddResult
+	seq := s.hub.Publish(func() (hub.Event, bool) {
+		res = s.otpStore.Add(req)
+		if res.Accepted && !res.Duplicate {
+			return hub.Event{
+				Type: "otp.new",
+				Data: res.Entry,
+			}, true
+		}
+		return hub.Event{}, false
+	})
+	res.Seq = seq
+	if res.Accepted && !res.Duplicate && s.onNewOTP != nil {
+		s.onNewOTP(res.Entry)
+	}
+	return res
+}
+
+func (s *Server) handleCreatePairing(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfgStore.Get()
+	pairID := "pair_" + randomToken(8)
+	token := randomToken(16)
+	ps := &pairingSession{
+		PairID:    pairID,
+		Token:     token,
+		Endpoints: s.lanEndpoints(s.effectiveListenAddr(cfg)),
+		ExpiresAt: time.Now().UTC().Add(5 * time.Minute),
+	}
+
+	s.mu.Lock()
+	// GC expired pairing codes
+	now := time.Now().UTC()
+	for k, v := range s.pairings {
+		if now.After(v.ExpiresAt) {
+			delete(s.pairings, k)
+		}
+	}
+	s.pairings[token] = ps
+	s.mu.Unlock()
+
+	qrPayload, _ := json.Marshal(map[string]any{
+		"v":            1,
+		"endpoints":    ps.Endpoints,
+		"pairingToken": ps.Token,
+		"authRequired": cfg.AuthEnabled && cfg.SharedSecret != "",
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pairId":       ps.PairID,
+		"endpoints":    ps.Endpoints,
+		"expiresAt":    ps.ExpiresAt,
+		"qrPayload":    string(qrPayload),
+		"authRequired": cfg.AuthEnabled && cfg.SharedSecret != "",
+	})
+}
+
+func (s *Server) handlePairingClaim(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PairingToken string `json:"pairingToken"`
+		DeviceID     string `json:"deviceId"`
+		DeviceName   string `json:"deviceName"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	s.mu.Lock()
+	ps, ok := s.pairings[body.PairingToken]
+	if !ok || ps.Used || time.Now().UTC().After(ps.ExpiresAt) {
+		s.mu.Unlock()
+		writeError(w, http.StatusUnauthorized, "pairing token invalid or expired")
+		return
+	}
+	ps.Used = true
+	delete(s.pairings, body.PairingToken)
+	s.mu.Unlock()
+
+	cfg := s.cfgStore.Get()
+	resp := map[string]any{
+		"paired":       true,
+		"serverName":   "Fy1OTP",
+		"authRequired": cfg.AuthEnabled && cfg.SharedSecret != "",
+	}
+	// Only exchange token during the one-time claimed pairing handshake when auth is active.
+	if cfg.AuthEnabled && cfg.SharedSecret != "" {
+		resp["token"] = cfg.SharedSecret
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+type accountWithStatus struct {
+	config.PublicAccount
+	Status mail.AccountStatus `json:"status"`
+}
+
+func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfgStore.Get()
+	out := make([]accountWithStatus, 0, len(cfg.Accounts))
+	for _, a := range cfg.Accounts {
+		out = append(out, accountWithStatus{
+			PublicAccount: a.Public(),
+			Status:        s.mailMgr.StatusOf(a.ID),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accounts": out})
+}
+
+type accountUpsertPayload struct {
+	Name          string          `json:"name"`
+	Provider      string          `json:"provider"`
+	Email         string          `json:"email"`
+	IMAPHost      string          `json:"imapHost"`
+	IMAPPort      int             `json:"imapPort"`
+	UseTLS        *bool           `json:"useTls"`
+	AuthType      config.AuthType `json:"authType"`
+	Password      string          `json:"password"`
+	Mailbox       string          `json:"mailbox"`
+	SendIMAPID    *bool           `json:"sendImapId"`
+	ProxyURL      *string         `json:"proxyUrl"`
+	OAuthClientID *string         `json:"oauthClientId"`
+	Enabled       *bool           `json:"enabled"`
+}
+
+func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
+	var p accountUpsertPayload
+	if err := decodeJSON(r, &p); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(p.Email) == "" || strings.TrimSpace(p.IMAPHost) == "" {
+		writeError(w, http.StatusBadRequest, "email and imapHost are required")
+		return
+	}
+
+	useTLS := true
+	if p.UseTLS != nil {
+		useTLS = *p.UseTLS
+	}
+	enabled := true
+	if p.Enabled != nil {
+		enabled = *p.Enabled
+	}
+	port := p.IMAPPort
+	if port <= 0 {
+		port = 993
+	}
+	mailbox := strings.TrimSpace(p.Mailbox)
+	if mailbox == "" {
+		mailbox = "INBOX"
+	}
+	authType := p.AuthType
+	if authType == "" {
+		authType = config.AuthPassword
+	}
+	sendID := false
+	if p.SendIMAPID != nil {
+		sendID = *p.SendIMAPID
+	}
+	proxyURL := ""
+	if p.ProxyURL != nil {
+		proxyURL = strings.TrimSpace(*p.ProxyURL)
+	}
+	oauthCID := ""
+	if p.OAuthClientID != nil {
+		oauthCID = strings.TrimSpace(*p.OAuthClientID)
+	}
+
+	acc := config.EmailAccount{
+		ID:            config.NewAccountID(),
+		Version:       1,
+		Name:          strings.TrimSpace(p.Name),
+		Provider:      strings.TrimSpace(p.Provider),
+		Email:         strings.TrimSpace(p.Email),
+		IMAPHost:      strings.TrimSpace(p.IMAPHost),
+		IMAPPort:      port,
+		UseTLS:        useTLS,
+		AuthType:      authType,
+		Password:      p.Password,
+		Mailbox:       mailbox,
+		SendIMAPID:    sendID,
+		ProxyURL:      proxyURL,
+		OAuthClientID: oauthCID,
+		Enabled:       enabled,
+	}
+	if acc.Name == "" {
+		acc.Name = acc.Email
+	}
+
+	_, err := s.cfgStore.Update(func(cfg *config.ServerConfig) error {
+		cfg.Accounts = append(cfg.Accounts, acc)
+		return nil
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	s.mailMgr.SyncFromConfig()
+	writeJSON(w, http.StatusCreated, accountWithStatus{
+		PublicAccount: acc.Public(),
+		Status:        s.mailMgr.StatusOf(acc.ID),
+	})
+}
+
+func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var p accountUpsertPayload
+	if err := decodeJSON(r, &p); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var updated config.EmailAccount
+	found := false
+	_, err := s.cfgStore.Update(func(cfg *config.ServerConfig) error {
+		for i := range cfg.Accounts {
+			if cfg.Accounts[i].ID == id {
+				found = true
+				a := &cfg.Accounts[i]
+				a.Version++
+				if strings.TrimSpace(p.Name) != "" {
+					a.Name = strings.TrimSpace(p.Name)
+				}
+				if strings.TrimSpace(p.Provider) != "" {
+					a.Provider = strings.TrimSpace(p.Provider)
+				}
+				if strings.TrimSpace(p.Email) != "" {
+					a.Email = strings.TrimSpace(p.Email)
+				}
+				if strings.TrimSpace(p.IMAPHost) != "" {
+					a.IMAPHost = strings.TrimSpace(p.IMAPHost)
+				}
+				if p.IMAPPort > 0 {
+					a.IMAPPort = p.IMAPPort
+				}
+				if p.UseTLS != nil {
+					a.UseTLS = *p.UseTLS
+				}
+				if p.AuthType != "" {
+					a.AuthType = p.AuthType
+				}
+				if p.Password != "" {
+					a.Password = p.Password
+				}
+				if strings.TrimSpace(p.Mailbox) != "" {
+					a.Mailbox = strings.TrimSpace(p.Mailbox)
+				}
+				if p.SendIMAPID != nil {
+					a.SendIMAPID = *p.SendIMAPID
+				}
+				if p.ProxyURL != nil {
+					a.ProxyURL = strings.TrimSpace(*p.ProxyURL)
+				}
+				if p.OAuthClientID != nil {
+					a.OAuthClientID = strings.TrimSpace(*p.OAuthClientID)
+				}
+				if p.Enabled != nil {
+					a.Enabled = *p.Enabled
+				}
+				updated = *a
+				return nil
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "account not found")
+		return
+	}
+
+	s.mailMgr.SyncFromConfig()
+	writeJSON(w, http.StatusOK, accountWithStatus{
+		PublicAccount: updated.Public(),
+		Status:        s.mailMgr.StatusOf(updated.ID),
+	})
+}
+
+func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	found := false
+	_, err := s.cfgStore.Update(func(cfg *config.ServerConfig) error {
+		for i := range cfg.Accounts {
+			if cfg.Accounts[i].ID == id {
+				found = true
+				cfg.Accounts = append(cfg.Accounts[:i], cfg.Accounts[i+1:]...)
+				return nil
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "account not found")
+		return
+	}
+
+	s.mailMgr.SyncFromConfig()
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *Server) handleTestAccount(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	cfg := s.cfgStore.Get()
+	var target *config.EmailAccount
+	for i := range cfg.Accounts {
+		if cfg.Accounts[i].ID == id {
+			acc := cfg.Accounts[i]
+			target = &acc
+			break
+		}
+	}
+	if target == nil {
+		writeError(w, http.StatusNotFound, "account not found")
+		return
+	}
+
+	msg, err := mail.TestConnection(r.Context(), *target, cfg.GlobalProxy, s.oauthMgr, s.cfgStore)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": msg})
+}
+
+func (s *Server) handleCheckAccountNow(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ok := s.mailMgr.CheckNow(id)
+	writeJSON(w, http.StatusOK, map[string]any{"triggered": ok})
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfgStore.Get()
+	writeJSON(w, http.StatusOK, config.PublicSettings{
+		ListenAddr:    cfg.ListenAddr,
+		LANEnabled:    cfg.LANEnabled,
+		AllowedHosts:  cfg.AllowedHosts,
+		OTPTTLSeconds: cfg.OTPTTLSeconds,
+		GlobalProxy:   cfg.GlobalProxy,
+		AuthEnabled:   cfg.AuthEnabled,
+		HasSecret:     cfg.SharedSecret != "",
+	})
+}
+
+func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	var p struct {
+		ListenAddr      *string  `json:"listenAddr"`
+		LANEnabled      *bool    `json:"lanEnabled"`
+		AllowedHosts    []string `json:"allowedHosts"`
+		OTPTTLSeconds   *int     `json:"otpTtlSeconds"`
+		GlobalProxy     *string  `json:"globalProxy"`
+		AuthEnabled     *bool    `json:"authEnabled"`
+		NewSharedSecret *string  `json:"newSharedSecret"`
+		ClearSecret     bool     `json:"clearSecret"`
+	}
+	if err := decodeJSON(r, &p); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	secretChanged := false
+	proxyChanged := false
+	updated, err := s.cfgStore.Update(func(cfg *config.ServerConfig) error {
+		if p.LANEnabled != nil {
+			cfg.LANEnabled = *p.LANEnabled
+			if p.ListenAddr == nil {
+				port := portOf(cfg.ListenAddr, config.DefaultPort)
+				if cfg.LANEnabled {
+					cfg.ListenAddr = fmt.Sprintf("0.0.0.0:%d", port)
+				} else {
+					cfg.ListenAddr = fmt.Sprintf("127.0.0.1:%d", port)
+				}
+			}
+		}
+		if p.ListenAddr != nil && strings.TrimSpace(*p.ListenAddr) != "" {
+			cfg.ListenAddr = strings.TrimSpace(*p.ListenAddr)
+		}
+		if p.AllowedHosts != nil {
+			cleaned := make([]string, 0, len(p.AllowedHosts))
+			for _, h := range p.AllowedHosts {
+				h = strings.TrimSpace(h)
+				if h != "" {
+					cleaned = append(cleaned, h)
+				}
+			}
+			cfg.AllowedHosts = cleaned
+		}
+		if p.OTPTTLSeconds != nil {
+			cfg.OTPTTLSeconds = *p.OTPTTLSeconds
+		}
+		if p.GlobalProxy != nil {
+			if cfg.GlobalProxy != strings.TrimSpace(*p.GlobalProxy) {
+				proxyChanged = true
+				cfg.GlobalProxy = strings.TrimSpace(*p.GlobalProxy)
+			}
+		}
+		if p.ClearSecret {
+			cfg.SharedSecret = ""
+			cfg.AuthEnabled = false
+			secretChanged = true
+		}
+		if p.NewSharedSecret != nil && strings.TrimSpace(*p.NewSharedSecret) != "" {
+			cfg.SharedSecret = strings.TrimSpace(*p.NewSharedSecret)
+			secretChanged = true
+		}
+		if p.AuthEnabled != nil {
+			if *p.AuthEnabled && cfg.SharedSecret == "" {
+				return fmt.Errorf("请先设置访问密钥再开启鉴权保护")
+			}
+			if cfg.AuthEnabled != *p.AuthEnabled {
+				secretChanged = true
+			}
+			cfg.AuthEnabled = *p.AuthEnabled
+		}
+		return nil
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	s.otpStore.SetTTLSeconds(updated.OTPTTLSeconds)
+	if secretChanged {
+		s.invalidateAllSessions()
+	}
+	if proxyChanged {
+		// Bump versions so workers reconnect through updated global proxy.
+		_, _ = s.cfgStore.Update(func(c *config.ServerConfig) error {
+			for i := range c.Accounts {
+				c.Accounts[i].Version++
+			}
+			return nil
+		})
+		s.mailMgr.SyncFromConfig()
+	}
+
+	writeJSON(w, http.StatusOK, config.PublicSettings{
+		ListenAddr:    updated.ListenAddr,
+		LANEnabled:    updated.LANEnabled,
+		AllowedHosts:  updated.AllowedHosts,
+		OTPTTLSeconds: updated.OTPTTLSeconds,
+		GlobalProxy:   updated.GlobalProxy,
+		AuthEnabled:   updated.AuthEnabled,
+		HasSecret:     updated.SharedSecret != "",
+	})
+}
+
+func (s *Server) handleOAuthProviders(w http.ResponseWriter, r *http.Request) {
+	isLoopback := isLoopbackHost(stripPort(r.Host))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"isLoopback": isLoopback,
+		"providers":  oauth.Capabilities(isLoopback),
+	})
+}
+
+func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
+	var req oauth.StartRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cfg := s.cfgStore.Get()
+	if req.AccountID != "" {
+		found := false
+		for _, a := range cfg.Accounts {
+			if a.ID == req.AccountID {
+				found = true
+				req.AccountVersion = a.Version
+				if req.ProxyURL == "" && a.ProxyURL != "" {
+					req.ProxyURL = a.ProxyURL
+				}
+				break
+			}
+		}
+		if !found {
+			writeError(w, http.StatusNotFound, "account not found")
+			return
+		}
+	}
+	if req.ProxyURL == "" {
+		req.ProxyURL = cfg.GlobalProxy
+	}
+	if req.Mode == "" || req.Mode == "pkce_loopback" {
+		if req.RedirectURI == "" {
+			scheme := "http"
+			if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+				scheme = "https"
+			}
+			req.RedirectURI = fmt.Sprintf("%s://%s/api/v1/oauth/callback", scheme, r.Host)
+		}
+	}
+	status, err := s.oauthMgr.Start(r.Context(), req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	st, err := s.oauthMgr.HandleCallback(r.Context(), q.Get("state"), q.Get("code"), q.Get("error"))
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprintf(w, "<!doctype html><meta charset=utf-8><body style='font-family:system-ui;padding:32px'><h2>授权失败</h2><p>%s</p></body>", htmlEscape(err.Error()))
+		return
+	}
+	if st.State == "completed" {
+		_, _ = fmt.Fprint(w, "<!doctype html><meta charset=utf-8><body style='font-family:system-ui;padding:32px'><h2>授权成功</h2><p>可以关闭此页面并返回 Fy1OTP.</p></body>")
+		return
+	}
+	w.WriteHeader(http.StatusBadRequest)
+	_, _ = fmt.Fprintf(w, "<!doctype html><meta charset=utf-8><body style='font-family:system-ui;padding:32px'><h2>授权未完成</h2><p>%s</p></body>", htmlEscape(st.Error))
+}
+
+func (s *Server) handleOAuthStatus(w http.ResponseWriter, r *http.Request) {
+	flowID := r.PathValue("flowId")
+	st, err := s.oauthMgr.Status(flowID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
+	upgrader := websocket.Upgrader{
+		ReadBufferSize:  2048,
+		WriteBufferSize: 4096,
+		CheckOrigin: func(req *http.Request) bool {
+			origin := strings.TrimSpace(req.Header.Get("Origin"))
+			return origin == "" || s.isAllowedOrigin(origin)
+		},
+	}
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+
+	s.hub.RegisterAndSnapshot(conn, func(seq uint64) any {
+		items, _ := s.otpStore.List("", true)
+		return map[string]any{
+			"otps":     items,
+			"accounts": s.mailMgr.Statuses(),
+		}
+	})
+}
+
+func (s *Server) lanEndpoints(listenAddr string) []string {
+	port := portOf(listenAddr, config.DefaultPort)
+	ips := detectPreferredLANIPs()
+	out := make([]string, 0, len(ips)+1)
+	for _, ip := range ips {
+		out = append(out, fmt.Sprintf("http://%s:%d", ip, port))
+	}
+	if len(out) == 0 {
+		out = append(out, fmt.Sprintf("http://127.0.0.1:%d", port))
+	}
+	return out
+}
+
+// detectPreferredLANIPs returns real physical LAN IPs (RFC1918) + Tailscale CGNAT (100.64.0.0/10),
+// filtering out proxy TUN / WSL / Hyper-V / VMware virtual adapters so pairing QR codes stay clean.
+func detectPreferredLANIPs() []string {
+	primary := detectPrimaryOutboundIP()
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		if primary != "" {
+			return []string{primary}
+		}
+		return nil
+	}
+
+	var lanIPs []string
+	var tailscaleIPs []string
+	seen := map[string]bool{}
+	if primary != "" && isPrivateRFC1918(net.ParseIP(primary)) {
+		lanIPs = append(lanIPs, primary)
+		seen[primary] = true
+	}
+
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if isVirtualInterfaceName(iface.Name) {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || ip4.IsLinkLocalUnicast() || ip4.IsLoopback() {
+				continue
+			}
+			ipStr := ip4.String()
+			if seen[ipStr] {
+				continue
+			}
+			if isPrivateRFC1918(ip4) {
+				lanIPs = append(lanIPs, ipStr)
+				seen[ipStr] = true
+			} else if isCGNAT(ip4) {
+				tailscaleIPs = append(tailscaleIPs, ipStr)
+				seen[ipStr] = true
+			}
+		}
+	}
+
+	out := append(lanIPs, tailscaleIPs...)
+	if len(out) > 3 {
+		out = out[:3]
+	}
+	return out
+}
+
+func detectPrimaryOutboundIP() string {
+	conn, err := net.DialTimeout("udp4", "223.5.5.5:80", 300*time.Millisecond)
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+	if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok && ua.IP != nil {
+		if ip4 := ua.IP.To4(); ip4 != nil && isPrivateRFC1918(ip4) {
+			return ip4.String()
+		}
+	}
+	return ""
+}
+
+func isVirtualInterfaceName(name string) bool {
+	low := strings.ToLower(name)
+	for _, kw := range []string{
+		"wintun", "utun", "tun", "tap", "clash", "mihomo", "sing-box", "flclash",
+		"vethernet", "wsl", "hyper-v", "vmware", "vmnet", "virtualbox", "vbox",
+		"docker", "br-", "veth", "virbr", "npcap", "zerotier", "radmin", "hamachi",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPrivateRFC1918(ip net.IP) bool {
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return false
+	}
+	return ip4[0] == 10 ||
+		(ip4[0] == 172 && ip4[1] >= 16 && ip4[1] <= 31) ||
+		(ip4[0] == 192 && ip4[1] == 168)
+}
+
+func isCGNAT(ip net.IP) bool {
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return false
+	}
+	return ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+}
+
+func detectLANIPs() []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || ip4.IsLinkLocalUnicast() || ip4.IsLoopback() {
+				continue
+			}
+			out = append(out, ip4.String())
+		}
+	}
+	return out
+}
+
+func spaHandler(webFS fs.FS) http.Handler {
+	fileServer := http.FileServer(http.FS(webFS))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(r.URL.Path, "/")
+		if p == "" {
+			p = "index.html"
+		}
+		if f, err := webFS.Open(p); err == nil {
+			_ = f.Close()
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+		// SPA fallback to index.html for client-side routes.
+		if idx, err := fs.ReadFile(webFS, "index.html"); err == nil {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write(idx)
+			return
+		}
+		http.NotFound(w, r)
+	})
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxJSONBodyBytes))
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("invalid JSON payload: %w", err)
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]any{"error": msg})
+}
+
+func stripPort(hostport string) string {
+	hostport = strings.TrimSpace(hostport)
+	if hostport == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		return strings.ToLower(strings.Trim(h, "[]"))
+	}
+	return strings.ToLower(strings.Trim(hostport, "[]"))
+}
+
+func portOf(addr string, fallback int) int {
+	if _, p, err := net.SplitHostPort(addr); err == nil {
+		if n, err := strconv.Atoi(p); err == nil && n > 0 {
+			return n
+		}
+	}
+	return fallback
+}
+
+func isLoopbackHost(host string) bool {
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+func constantEqual(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+func randomToken(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func htmlEscape(s string) string {
+	repl := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+	return repl.Replace(s)
+}
+
+// Keep context import used cleanly.
+var _ = context.Background
