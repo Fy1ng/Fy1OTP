@@ -91,10 +91,27 @@ export function EmailAccountModal({
   const googleCidInputRef = useRef<HTMLInputElement | null>(null);
   const customHostInputRef = useRef<HTMLInputElement | null>(null);
   const advHostInputRef = useRef<HTMLInputElement | null>(null);
+  const isComposingRef = useRef(false);
+  const justPastedRef = useRef(false);
+  const splitTimerRef = useRef<number | null>(null);
+  const localInputRef = useRef(initialSplit.localPart);
+
+  function updateLocalInput(next: string) {
+    localInputRef.current = next;
+    setLocalInput(next);
+  }
+
+  function clearSplitTimer() {
+    if (splitTimerRef.current !== null) {
+      window.clearTimeout(splitTimerRef.current);
+      splitTimerRef.current = null;
+    }
+  }
 
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     return () => {
+      clearSplitTimer();
       if (opener && opener.isConnected) {
         opener.focus();
       }
@@ -114,9 +131,12 @@ export function EmailAccountModal({
   }, [step, provider]);
 
   function selectProvider(p: EmailProviderDef) {
+    clearSplitTimer();
+    isComposingRef.current = false;
+    justPastedRef.current = false;
     setProvider(p);
     setStep(2);
-    setLocalInput('');
+    updateLocalInput('');
     setDomainIdx(0);
     setFreeEmailOverride(false);
     setAuthType(p.authModes[0].id);
@@ -135,38 +155,99 @@ export function EmailAccountModal({
 
   function backToStep1() {
     if (isEdit) return;
+    clearSplitTimer();
+    isComposingRef.current = false;
+    justPastedRef.current = false;
     setStep(1);
     setProvider(null);
     setFormError('');
   }
 
-  function handleLocalEmailChange(rawValue: string) {
+  function syncDomainFromValue(rawValue: string) {
+    if (!provider || freeEmailOverride || provider.domains.length === 0) return;
+    const parsed = splitEmailForProvider(rawValue, provider);
+    if (parsed.matched) {
+      setDomainIdx(parsed.domainIdx);
+      setImapHost(provider.domains[parsed.domainIdx].imapHost);
+    }
+  }
+
+  function applyDomainSplit(rawValue: string): boolean {
+    if (!provider || freeEmailOverride || provider.domains.length === 0) return false;
+    const parsed = splitEmailForProvider(rawValue, provider);
+    if (parsed.matched) {
+      updateLocalInput(parsed.localPart);
+      setDomainIdx(parsed.domainIdx);
+      setImapHost(provider.domains[parsed.domainIdx].imapHost);
+      return true;
+    }
+    return false;
+  }
+
+  function scheduleDeferredSplit(fallbackValue: string) {
+    clearSplitTimer();
+    splitTimerRef.current = window.setTimeout(() => {
+      splitTimerRef.current = null;
+      if (isComposingRef.current) return;
+      const current = localInputRef.current || fallbackValue;
+      applyDomainSplit(current);
+    }, 160);
+  }
+
+  function handleLocalEmailChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const rawValue = e.target.value;
+    const native = e.nativeEvent as InputEvent;
+    const composing = isComposingRef.current || Boolean(native?.isComposing);
+    const inputType = native?.inputType ?? '';
+    const isPaste = justPastedRef.current || inputType === 'insertFromPaste';
+    justPastedRef.current = false;
+    clearSplitTimer();
+
     if (!provider || freeEmailOverride || provider.domains.length === 0) {
-      setLocalInput(rawValue);
+      updateLocalInput(rawValue);
       return;
     }
-    const trimmed = rawValue.trim();
-    const atIdx = trimmed.indexOf('@');
-    if (atIdx > 0) {
-      const local = trimmed.slice(0, atIdx);
-      const dom = trimmed.slice(atIdx).toLowerCase();
-      const matchIdx = provider.domains.findIndex((d) => d.suffix.toLowerCase() === dom);
-      if (matchIdx >= 0) {
-        setLocalInput(local);
-        setDomainIdx(matchIdx);
-        setImapHost(provider.domains[matchIdx].imapHost);
+
+    // Never mutate input value while IME composition is active (prevents TSF/Blink duplicate commits).
+    if (composing) {
+      updateLocalInput(rawValue);
+      syncDomainFromValue(rawValue);
+      return;
+    }
+
+    // Explicit clipboard paste: split immediately so pasted full email separates cleanly.
+    if (isPaste) {
+      if (applyDomainSplit(rawValue)) {
         return;
       }
+      updateLocalInput(rawValue);
+      return;
     }
-    setLocalInput(rawValue);
+
+    // Normal typing or non-composing phrase completion: never rewrite input synchronously.
+    const delta = rawValue.length - localInputRef.current.length;
+    updateLocalInput(rawValue);
+    syncDomainFromValue(rawValue);
+
+    if (
+      (delta >= 2 || inputType === 'insertReplacementText') &&
+      splitEmailForProvider(rawValue, provider).matched
+    ) {
+      scheduleDeferredSplit(rawValue);
+    }
   }
 
   function handleDomainSelect(suffix: string) {
     if (!provider) return;
     const idx = provider.domains.findIndex((d) => d.suffix === suffix);
     if (idx < 0) return;
+    clearSplitTimer();
     setDomainIdx(idx);
     setImapHost(provider.domains[idx].imapHost);
+    const parsed = splitEmailForProvider(localInputRef.current, provider);
+    if (parsed.matched) {
+      updateLocalInput(parsed.localPart);
+    }
   }
 
   const effectiveAuthModes = useMemo(() => {
@@ -366,7 +447,28 @@ export function EmailAccountModal({
                             : '输入邮箱前缀'
                     }
                     value={localInput}
-                    onChange={(e) => handleLocalEmailChange(e.target.value)}
+                    onCompositionStart={() => {
+                      isComposingRef.current = true;
+                      justPastedRef.current = false;
+                      clearSplitTimer();
+                    }}
+                    onCompositionEnd={(e) => {
+                      isComposingRef.current = false;
+                      const val = e.currentTarget.value;
+                      syncDomainFromValue(val);
+                      scheduleDeferredSplit(val);
+                    }}
+                    onPaste={() => {
+                      justPastedRef.current = true;
+                      clearSplitTimer();
+                    }}
+                    onChange={handleLocalEmailChange}
+                    onBlur={() => {
+                      clearSplitTimer();
+                      if (!isComposingRef.current) {
+                        applyDomainSplit(localInputRef.current);
+                      }
+                    }}
                   />
                   {showStaticSuffix && (
                     <span className="compound-static-suffix" translate="no">
