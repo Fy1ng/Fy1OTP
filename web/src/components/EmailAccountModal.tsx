@@ -93,7 +93,7 @@ export function EmailAccountModal({
   const advHostInputRef = useRef<HTMLInputElement | null>(null);
   const isComposingRef = useRef(false);
   const justPastedRef = useRef(false);
-  const splitTimerRef = useRef<number | null>(null);
+  const splitSeqRef = useRef(0);
   const localInputRef = useRef(initialSplit.localPart);
 
   function updateLocalInput(next: string) {
@@ -101,17 +101,14 @@ export function EmailAccountModal({
     setLocalInput(next);
   }
 
-  function clearSplitTimer() {
-    if (splitTimerRef.current !== null) {
-      window.clearTimeout(splitTimerRef.current);
-      splitTimerRef.current = null;
-    }
+  function cancelPendingSplit() {
+    splitSeqRef.current++;
   }
 
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     return () => {
-      clearSplitTimer();
+      cancelPendingSplit();
       if (opener && opener.isConnected) {
         opener.focus();
       }
@@ -131,7 +128,7 @@ export function EmailAccountModal({
   }, [step, provider]);
 
   function selectProvider(p: EmailProviderDef) {
-    clearSplitTimer();
+    cancelPendingSplit();
     isComposingRef.current = false;
     justPastedRef.current = false;
     setProvider(p);
@@ -155,7 +152,7 @@ export function EmailAccountModal({
 
   function backToStep1() {
     if (isEdit) return;
-    clearSplitTimer();
+    cancelPendingSplit();
     isComposingRef.current = false;
     justPastedRef.current = false;
     setStep(1);
@@ -184,14 +181,13 @@ export function EmailAccountModal({
     return false;
   }
 
-  function scheduleDeferredSplit(fallbackValue: string) {
-    clearSplitTimer();
-    splitTimerRef.current = window.setTimeout(() => {
-      splitTimerRef.current = null;
-      if (isComposingRef.current) return;
+  function scheduleSameFrameSplit(fallbackValue: string) {
+    const seq = ++splitSeqRef.current;
+    queueMicrotask(() => {
+      if (seq !== splitSeqRef.current || isComposingRef.current) return;
       const current = localInputRef.current || fallbackValue;
       applyDomainSplit(current);
-    }, 160);
+    });
   }
 
   function handleLocalEmailChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -201,7 +197,7 @@ export function EmailAccountModal({
     const inputType = native?.inputType ?? '';
     const isPaste = justPastedRef.current || inputType === 'insertFromPaste';
     justPastedRef.current = false;
-    clearSplitTimer();
+    cancelPendingSplit();
 
     if (!provider || freeEmailOverride || provider.domains.length === 0) {
       updateLocalInput(rawValue);
@@ -233,7 +229,7 @@ export function EmailAccountModal({
       (delta >= 2 || inputType === 'insertReplacementText') &&
       splitEmailForProvider(rawValue, provider).matched
     ) {
-      scheduleDeferredSplit(rawValue);
+      scheduleSameFrameSplit(rawValue);
     }
   }
 
@@ -241,7 +237,7 @@ export function EmailAccountModal({
     if (!provider) return;
     const idx = provider.domains.findIndex((d) => d.suffix === suffix);
     if (idx < 0) return;
-    clearSplitTimer();
+    cancelPendingSplit();
     setDomainIdx(idx);
     setImapHost(provider.domains[idx].imapHost);
     const parsed = splitEmailForProvider(localInputRef.current, provider);
@@ -450,21 +446,22 @@ export function EmailAccountModal({
                     onCompositionStart={() => {
                       isComposingRef.current = true;
                       justPastedRef.current = false;
-                      clearSplitTimer();
+                      cancelPendingSplit();
                     }}
                     onCompositionEnd={(e) => {
                       isComposingRef.current = false;
                       const val = e.currentTarget.value;
+                      localInputRef.current = val;
                       syncDomainFromValue(val);
-                      scheduleDeferredSplit(val);
+                      scheduleSameFrameSplit(val);
                     }}
                     onPaste={() => {
                       justPastedRef.current = true;
-                      clearSplitTimer();
+                      cancelPendingSplit();
                     }}
                     onChange={handleLocalEmailChange}
                     onBlur={() => {
-                      clearSplitTimer();
+                      cancelPendingSplit();
                       if (!isComposingRef.current) {
                         applyDomainSplit(localInputRef.current);
                       }
