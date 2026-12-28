@@ -3,7 +3,6 @@ import {
   DEFAULT_SETTINGS,
   type AutofillMode,
   type ExtensionSettings,
-  type SpamAutofillPolicy,
   type TriggerPosition,
 } from './types';
 
@@ -11,18 +10,13 @@ const SETTINGS_KEY = 'fy1otp_settings_v1';
 const SESSION_SECRET_KEY = 'fy1otp_session_secret_v1';
 
 function sanitizeAutofillMode(raw: unknown): AutofillMode {
-  if (raw === 'auto' || raw === 'confirm' || raw === 'dropdown') return raw;
+  if (raw === 'auto' || raw === 'dropdown') return raw;
   return DEFAULT_SETTINGS.autofillMode;
 }
 
 function sanitizeTriggerPosition(raw: unknown): TriggerPosition {
   if (raw === 'outside_right' || raw === 'outside_left' || raw === 'auto') return raw;
   return DEFAULT_SETTINGS.triggerPosition;
-}
-
-function sanitizeSpamPolicy(raw: unknown): SpamAutofillPolicy {
-  if (raw === 'manual' || raw === 'confirm') return raw;
-  return DEFAULT_SETTINGS.spamAutofillPolicy;
 }
 
 /**
@@ -48,7 +42,7 @@ export async function loadSettings(): Promise<ExtensionSettings> {
     autofillMode: sanitizeAutofillMode(raw.autofillMode),
     autoSubmit: Boolean(raw.autoSubmit),
     triggerPosition: sanitizeTriggerPosition(raw.triggerPosition),
-    spamAutofillPolicy: sanitizeSpamPolicy(raw.spamAutofillPolicy),
+    allowSpamAutofill: raw.allowSpamAutofill === true,
     autoCopyNewOtp: Boolean(raw.autoCopyNewOtp),
     disabledHosts: Array.isArray(raw.disabledHosts)
       ? raw.disabledHosts.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
@@ -103,7 +97,7 @@ export async function saveSettingsWithSecretHygiene(
     autofillMode: sanitizeAutofillMode(next.autofillMode),
     autoSubmit: Boolean(next.autoSubmit),
     triggerPosition: sanitizeTriggerPosition(next.triggerPosition),
-    spamAutofillPolicy: sanitizeSpamPolicy(next.spamAutofillPolicy),
+    allowSpamAutofill: next.allowSpamAutofill === true,
     autoCopyNewOtp: Boolean(next.autoCopyNewOtp),
     disabledHosts: dedupeList(next.disabledHosts),
     trustedAnyOtpOrigins: dedupeList(next.trustedAnyOtpOrigins),

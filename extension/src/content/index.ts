@@ -6,7 +6,6 @@ import type {
   ContentToSWMessage,
   DesensitizedCandidate,
   SWToContentMessage,
-  SpamAutofillPolicy,
   TriggerPosition,
 } from '../shared/types';
 import {
@@ -32,12 +31,11 @@ interface LocalContentState {
   autofillMode: AutofillMode;
   autoSubmit: boolean;
   triggerPosition: TriggerPosition;
-  spamAutofillPolicy: SpamAutofillPolicy;
+  allowSpamAutofill: boolean;
   siteDisabled: boolean;
   canAutoFillFrame: boolean;
   candidates: DesensitizedCandidate[];
   autoFillCandidateId: string | null;
-  confirmCandidateId: string | null;
 }
 
 let state: LocalContentState = {
@@ -46,19 +44,17 @@ let state: LocalContentState = {
   autofillMode: 'dropdown',
   autoSubmit: false,
   triggerPosition: 'auto',
-  spamAutofillPolicy: 'confirm',
+  allowSpamAutofill: false,
   siteDisabled: false,
   canAutoFillFrame: false,
   candidates: [],
   autoFillCandidateId: null,
-  confirmCandidateId: null,
 };
 
 let activeTarget: OTPTarget | null = null;
 let claimInFlight = false;
 let suppressFocusDropdownUntil = 0;
 const attemptedAutoFillIds = new Set<string>();
-const dismissedConfirmIds = new Set<string>();
 let scanDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function copyTextFallback(text: string): Promise<boolean> {
@@ -87,13 +83,6 @@ const overlay = new OTPOverlay({
   onSelectCandidate: (otpId) => {
     void claimAndFill(otpId, 'manual');
   },
-  onConfirmCandidate: (otpId) => {
-    dismissedConfirmIds.add(otpId);
-    void claimAndFill(otpId, 'confirm');
-  },
-  onDismissConfirm: (otpId) => {
-    dismissedConfirmIds.add(otpId);
-  },
   onOpenOptions: () => {
     try {
       chrome.runtime.sendMessage({ type: 'CONTENT_OPEN_OPTIONS' } satisfies ContentToSWMessage);
@@ -106,22 +95,6 @@ const overlay = new OTPOverlay({
   },
 });
 
-function resolveConfirmCandidate(liveCandidates: DesensitizedCandidate[]): DesensitizedCandidate | null {
-  if (claimInFlight || state.siteDisabled || !state.canAutoFillFrame) return null;
-  if (document.visibilityState !== 'visible') return null;
-  const id = state.confirmCandidateId;
-  if (!id || dismissedConfirmIds.has(id)) return null;
-  const cand = liveCandidates.find((c) => c.id === id);
-  if (!cand) return null;
-
-  const uniqueTarget = findUniqueAutoFillTarget();
-  if (!uniqueTarget) return null;
-  if (!canTargetFitCodeLength(uniqueTarget, cand.compactLength)) return null;
-
-  activeTarget = uniqueTarget;
-  return cand;
-}
-
 function syncOverlay(openDropdown?: boolean): void {
   if (state.siteDisabled || !activeTarget || !isTargetStillValid(activeTarget)) {
     overlay.hideAll();
@@ -129,7 +102,6 @@ function syncOverlay(openDropdown?: boolean): void {
   }
   const now = Date.now();
   const liveCandidates = state.candidates.filter((c) => now < Date.parse(c.expiresAt));
-  const confirmCandidate = resolveConfirmCandidate(liveCandidates);
 
   overlay.update({
     connectionState: state.connectionState,
@@ -138,7 +110,6 @@ function syncOverlay(openDropdown?: boolean): void {
     target: activeTarget,
     triggerPosition: state.triggerPosition,
     dropdownOpen: openDropdown !== undefined ? openDropdown : overlay.isDropdownOpen,
-    confirmCandidate,
   });
 }
 
@@ -162,12 +133,11 @@ function applyStateUpdate(next: Omit<ContentStateResponse, 'ok'>): void {
     autofillMode: next.autofillMode,
     autoSubmit: next.autoSubmit,
     triggerPosition: next.triggerPosition || 'auto',
-    spamAutofillPolicy: next.spamAutofillPolicy || 'confirm',
+    allowSpamAutofill: Boolean(next.allowSpamAutofill),
     siteDisabled: next.siteDisabled,
     canAutoFillFrame: next.canAutoFillFrame,
     candidates: next.candidates || [],
     autoFillCandidateId: next.autoFillCandidateId || null,
-    confirmCandidateId: next.confirmCandidateId || null,
   };
 
   if (state.siteDisabled) {
@@ -201,7 +171,7 @@ function sameInputs(a: HTMLInputElement[], b: HTMLInputElement[]): boolean {
 }
 
 /**
- * Zero-confirm / proactive double-confirm target uniqueness invariant:
+ * Zero-confirm autofill target uniqueness invariant:
  * Requires strictly ONE unique, empty, explicitly OTP-semantic target in the document.
  * Multiple OTP targets or ambiguous numeric inputs always downgrade cleanly to manual selection.
  */
@@ -221,7 +191,7 @@ async function maybeTriggerZeroConfirmAutoFill(): Promise<void> {
   if (!candId || attemptedAutoFillIds.has(candId)) return;
 
   const cand = state.candidates.find((c) => c.id === candId);
-  if (!cand || cand.fromSpam) return;
+  if (!cand || (cand.fromSpam && !state.allowSpamAutofill)) return;
 
   const target = findUniqueAutoFillTarget();
   if (!target) return;
@@ -267,7 +237,7 @@ async function claimAndFillFocusedFallback(otpId: string, focusedEl: HTMLElement
     const submitWatcher = createFormSubmitWatcher(focusedForm);
     try {
       const fillRes = await fillActiveEditableFallbackAsync(focusedEl, resp.code, submitWatcher);
-      overlay.update({ dropdownOpen: false, confirmCandidate: null });
+      overlay.update({ dropdownOpen: false });
       if (!fillRes.ok) {
         overlay.showToast(`已领取 ${issuerLabel} 验证码, 但当前输入框拒绝写入, 请手动粘贴`, {
           actionLabel: '复制验证码',
@@ -290,7 +260,7 @@ async function claimAndFillFocusedFallback(otpId: string, focusedEl: HTMLElement
 
 async function claimAndFill(
   otpId: string,
-  mode: 'manual' | 'confirm' | 'auto',
+  mode: 'manual' | 'auto',
   explicitTarget?: OTPTarget
 ): Promise<boolean> {
   if (claimInFlight) return false;
@@ -391,9 +361,9 @@ async function claimAndFill(
     const policyStillAllowed =
       !state.siteDisabled &&
       (mode === 'manual' ||
-        mode === 'confirm' ||
         (state.autofillMode === 'auto' &&
           state.canAutoFillFrame &&
+          (!knownCand?.fromSpam || state.allowSpamAutofill) &&
           document.visibilityState === 'visible' &&
           Boolean(reDetected?.autoFillEligible) &&
           uniqueAutoTargetStillIntact));
@@ -409,7 +379,7 @@ async function claimAndFill(
           : await fillOTPTargetAsync(target, claimedCode, submitWatcher)
         : { ok: false, readback: '' };
 
-      overlay.update({ dropdownOpen: false, confirmCandidate: null });
+      overlay.update({ dropdownOpen: false });
       suppressFocusDropdownUntil = Date.now() + 1000;
 
       if (!fillRes.ok) {
@@ -423,8 +393,8 @@ async function claimAndFill(
         return false;
       }
 
-      // Optional guarded POST-only auto-submit: ONLY in `auto` mode (NEVER on `confirm` or spam OTPs!).
-      if (mode === 'auto' && state.autoSubmit && !knownCand?.fromSpam) {
+      // Optional guarded POST-only auto-submit: ONLY in `auto` mode.
+      if (mode === 'auto' && state.autoSubmit && (!knownCand?.fromSpam || state.allowSpamAutofill)) {
         const submitted = await attemptSafeAutoSubmit(
           target,
           claimedCode,
@@ -434,7 +404,8 @@ async function claimAndFill(
               state.siteDisabled ||
               state.autofillMode !== 'auto' ||
               !state.autoSubmit ||
-              !state.canAutoFillFrame
+              !state.canAutoFillFrame ||
+              (knownCand?.fromSpam && !state.allowSpamAutofill)
             ) {
               return false;
             }
@@ -495,13 +466,6 @@ function handleFocusIn(ev: FocusEvent): void {
 }
 
 function handleKeyDown(ev: KeyboardEvent): void {
-  if (ev.key === 'Escape' && overlay.isConfirmBarOpen) {
-    ev.preventDefault();
-    ev.stopPropagation();
-    overlay.dismissConfirmBar();
-    activeTarget?.primary.focus();
-    return;
-  }
   if (!overlay.isDropdownOpen) return;
   if (ev.key === 'ArrowDown') {
     ev.preventDefault();

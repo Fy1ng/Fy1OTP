@@ -119,29 +119,6 @@ h2 {
   .mode-grid, .mode-grid.three-col, .two-col { grid-template-columns: 1fr; }
 }
 
-.sub-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink);
-  margin-bottom: 6px;
-}
-.inline-radio-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 18px;
-  margin-bottom: 6px;
-}
-.inline-radio {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  cursor: pointer;
-}
-.inline-radio input {
-  accent-color: var(--accent);
-}
-
 .mode-card {
   display: flex;
   align-items: flex-start;
@@ -214,3 +191,47 @@ h2 {
 .btn:hover { background: var(--surface-subtle); }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
 .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn-warn { background: #b45309; border-color: #b45309; color: #ffffff; }
+.btn-warn:hover { background: #92400e; border-color: #92400e; }
+
+.confirm-dialog {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 0;
+  background: var(--surface);
+  max-width: min(440px, calc(100vw - 32px));
+  width: 100%;
+  color: var(--ink);
+  box-shadow: 0 20px 44px rgba(15, 23, 42, 0.22);
+  overflow: hidden;
+}
+.confirm-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.48);
+}
+.dialog-panel {
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overscroll-behavior: contain;
+}
+.dialog-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink);
+  text-wrap: balance;
+}
+.dialog-body {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-muted);
+  text-wrap: pretty;
+}
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}

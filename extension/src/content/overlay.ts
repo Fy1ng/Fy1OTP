@@ -3,8 +3,6 @@ import { getTargetBoundingRect, type OTPTarget } from './detector';
 
 export interface OverlayCallbacks {
   onSelectCandidate: (otpId: string) => void;
-  onConfirmCandidate: (otpId: string) => void;
-  onDismissConfirm: (otpId: string) => void;
   onOpenOptions: () => void;
   onDismiss: () => void;
 }
@@ -16,7 +14,6 @@ export interface OverlayRenderState {
   target: OTPTarget | null;
   dropdownOpen: boolean;
   triggerPosition: TriggerPosition;
-  confirmCandidate: DesensitizedCandidate | null;
 }
 
 const HOST_ATTR = 'data-fy1otp-host';
@@ -211,88 +208,6 @@ const SHADOW_CSS = `
   font-size: 11px;
   color: #64748b;
   flex-shrink: 0;
-}
-
-.confirm-bar {
-  position: fixed;
-  pointer-events: auto;
-  width: 344px;
-  max-width: calc(100vw - 16px);
-  background: #ffffff;
-  border: 1px solid #cbd5e1;
-  border-radius: 12px;
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.06);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.confirm-bar.is-spam {
-  border-color: #f59e0b;
-  background: #fffbeb;
-}
-.confirm-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.confirm-info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.confirm-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.confirm-desc {
-  font-size: 12px;
-  color: #475569;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.confirm-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-}
-.confirm-btn {
-  border-radius: 7px;
-  padding: 5px 11px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 120ms, border-color 120ms;
-}
-.confirm-btn.primary {
-  border: 1px solid #2563eb;
-  background: #2563eb;
-  color: #ffffff;
-}
-.confirm-btn.primary:hover {
-  background: #1d4ed8;
-  border-color: #1d4ed8;
-}
-.confirm-btn.secondary {
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  color: #334155;
-}
-.confirm-btn.secondary:hover {
-  background: #f1f5f9;
-}
-.confirm-btn:focus-visible {
-  outline: 2px solid #2563eb;
-  outline-offset: 2px;
 }
 
 .empty-box {
@@ -604,7 +519,6 @@ export class OTPOverlay {
   private shadow: ShadowRoot | null = null;
   private triggerBtn: HTMLButtonElement | null = null;
   private dropdownEl: HTMLDivElement | null = null;
-  private confirmBarEl: HTMLDivElement | null = null;
   private toastEl: HTMLDivElement | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private ttlTimer: ReturnType<typeof setInterval> | null = null;
@@ -618,7 +532,6 @@ export class OTPOverlay {
     target: null,
     dropdownOpen: false,
     triggerPosition: 'auto',
-    confirmCandidate: null,
   };
 
   constructor(callbacks: OverlayCallbacks) {
@@ -658,10 +571,6 @@ export class OTPOverlay {
     return this.state.dropdownOpen;
   }
 
-  get isConfirmBarOpen(): boolean {
-    return Boolean(this.state.confirmCandidate && this.confirmBarEl);
-  }
-
   update(next: Partial<OverlayRenderState>): void {
     this.state = { ...this.state, ...next };
     if (this.activeIdx >= this.state.candidates.length) {
@@ -683,15 +592,6 @@ export class OTPOverlay {
     if (!chosen) return false;
     this.callbacks.onSelectCandidate(chosen.id);
     return true;
-  }
-
-  dismissConfirmBar(): void {
-    if (!this.state.confirmCandidate) return;
-    const id = this.state.confirmCandidate.id;
-    this.state = { ...this.state, confirmCandidate: null };
-    this.confirmBarEl?.remove();
-    this.confirmBarEl = null;
-    this.callbacks.onDismissConfirm(id);
   }
 
   scheduleReposition(): void {
@@ -757,13 +657,11 @@ export class OTPOverlay {
   }
 
   hideAll(): void {
-    this.state = { ...this.state, target: null, dropdownOpen: false, confirmCandidate: null };
+    this.state = { ...this.state, target: null, dropdownOpen: false };
     this.triggerBtn?.remove();
     this.triggerBtn = null;
     this.dropdownEl?.remove();
     this.dropdownEl = null;
-    this.confirmBarEl?.remove();
-    this.confirmBarEl = null;
     this.stopTtlTimer();
   }
 
@@ -785,8 +683,6 @@ export class OTPOverlay {
       this.triggerBtn = null;
       this.dropdownEl?.remove();
       this.dropdownEl = null;
-      this.confirmBarEl?.remove();
-      this.confirmBarEl = null;
       this.stopTtlTimer();
       return;
     }
@@ -809,7 +705,6 @@ export class OTPOverlay {
         e.stopPropagation();
         this.state.dropdownOpen = !this.state.dropdownOpen;
         this.renderDropdown();
-        this.renderConfirmBar();
         this.positionElements();
       });
       shadow.appendChild(btn);
@@ -826,132 +721,15 @@ export class OTPOverlay {
           : 'trigger-dot warn';
     this.triggerBtn.appendChild(dot);
 
-    // 2. Dropdown Card & Floating Double-Confirm Bar
+    // 2. Dropdown Card
     this.renderDropdown();
-    this.renderConfirmBar();
     this.positionElements();
 
-    if (
-      (this.state.dropdownOpen && this.state.candidates.length > 0) ||
-      Boolean(this.state.confirmCandidate)
-    ) {
+    if (this.state.dropdownOpen && this.state.candidates.length > 0) {
       this.startTtlTimer();
     } else {
       this.stopTtlTimer();
     }
-  }
-
-  private renderConfirmBar(): void {
-    const cand = this.state.confirmCandidate;
-    if (!cand || this.state.dropdownOpen || !this.state.target) {
-      this.confirmBarEl?.remove();
-      this.confirmBarEl = null;
-      return;
-    }
-
-    const shadow = this.ensureMounted();
-    if (!this.confirmBarEl) {
-      const bar = document.createElement('div');
-      bar.setAttribute('role', 'dialog');
-      bar.setAttribute('aria-label', '确认填入验证码');
-      bar.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-      });
-      shadow.appendChild(bar);
-      this.confirmBarEl = bar;
-    }
-
-    this.confirmBarEl.className = cand.fromSpam ? 'confirm-bar is-spam' : 'confirm-bar';
-    this.confirmBarEl.replaceChildren();
-
-    const head = document.createElement('div');
-    head.className = 'confirm-head';
-
-    const iconWrap = document.createElement('span');
-    iconWrap.className = cand.fromSpam
-      ? 'cand-icon spam'
-      : cand.channel === 'sms'
-        ? 'cand-icon sms'
-        : 'cand-icon';
-    iconWrap.appendChild(svgChannelIcon(cand.channel));
-
-    const info = document.createElement('div');
-    info.className = 'confirm-info';
-
-    const titleRow = document.createElement('div');
-    titleRow.className = 'confirm-title-row';
-
-    const issuer = document.createElement('span');
-    issuer.className = 'cand-issuer';
-    issuer.textContent = cand.issuer;
-    titleRow.appendChild(issuer);
-
-    if (cand.fromSpam) {
-      const spamBadge = document.createElement('span');
-      spamBadge.className = 'cand-badge spam';
-      spamBadge.textContent = '垃圾箱';
-      titleRow.appendChild(spamBadge);
-    } else if (cand.matchLevel === 'exact_domain' || cand.matchLevel === 'root_domain') {
-      const mBadge = document.createElement('span');
-      mBadge.className = 'cand-badge match';
-      mBadge.textContent = '当前网站';
-      titleRow.appendChild(mBadge);
-    }
-
-    const ttl = document.createElement('span');
-    ttl.className = 'cand-ttl';
-    ttl.style.marginLeft = 'auto';
-    ttl.setAttribute('data-expires-at', cand.expiresAt);
-    ttl.textContent = formatRemaining(cand.expiresAt);
-    titleRow.appendChild(ttl);
-
-    const desc = document.createElement('div');
-    desc.className = 'confirm-desc';
-
-    const mask = document.createElement('span');
-    mask.className = 'cand-mask';
-    mask.setAttribute('translate', 'no');
-    mask.textContent = cand.maskedCode;
-
-    const note = document.createElement('span');
-    note.className = 'cand-source';
-    note.textContent = cand.fromSpam
-      ? '来自垃圾邮件箱, 请确认后填入'
-      : `收到新验证码 · ${cand.sourceLabel || (cand.channel === 'sms' ? '手机短信' : '邮箱')}`;
-
-    desc.append(mask, note);
-    info.append(titleRow, desc);
-    head.append(iconWrap, info);
-
-    const actions = document.createElement('div');
-    actions.className = 'confirm-actions';
-
-    const btnIgnore = document.createElement('button');
-    btnIgnore.type = 'button';
-    btnIgnore.className = 'confirm-btn secondary';
-    btnIgnore.textContent = '忽略';
-    btnIgnore.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.dismissConfirmBar();
-    });
-
-    const btnConfirm = document.createElement('button');
-    btnConfirm.type = 'button';
-    btnConfirm.className = 'confirm-btn primary';
-    btnConfirm.textContent = '确认填入';
-    btnConfirm.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const id = cand.id;
-      this.state = { ...this.state, confirmCandidate: null };
-      this.confirmBarEl?.remove();
-      this.confirmBarEl = null;
-      this.callbacks.onConfirmCandidate(id);
-    });
-
-    actions.append(btnIgnore, btnConfirm);
-    this.confirmBarEl.append(head, actions);
   }
 
   private renderDropdown(): void {
@@ -1172,7 +950,6 @@ export class OTPOverlay {
     if (rect.bottom < 0 || rect.top > vh || rect.right < 0 || rect.left > vw) {
       if (this.triggerBtn) this.triggerBtn.style.display = 'none';
       if (this.dropdownEl) this.dropdownEl.style.display = 'none';
-      if (this.confirmBarEl) this.confirmBarEl.style.display = 'none';
       return;
     }
 
@@ -1206,38 +983,15 @@ export class OTPOverlay {
       this.dropdownEl.style.left = `${Math.round(left)}px`;
       this.dropdownEl.style.top = `${Math.round(top)}px`;
     }
-
-    if (this.confirmBarEl) {
-      this.confirmBarEl.style.display = 'flex';
-      const barW = Math.min(344, vw - 16);
-      const barH = this.confirmBarEl.offsetHeight || 96;
-      let left = rect.left;
-      if (left + barW > vw - 8) {
-        left = vw - barW - 8;
-      }
-      left = Math.max(8, left);
-
-      const spaceBelow = vh - rect.bottom - 8;
-      let top = rect.bottom + 8;
-      if ((pmMenuBelow && rect.top - 8 >= barH) || (spaceBelow < barH && rect.top - 8 > spaceBelow)) {
-        top = Math.max(8, rect.top - barH - 8);
-      }
-      this.confirmBarEl.style.left = `${Math.round(left)}px`;
-      this.confirmBarEl.style.top = `${Math.round(top)}px`;
-    }
   }
 
   private startTtlTimer(): void {
     if (this.ttlTimer !== null) return;
     this.ttlTimer = setInterval(() => {
-      const updateIn = (el: HTMLElement | null) => {
-        el?.querySelectorAll<HTMLElement>('[data-expires-at]').forEach((node) => {
-          const exp = node.getAttribute('data-expires-at');
-          if (exp) node.textContent = formatRemaining(exp);
-        });
-      };
-      updateIn(this.dropdownEl);
-      updateIn(this.confirmBarEl);
+      this.dropdownEl?.querySelectorAll<HTMLElement>('[data-expires-at]').forEach((node) => {
+        const exp = node.getAttribute('data-expires-at');
+        if (exp) node.textContent = formatRemaining(exp);
+      });
     }, 1000);
   }
 

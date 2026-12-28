@@ -41,7 +41,7 @@
         <hr class="divider" />
 
         <h2>验证码填入方式</h2>
-        <div class="mode-grid three-col" role="radiogroup" aria-label="验证码填入方式">
+        <div class="mode-grid" role="radiogroup" aria-label="验证码填入方式">
           <label class="mode-card">
             <input type="radio" name="autofillMode" value="dropdown" checked />
             <div class="mode-copy">
@@ -50,34 +50,22 @@
             </div>
           </label>
           <label class="mode-card">
-            <input type="radio" name="autofillMode" value="confirm" />
-            <div class="mode-copy">
-              <strong>二次确认自动填入</strong>
-              <span>收到匹配验证码时在输入框旁弹出确认条, 点击「确认填入」后立即写入.</span>
-            </div>
-          </label>
-          <label class="mode-card">
             <input type="radio" name="autofillMode" value="auto" />
             <div class="mode-copy">
               <strong>零确认自动填入</strong>
-              <span>仅在顶层活动页且存在唯一高可信非垃圾箱匹配码时静默填入; 其余场景自动降级.</span>
+              <span>仅在顶层活动页且存在唯一高可信匹配码时自动填入; 其余场景自动降级为下拉选择.</span>
             </div>
           </label>
         </div>
 
-        <div id="spam-policy-box" class="sub-box">
-          <div class="sub-title">垃圾邮件验证码安全策略</div>
-          <div class="inline-radio-row" role="radiogroup" aria-label="垃圾邮件验证码策略">
-            <label class="inline-radio">
-              <input type="radio" name="spamAutofillPolicy" value="confirm" checked />
-              <span>弹窗二次确认填入 (推荐 · 永不静默填入)</span>
-            </label>
-            <label class="inline-radio">
-              <input type="radio" name="spamAutofillPolicy" value="manual" />
-              <span>仅手动下拉填入</span>
-            </label>
-          </div>
-          <span class="hint">服务端识别到垃圾箱邮件中的验证码时, 会强制标出「垃圾箱」提示, 绝不执行零确认静默填入或自动提交.</span>
+        <div id="spam-autofill-box" class="sub-box">
+          <label class="checkbox-row">
+            <input id="allow-spam-autofill" type="checkbox" />
+            <span>
+              <strong>允许垃圾箱验证码自动填入 (默认关闭 · 开启需二次确认)</strong>
+              <small id="spam-autofill-hint">开启后, 在「零确认自动填入」模式下, 命中当前网站域名的垃圾邮件验证码也会自动填入; 关闭时仅在下拉列表和扩展弹窗中标出「垃圾箱」供手动选用.</small>
+            </span>
+          </label>
         </div>
 
         <div id="auto-sub-options" class="sub-box">
@@ -150,6 +138,25 @@
         </div>
       </form>
     </main>
+
+    <dialog
+      id="spam-confirm-dialog"
+      class="confirm-dialog"
+      aria-labelledby="spam-dialog-title"
+      aria-describedby="spam-dialog-desc"
+    >
+      <div class="dialog-panel">
+        <h3 id="spam-dialog-title" class="dialog-title">确认开启垃圾箱验证码自动填入?</h3>
+        <p id="spam-dialog-desc" class="dialog-body">
+          垃圾邮件文件夹中的邮件未经收件箱信任过滤, 可能包含仿冒发件人或误判内容. 开启后, 在「零确认自动填入」模式下, 命中当前网站域名的垃圾箱验证码将直接自动填入输入框 (若同时开启自动提交也会一并生效).
+        </p>
+        <div class="dialog-actions">
+          <button id="btn-spam-cancel" type="button" class="btn">取消</button>
+          <button id="btn-spam-confirm" type="button" class="btn btn-warn">确认开启</button>
+        </div>
+      </div>
+    </dialog>
+
     <script type="module" src="options.js"></script>
   </body>
 </html>

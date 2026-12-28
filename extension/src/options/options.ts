@@ -3,11 +3,11 @@ import type {
   AutofillMode,
   ExtensionSettings,
   PopupStateResponse,
-  SpamAutofillPolicy,
   TestConnectionResponse,
   TriggerPosition,
   TrustedUIToSWMessage,
 } from '../shared/types';
+import { wireSpamAutofillConfirmation } from './spam-confirm';
 
 const form = document.getElementById('settings-form') as HTMLFormElement;
 const serverUrlInput = document.getElementById('server-url') as HTMLInputElement;
@@ -16,7 +16,11 @@ const secretStatus = document.getElementById('secret-status') as HTMLSpanElement
 const btnClearSecret = document.getElementById('btn-clear-secret') as HTMLButtonElement;
 const btnTest = document.getElementById('btn-test') as HTMLButtonElement;
 const testResult = document.getElementById('test-result') as HTMLSpanElement;
-const spamPolicyBox = document.getElementById('spam-policy-box') as HTMLDivElement;
+const allowSpamAutofillCheck = document.getElementById('allow-spam-autofill') as HTMLInputElement;
+const spamAutofillHint = document.getElementById('spam-autofill-hint') as HTMLElement;
+const spamConfirmDialog = document.getElementById('spam-confirm-dialog') as HTMLDialogElement;
+const btnSpamCancel = document.getElementById('btn-spam-cancel') as HTMLButtonElement;
+const btnSpamConfirm = document.getElementById('btn-spam-confirm') as HTMLButtonElement;
 const autoSubOptions = document.getElementById('auto-sub-options') as HTMLDivElement;
 const autoSubmitCheck = document.getElementById('auto-submit') as HTMLInputElement;
 const autoCopyCheck = document.getElementById('auto-copy-new-otp') as HTMLInputElement;
@@ -26,8 +30,7 @@ const formBanner = document.getElementById('form-banner') as HTMLDivElement;
 
 function getSelectedMode(): AutofillMode {
   const checked = form.querySelector<HTMLInputElement>('input[name="autofillMode"]:checked');
-  if (checked?.value === 'auto' || checked?.value === 'confirm') return checked.value;
-  return 'dropdown';
+  return checked?.value === 'auto' ? 'auto' : 'dropdown';
 }
 
 function getSelectedTriggerPosition(): TriggerPosition {
@@ -36,15 +39,13 @@ function getSelectedTriggerPosition(): TriggerPosition {
   return 'auto';
 }
 
-function getSelectedSpamPolicy(): SpamAutofillPolicy {
-  const checked = form.querySelector<HTMLInputElement>('input[name="spamAutofillPolicy"]:checked');
-  return checked?.value === 'manual' ? 'manual' : 'confirm';
-}
-
 function updateModeVisibility(): void {
   const mode = getSelectedMode();
   autoSubOptions.hidden = mode !== 'auto';
-  spamPolicyBox.hidden = mode === 'dropdown';
+  spamAutofillHint.textContent =
+    mode === 'auto'
+      ? '开启后, 在「零确认自动填入」模式下, 命中当前网站域名的垃圾邮件验证码也会自动填入; 关闭时仅在下拉列表和扩展弹窗中标出「垃圾箱」供手动选用.'
+      : '当前为「下拉确认填入」模式, 该开关在切换为「零确认自动填入」后生效; 下拉列表中始终可手动选用标有「垃圾箱」的验证码.';
 }
 
 function showBanner(msg: string, ok: boolean): void {
@@ -107,10 +108,7 @@ async function loadInitial(): Promise<void> {
     `input[name="triggerPosition"][value="${st.settings.triggerPosition || 'auto'}"]`
   );
   if (posRadio) posRadio.checked = true;
-  const spamRadio = form.querySelector<HTMLInputElement>(
-    `input[name="spamAutofillPolicy"][value="${st.settings.spamAutofillPolicy || 'confirm'}"]`
-  );
-  if (spamRadio) spamRadio.checked = true;
+  allowSpamAutofillCheck.checked = Boolean(st.settings.allowSpamAutofill);
   autoSubmitCheck.checked = st.settings.autoSubmit;
   autoCopyCheck.checked = Boolean(st.settings.autoCopyNewOtp);
   disabledHostsText.value = st.settings.disabledHosts.join('\n');
@@ -125,6 +123,16 @@ async function loadInitial(): Promise<void> {
 
 form.querySelectorAll<HTMLInputElement>('input[name="autofillMode"]').forEach((r) => {
   r.addEventListener('change', updateModeVisibility);
+});
+
+wireSpamAutofillConfirmation({
+  checkbox: allowSpamAutofillCheck,
+  dialog: spamConfirmDialog,
+  cancelBtn: btnSpamCancel,
+  confirmBtn: btnSpamConfirm,
+  onConfirmed: () => {
+    showBanner('已勾选「允许垃圾箱验证码自动填入」, 请点击下方「保存设置」生效', true);
+  },
 });
 
 btnClearSecret.addEventListener('click', async () => {
@@ -189,7 +197,7 @@ form.addEventListener('submit', async (e) => {
     autofillMode: getSelectedMode(),
     autoSubmit: autoSubmitCheck.checked,
     triggerPosition: getSelectedTriggerPosition(),
-    spamAutofillPolicy: getSelectedSpamPolicy(),
+    allowSpamAutofill: allowSpamAutofillCheck.checked,
     autoCopyNewOtp: autoCopyCheck.checked,
     disabledHosts: parseLines(disabledHostsText.value),
     trustedAnyOtpOrigins: originCheck.origins,

@@ -3,7 +3,6 @@ import {
   isHostDisabled,
   normalizeHostname,
   parseAndValidateServerUrl,
-  selectDoubleConfirmCandidate,
   selectZeroConfirmCandidate,
   toDesensitizedCandidate,
 } from '../shared/domain';
@@ -401,7 +400,7 @@ function buildDesensitizedForFrame(
   const unused = syncState.getActiveUnused();
   const scored = unused.map((entry) => ({
     entry,
-    match: evaluateDomainMatch(entry, frame.host),
+    match: evaluateDomainMatch(entry, frame.host, settings.allowSpamAutofill),
   }));
   scored.sort((a, b) => {
     if (a.match.score !== b.match.score) return b.match.score - a.match.score;
@@ -412,23 +411,19 @@ function buildDesensitizedForFrame(
     toDesensitizedCandidate(entry, match)
   );
 
-  // Strict security invariant: zero-confirm autofill & proactive confirm bar ONLY allowed in
+  // Strict security invariant: zero-confirm autofill ONLY allowed in
   // top-level active trusted document! Cross-origin or nested iframes ALWAYS require manual selection.
   const canAutoFillFrame = frame.isTopFrame && tabIsActive && !siteDisabled;
   const autoFillCandidateId =
     canAutoFillFrame && settings.autofillMode === 'auto'
-      ? selectZeroConfirmCandidate(unused, frame.host, frame.origin, settings.trustedAnyOtpOrigins)
+      ? selectZeroConfirmCandidate(
+          unused,
+          frame.host,
+          frame.origin,
+          settings.trustedAnyOtpOrigins,
+          settings.allowSpamAutofill
+        )
       : null;
-  const confirmCandidateId = canAutoFillFrame
-    ? selectDoubleConfirmCandidate(
-        unused,
-        frame.host,
-        frame.origin,
-        settings.trustedAnyOtpOrigins,
-        settings.autofillMode,
-        settings.spamAutofillPolicy
-      )
-    : null;
 
   return {
     ok: true,
@@ -437,12 +432,11 @@ function buildDesensitizedForFrame(
     autofillMode: settings.autofillMode,
     autoSubmit: settings.autoSubmit,
     triggerPosition: settings.triggerPosition,
-    spamAutofillPolicy: settings.spamAutofillPolicy,
+    allowSpamAutofill: settings.allowSpamAutofill,
     siteDisabled,
     canAutoFillFrame,
     candidates,
     autoFillCandidateId,
-    confirmCandidateId,
   };
 }
 
@@ -466,12 +460,11 @@ async function pushUpdatesToTrackedFrames(): Promise<void> {
       autofillMode: payload.autofillMode,
       autoSubmit: payload.autoSubmit,
       triggerPosition: payload.triggerPosition,
-      spamAutofillPolicy: payload.spamAutofillPolicy,
+      allowSpamAutofill: payload.allowSpamAutofill,
       siteDisabled: payload.siteDisabled,
       canAutoFillFrame: payload.canAutoFillFrame,
       candidates: payload.candidates,
       autoFillCandidateId: payload.autoFillCandidateId,
-      confirmCandidateId: payload.confirmCandidateId,
     };
     try {
       const target: chrome.tabs.MessageSendOptions = { frameId: frame.frameId };
@@ -534,7 +527,7 @@ async function fetchRestSnapshotIfDisconnected(notifyPopups = false): Promise<vo
 async function handleContentClaimOTP(
   frame: TrackedFrame,
   otpId: string,
-  mode: 'manual' | 'confirm' | 'auto'
+  mode: 'manual' | 'auto'
 ): Promise<ClaimOTPResponse> {
   const settings = await getSettingsCached();
   if (isHostDisabled(frame.host, settings.disabledHosts)) {
@@ -555,26 +548,11 @@ async function handleContentClaimOTP(
       unused,
       frame.host,
       frame.origin,
-      settings.trustedAnyOtpOrigins
+      settings.trustedAnyOtpOrigins,
+      settings.allowSpamAutofill
     );
     if (!eligibleId || eligibleId !== otpId) {
       return { ok: false, reason: 'not_eligible_for_autofill' };
-    }
-  } else if (mode === 'confirm') {
-    if (!frame.isTopFrame) {
-      return { ok: false, reason: 'iframe_autofill_forbidden' };
-    }
-    if (settings.autofillMode === 'dropdown') {
-      return { ok: false, reason: 'autofill_mode_changed' };
-    }
-    if (cached?.simulated) {
-      return { ok: false, reason: 'not_eligible_for_autofill' };
-    }
-    if (cached?.fromSpam && settings.spamAutofillPolicy !== 'confirm') {
-      return { ok: false, reason: 'spam_manual_only' };
-    }
-    if (cached && Date.now() >= Date.parse(cached.expiresAt)) {
-      return { ok: false, reason: 'expired' };
     }
   } else if (cached && Date.now() >= Date.parse(cached.expiresAt)) {
     return { ok: false, reason: 'expired' };
@@ -788,7 +766,7 @@ async function buildPopupState(tabOrigin?: string): Promise<PopupStateResponse> 
 
   const unused = syncState.getActiveUnused();
   const enriched = unused.map((entry) => {
-    const m = evaluateDomainMatch(entry, activeTabHost);
+    const m = evaluateDomainMatch(entry, activeTabHost, settings.allowSpamAutofill);
     return {
       ...entry,
       matchLevel: m.level,
@@ -796,8 +774,8 @@ async function buildPopupState(tabOrigin?: string): Promise<PopupStateResponse> 
     };
   });
   enriched.sort((a, b) => {
-    const sa = evaluateDomainMatch(a, activeTabHost).score;
-    const sb = evaluateDomainMatch(b, activeTabHost).score;
+    const sa = evaluateDomainMatch(a, activeTabHost, settings.allowSpamAutofill).score;
+    const sb = evaluateDomainMatch(b, activeTabHost, settings.allowSpamAutofill).score;
     if (sa !== sb) return sb - sa;
     return Date.parse(b.receivedAt) - Date.parse(a.receivedAt);
   });

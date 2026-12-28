@@ -1,8 +1,6 @@
-export type AutofillMode = 'dropdown' | 'confirm' | 'auto';
+export type AutofillMode = 'dropdown' | 'auto';
 
 export type TriggerPosition = 'auto' | 'outside_right' | 'outside_left';
-
-export type SpamAutofillPolicy = 'manual' | 'confirm';
 
 export type MatchLevel = 'exact_domain' | 'root_domain' | 'brand_only' | 'none';
 
@@ -63,7 +61,7 @@ export interface ExtensionSettings {
   autofillMode: AutofillMode;
   autoSubmit: boolean;
   triggerPosition: TriggerPosition;
-  spamAutofillPolicy: SpamAutofillPolicy;
+  allowSpamAutofill: boolean;
   autoCopyNewOtp: boolean;
   disabledHosts: string[];
   /**
@@ -79,7 +77,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   autofillMode: 'dropdown',
   autoSubmit: false,
   triggerPosition: 'auto',
-  spamAutofillPolicy: 'confirm',
+  allowSpamAutofill: false,
   autoCopyNewOtp: false,
   disabledHosts: [],
   trustedAnyOtpOrigins: [],
@@ -99,7 +97,7 @@ export interface StatusSnapshot {
 
 export type ContentToSWMessage =
   | { type: 'CONTENT_GET_STATE'; hasDetectedField: boolean }
-  | { type: 'CONTENT_CLAIM_OTP'; otpId: string; mode: 'manual' | 'confirm' | 'auto' }
+  | { type: 'CONTENT_CLAIM_OTP'; otpId: string; mode: 'manual' | 'auto' }
   | { type: 'CONTENT_OPEN_OPTIONS' };
 
 export type SWToContentMessage =
@@ -110,12 +108,11 @@ export type SWToContentMessage =
       autofillMode: AutofillMode;
       autoSubmit: boolean;
       triggerPosition: TriggerPosition;
-      spamAutofillPolicy: SpamAutofillPolicy;
+      allowSpamAutofill: boolean;
       siteDisabled: boolean;
       canAutoFillFrame: boolean;
       candidates: DesensitizedCandidate[];
       autoFillCandidateId: string | null;
-      confirmCandidateId: string | null;
     }
   | {
       type: 'SW_TRIGGER_MANUAL_FILL';
@@ -141,12 +138,11 @@ export interface ContentStateResponse {
   autofillMode: AutofillMode;
   autoSubmit: boolean;
   triggerPosition: TriggerPosition;
-  spamAutofillPolicy: SpamAutofillPolicy;
+  allowSpamAutofill: boolean;
   siteDisabled: boolean;
   canAutoFillFrame: boolean;
   candidates: DesensitizedCandidate[];
   autoFillCandidateId: string | null;
-  confirmCandidateId: string | null;
 }
 
 export interface ClaimOTPResponse {

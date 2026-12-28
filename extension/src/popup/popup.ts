@@ -10,7 +10,6 @@ const btnReconnect = document.getElementById('btn-reconnect') as HTMLButtonEleme
 const btnDashboard = document.getElementById('btn-dashboard') as HTMLButtonElement;
 const btnOptions = document.getElementById('btn-options') as HTMLButtonElement;
 const modeDropdown = document.getElementById('mode-dropdown') as HTMLButtonElement;
-const modeConfirm = document.getElementById('mode-confirm') as HTMLButtonElement;
 const modeAuto = document.getElementById('mode-auto') as HTMLButtonElement;
 const btnToggleSite = document.getElementById('btn-toggle-site') as HTMLButtonElement;
 const otpList = document.getElementById('otp-list') as HTMLElement;
@@ -95,7 +94,6 @@ function render(st: PopupStateResponse): void {
 
   // Mode buttons
   modeDropdown.setAttribute('aria-pressed', String(st.settings.autofillMode === 'dropdown'));
-  modeConfirm.setAttribute('aria-pressed', String(st.settings.autofillMode === 'confirm'));
   modeAuto.setAttribute('aria-pressed', String(st.settings.autofillMode === 'auto'));
 
   // Site pause button
@@ -234,7 +232,6 @@ async function switchMode(mode: AutofillMode): Promise<void> {
   });
   const modeLabel: Record<AutofillMode, string> = {
     dropdown: '下拉确认填入',
-    confirm: '二次确认自动填入',
     auto: '零确认自动填入',
   };
   showToast(`已切换为「${modeLabel[mode]}」`);
@@ -242,7 +239,6 @@ async function switchMode(mode: AutofillMode): Promise<void> {
 }
 
 modeDropdown.addEventListener('click', () => void switchMode('dropdown'));
-modeConfirm.addEventListener('click', () => void switchMode('confirm'));
 modeAuto.addEventListener('click', () => void switchMode('auto'));
 
 btnToggleSite.addEventListener('click', async () => {
