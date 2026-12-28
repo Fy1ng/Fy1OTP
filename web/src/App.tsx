@@ -5,6 +5,8 @@ import {
   Copy,
   KeyRound,
   Mail,
+  Monitor,
+  Moon,
   Plus,
   QrCode,
   RefreshCw,
@@ -12,15 +14,17 @@ import {
   Settings,
   ShieldCheck,
   Smartphone,
+  Sun,
   Trash2,
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { APIError, api, wsURL } from './api';
+import { APIError, api, humanizeConnectionError, wsURL } from './api';
 import { BrandLogo } from './components/BrandLogo';
 import { CustomSelect } from './components/CustomSelect';
 import { EmailAccountModal, type AccountFormPayload } from './components/EmailAccountModal';
 import { ProviderLogo } from './components/ProviderLogos';
+import { useThemeMode, type ThemeMode } from './theme';
 import type {
   AccountStatus,
   DesktopBootstrap,
@@ -63,6 +67,7 @@ function formatRemaining(expiresAtISO: string, nowMs: number): string {
 }
 
 export function App() {
+  const { themeMode, setThemeMode } = useThemeMode();
   const [tab, setTab] = useState<Tab>('otps');
   const [bootstrap, setBootstrap] = useState<DesktopBootstrap | null>(null);
   const [connState, setConnState] = useState<ConnState>('connecting');
@@ -226,10 +231,12 @@ export function App() {
 
   const loadAll = useCallback(async (expectedEpoch?: number) => {
     const ep = expectedEpoch ?? epochRef.current;
+    let bootSnap: DesktopBootstrap | null = null;
     try {
       const boot = await api.getDesktopBootstrap();
       if (ep !== epochRef.current) return false;
       if (boot) {
+        bootSnap = boot;
         setBootstrap(boot);
         setDesktopForm({
           mode: boot.prefs.mode,
@@ -278,7 +285,12 @@ export function App() {
         return false;
       }
       setConnState('disconnected');
-      setConnError(err instanceof Error ? err.message : '无法连接服务');
+      setConnError(
+        humanizeConnectionError(err, {
+          isRemote: bootSnap?.prefs.mode === 'remote',
+          remoteUrl: bootSnap?.prefs.remoteUrl,
+        })
+      );
       return false;
     }
   }, []);
@@ -915,14 +927,32 @@ export function App() {
     }
   }
 
+  const nextThemeMode = (cur: ThemeMode): ThemeMode =>
+    cur === 'system' ? 'light' : cur === 'light' ? 'dark' : 'system';
+  const themeModeLabel =
+    themeMode === 'system' ? '跟随系统' : themeMode === 'light' ? '浅色' : '深色';
+
   // Auth lock screen when server requires sharedSecret
   if (connState === 'auth_required') {
     return (
       <div className="auth-gate">
         <form className="auth-card" onSubmit={handleUnlock}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-            <BrandLogo size={28} />
-            <h1 className="page-title">解锁 Fy1OTP</h1>
+          <div className="auth-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <BrandLogo size={28} />
+              <h1 className="page-title">解锁 Fy1OTP</h1>
+            </div>
+            <button
+              type="button"
+              className="btn btn-icon"
+              aria-label={`切换主题 (当前: ${themeModeLabel})`}
+              title={`外观主题: ${themeModeLabel} (点击切换)`}
+              onClick={() => setThemeMode(nextThemeMode(themeMode))}
+            >
+              {themeMode === 'system' && <Monitor size={15} aria-hidden="true" />}
+              {themeMode === 'light' && <Sun size={15} aria-hidden="true" />}
+              {themeMode === 'dark' && <Moon size={15} aria-hidden="true" />}
+            </button>
           </div>
           <p className="field-hint" style={{ marginBottom: 16 }}>
             当前服务已启用访问密钥保护. 解锁后将通过安全会话连接实时推送.
@@ -1015,6 +1045,38 @@ export function App() {
         </nav>
 
         <div className="sidebar-footer" aria-live="polite">
+          <div className="theme-bar" role="group" aria-label="界面主题">
+            <button
+              type="button"
+              className="theme-btn"
+              aria-pressed={themeMode === 'system'}
+              title="跟随系统自动切换浅色/深色"
+              onClick={() => setThemeMode('system')}
+            >
+              <Monitor size={13} aria-hidden="true" />
+              <span>系统</span>
+            </button>
+            <button
+              type="button"
+              className="theme-btn"
+              aria-pressed={themeMode === 'light'}
+              title="浅色外观"
+              onClick={() => setThemeMode('light')}
+            >
+              <Sun size={13} aria-hidden="true" />
+              <span>浅色</span>
+            </button>
+            <button
+              type="button"
+              className="theme-btn"
+              aria-pressed={themeMode === 'dark'}
+              title="深色曜石外观"
+              onClick={() => setThemeMode('dark')}
+            >
+              <Moon size={13} aria-hidden="true" />
+              <span>深色</span>
+            </button>
+          </div>
           <div className="status-row">
             <span className={`status-dot ${wsDotClass}`} aria-hidden="true" />
             <span className="truncate">{wsStatusText}</span>
@@ -1040,6 +1102,17 @@ export function App() {
             {tab === 'settings' && '系统设置与运行模式'}
           </h2>
           <div className="topbar-actions">
+            <button
+              type="button"
+              className="btn btn-icon theme-cycle-mobile"
+              aria-label={`切换主题 (当前: ${themeModeLabel})`}
+              title={`外观主题: ${themeModeLabel}`}
+              onClick={() => setThemeMode(nextThemeMode(themeMode))}
+            >
+              {themeMode === 'system' && <Monitor size={15} aria-hidden="true" />}
+              {themeMode === 'light' && <Sun size={15} aria-hidden="true" />}
+              {themeMode === 'dark' && <Moon size={15} aria-hidden="true" />}
+            </button>
             {tab === 'otps' && (
               <>
                 <button type="button" className="btn" onClick={handleQuickSimulate} disabled={simBusy}>
@@ -1111,7 +1184,9 @@ export function App() {
             <>
               {otps.length === 0 ? (
                 <div className="empty-state">
-                  <ShieldCheck size={28} aria-hidden="true" />
+                  <div className="empty-icon-wrap" aria-hidden="true">
+                    <ShieldCheck size={22} />
+                  </div>
                   <h3>暂无有效验证码</h3>
                   <p>
                     验证码仅在内存短时留存 (默认 {settings?.otpTtlSeconds ?? 300} 秒自动销毁, 绝不落盘).
@@ -1194,8 +1269,10 @@ export function App() {
                   <span className="field-hint">默认只读监测不改未读状态; 开启自动已读后仅标记含验证码邮件</span>
                 </div>
                 {accounts.length === 0 ? (
-                  <div className="empty-state" style={{ borderStyle: 'solid' }}>
-                    <Mail size={26} aria-hidden="true" />
+                  <div className="empty-state">
+                    <div className="empty-icon-wrap" aria-hidden="true">
+                      <Mail size={21} />
+                    </div>
                     <h3>尚未添加任何邮箱</h3>
                     <p>支持 QQ、网易 163、Gmail、Outlook、Microsoft 365 教育版及国内高校自建 IMAP 邮箱.</p>
                     <button type="button" className="btn btn-primary" onClick={openNewAccountModal}>
@@ -1412,6 +1489,47 @@ export function App() {
 
           {tab === 'settings' && (
             <>
+              <div className="card">
+                <div className="card-header" style={{ marginBottom: 10 }}>
+                  <h3 className="card-title">界面外观</h3>
+                  <span className="field-hint">支持跟随系统自动切换浅色与深色曜石主题</span>
+                </div>
+                <div
+                  className="seg-wrap"
+                  role="group"
+                  aria-label="界面外观主题"
+                  style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}
+                >
+                  <button
+                    type="button"
+                    className="seg-btn"
+                    aria-pressed={themeMode === 'system'}
+                    onClick={() => setThemeMode('system')}
+                  >
+                    <Monitor size={14} aria-hidden="true" />
+                    <span>跟随系统</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="seg-btn"
+                    aria-pressed={themeMode === 'light'}
+                    onClick={() => setThemeMode('light')}
+                  >
+                    <Sun size={14} aria-hidden="true" />
+                    <span>浅色外观</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="seg-btn"
+                    aria-pressed={themeMode === 'dark'}
+                    onClick={() => setThemeMode('dark')}
+                  >
+                    <Moon size={14} aria-hidden="true" />
+                    <span>深色曜石</span>
+                  </button>
+                </div>
+              </div>
+
               {bootstrap?.isDesktop && (
                 <form className="card" onSubmit={handleSaveDesktopPrefs}>
                   <div className="card-header">
@@ -1519,7 +1637,7 @@ export function App() {
                     </div>
                   </div>
                   <div style={{ marginTop: 14 }}>
-                    <button type="submit" className="btn btn-dark">
+                    <button type="submit" className="btn btn-primary">
                       应用桌面设置
                     </button>
                   </div>

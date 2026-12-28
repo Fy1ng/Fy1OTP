@@ -710,4 +710,76 @@ describe('OTP detector & filler', () => {
     expect(deepTargets.length).toBe(1);
     expect(deepTargets[0].primary).toBe(shadowInp);
   });
+
+  it('rejects OTP TTL/timeout/duration settings inputs and self-console pages while preserving real OTP inputs with validity hints', () => {
+    document.documentElement.removeAttribute('data-fy1otp-console');
+    document.body.innerHTML = `
+      <form method="post">
+        <div class="field">
+          <label for="set-ttl">验证码内存有效期 (60~900 秒)</label>
+          <input id="set-ttl" type="number" min="60" max="900" value="300" />
+        </div>
+        <div class="field">
+          <label for="otp-timeout">OTP Timeout (seconds)</label>
+          <input id="otp-timeout" type="text" value="180" />
+        </div>
+        <div class="field">
+          <label for="sms-cooldown">验证码重发间隔时间</label>
+          <input id="sms-cooldown" type="text" value="60" />
+        </div>
+        <div class="field">
+          <label for="otp-retry-limit">验证码最大尝试次数</label>
+          <input id="otp-retry-limit" type="number" min="1" max="10" value="5" />
+        </div>
+        <div class="field">
+          <label for="real-sms-otp">短信验证码 (5分钟内有效)</label>
+          <input id="real-sms-otp" type="text" placeholder="请输入6位验证码" />
+        </div>
+      </form>
+    `;
+    document.querySelectorAll<HTMLElement>('input').forEach((el) => mockRect(el, 240, 38));
+
+    expect(detectOTPTargetForElement(document.getElementById('set-ttl') as HTMLInputElement)).toBeNull();
+    expect(detectOTPTargetForElement(document.getElementById('otp-timeout') as HTMLInputElement)).toBeNull();
+    expect(detectOTPTargetForElement(document.getElementById('sms-cooldown') as HTMLInputElement)).toBeNull();
+    expect(detectOTPTargetForElement(document.getElementById('otp-retry-limit') as HTMLInputElement)).toBeNull();
+
+    const realTarget = detectOTPTargetForElement(document.getElementById('real-sms-otp') as HTMLInputElement);
+    expect(realTarget).not.toBeNull();
+    expect(realTarget?.kind).toBe('single');
+    expect(realTarget?.autoFillEligible).toBe(true);
+
+    const allTargets = findOTPTargetsInDocument(document);
+    expect(allTargets.map((t) => t.primary.id)).toEqual(['real-sms-otp']);
+
+    // Segmented 6x <input type="number" min="0" max="9"> boxes must STILL be detected!
+    document.body.innerHTML = `
+      <form method="post">
+        <p>请输入 6 位数字验证码</p>
+        <div class="num-boxes">
+          <input type="number" min="0" max="9" />
+          <input type="number" min="0" max="9" />
+          <input type="number" min="0" max="9" />
+          <input type="number" min="0" max="9" />
+          <input type="number" min="0" max="9" />
+          <input type="number" min="0" max="9" />
+        </div>
+      </form>
+    `;
+    const numBoxes = Array.from(document.querySelectorAll<HTMLInputElement>('.num-boxes input'));
+    numBoxes.forEach((b, i) => mockRect(b, 46, 48, 40 + i * 56, 80));
+    const segNumTarget = detectOTPTargetForElement(numBoxes[0]);
+    expect(segNumTarget).not.toBeNull();
+    expect(segNumTarget?.kind).toBe('segmented');
+    expect(segNumTarget?.inputs.length).toBe(6);
+
+    // Fy1OTP's own Web management console (`data-fy1otp-console="true"`) must never mount autofill targets
+    document.documentElement.setAttribute('data-fy1otp-console', 'true');
+    try {
+      expect(findOTPTargetsInDocument(document)).toEqual([]);
+      expect(detectOTPTargetForElement(numBoxes[0])).toBeNull();
+    } finally {
+      document.documentElement.removeAttribute('data-fy1otp-console');
+    }
+  });
 });

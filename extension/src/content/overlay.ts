@@ -1,4 +1,4 @@
-import type { ConnectionState, DesensitizedCandidate, TriggerPosition } from '../shared/types';
+import type { ConnectionState, DesensitizedCandidate, ThemeMode, TriggerPosition } from '../shared/types';
 import { getTargetBoundingRect, type OTPTarget } from './detector';
 
 export interface OverlayCallbacks {
@@ -14,6 +14,7 @@ export interface OverlayRenderState {
   target: OTPTarget | null;
   dropdownOpen: boolean;
   triggerPosition: TriggerPosition;
+  themeMode: ThemeMode;
 }
 
 const HOST_ATTR = 'data-fy1otp-host';
@@ -27,9 +28,59 @@ const SHADOW_CSS = `
   z-index: 2147483647;
   font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
   font-size: 13px;
-  line-height: 1.4;
-  color: #0f172a;
+  line-height: 1.45;
+  color: var(--ink);
   -webkit-font-smoothing: antialiased;
+  --surface: #ffffff;
+  --surface-subtle: #f8fafc;
+  --surface-hover: #eef2f6;
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --ink: #0d1017;
+  --ink-muted: #475569;
+  --ink-faint: #64748b;
+  --accent: #0369a1;
+  --accent-strong: #0284c7;
+  --accent-soft: #e0f2fe;
+  --accent-border: #7dd3fc;
+  --brand-dot: #0284c7;
+  --sms-bg: #dcfce7;
+  --sms-fg: #15803d;
+  --warn-bg: #fef3c7;
+  --warn-fg: #b45309;
+  --warn-border: #fcd34d;
+  --toast-bg: #121620;
+  --toast-fg: #f8fafc;
+  --toast-btn-bg: #38bdf8;
+  --toast-btn-fg: #090d14;
+  --pill-shadow: 0 1px 3px rgba(13, 16, 23, 0.12);
+  --float-shadow: 0 16px 38px rgba(13, 16, 23, 0.16), 0 2px 6px rgba(13, 16, 23, 0.06);
+}
+:host([data-theme="dark"]) {
+  --surface: #151a26;
+  --surface-subtle: #111520;
+  --surface-hover: #1e2536;
+  --border: #252d3e;
+  --border-strong: #323c52;
+  --ink: #f1f5f9;
+  --ink-muted: #94a3b8;
+  --ink-faint: #8492a6;
+  --accent: #38bdf8;
+  --accent-strong: #38bdf8;
+  --accent-soft: rgba(56, 189, 248, 0.15);
+  --accent-border: rgba(56, 189, 248, 0.38);
+  --brand-dot: #38bdf8;
+  --sms-bg: rgba(34, 197, 94, 0.15);
+  --sms-fg: #4ade80;
+  --warn-bg: rgba(245, 158, 11, 0.15);
+  --warn-fg: #fbbf24;
+  --warn-border: rgba(251, 191, 36, 0.34);
+  --toast-bg: #181e2c;
+  --toast-fg: #f1f5f9;
+  --toast-btn-bg: #38bdf8;
+  --toast-btn-fg: #090d14;
+  --pill-shadow: 0 2px 6px rgba(0, 0, 0, 0.42);
+  --float-shadow: 0 20px 44px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.05);
 }
 *, *::before, *::after { box-sizing: border-box; }
 
@@ -44,41 +95,44 @@ const SHADOW_CSS = `
   min-width: 28px;
   padding: 0 6px;
   border-radius: 999px;
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  color: #0f172a;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--pill-shadow);
   cursor: pointer;
-  transition: border-color 120ms, background-color 120ms, transform 120ms;
+  transition: border-color 120ms, background-color 120ms;
   user-select: none;
 }
 .trigger-btn:hover {
-  border-color: #0284c7;
-  background: #f0f9ff;
+  border-color: var(--accent-strong);
+  background: var(--surface-hover);
 }
 .trigger-btn:focus-visible {
-  outline: 2px solid #0284c7;
+  outline: 2px solid var(--accent-strong);
   outline-offset: 2px;
+}
+.brand-dot {
+  fill: var(--brand-dot);
 }
 .trigger-dot {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: #16a34a;
+  background: #22c55e;
   flex-shrink: 0;
 }
-.trigger-dot.warn { background: #d97706; }
-.trigger-dot.idle { background: #94a3b8; }
+.trigger-dot.warn { background: #f59e0b; }
+.trigger-dot.idle { background: #64748b; }
 
 .dropdown {
   position: fixed;
   pointer-events: auto;
-  width: 326px;
+  width: 328px;
   max-width: calc(100vw - 16px);
-  background: #ffffff;
-  border: 1px solid #dfe5ee;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 12px;
-  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
+  box-shadow: var(--float-shadow);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -101,19 +155,19 @@ const SHADOW_CSS = `
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
-  color: #0f172a;
+  color: var(--ink);
   text-align: left;
   cursor: pointer;
   transition: background-color 100ms, border-color 100ms;
 }
 .cand-btn:hover, .cand-btn.active {
-  background: #f1f5f9;
+  background: var(--surface-hover);
 }
 .cand-btn.active {
-  border-color: #cbd5e1;
+  border-color: var(--border-strong);
 }
 .cand-btn:focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--accent-strong);
   outline-offset: -2px;
 }
 .cand-icon {
@@ -124,16 +178,16 @@ const SHADOW_CSS = `
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: #eff6ff;
-  color: #2563eb;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .cand-icon.sms {
-  background: #ecfdf5;
-  color: #15803d;
+  background: var(--sms-bg);
+  color: var(--sms-fg);
 }
 .cand-icon.spam {
-  background: #fef3c7;
-  color: #b45309;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
 }
 .cand-body {
   min-width: 0;
@@ -151,7 +205,7 @@ const SHADOW_CSS = `
 .cand-issuer {
   font-weight: 600;
   font-size: 13px;
-  color: #0f172a;
+  color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -165,35 +219,37 @@ const SHADOW_CSS = `
   flex-shrink: 0;
 }
 .cand-badge.match {
-  background: #dbeafe;
-  color: #1d4ed8;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
 }
 .cand-badge.brand {
-  background: #f1f5f9;
-  color: #475569;
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  border: 1px solid var(--border);
 }
 .cand-badge.sim {
-  background: #fef3c7;
-  color: #b45309;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
 }
 .cand-badge.spam {
-  background: #fef3c7;
-  color: #b45309;
-  border: 1px solid #fde68a;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border: 1px solid var(--warn-border);
 }
 .cand-sub {
   display: flex;
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: #64748b;
+  color: var(--ink-faint);
   min-width: 0;
 }
 .cand-mask {
   font-family: 'Cascadia Mono', 'JetBrains Mono', ui-monospace, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-  color: #334155;
+  color: var(--ink-muted);
   flex-shrink: 0;
 }
 .cand-source {
@@ -206,13 +262,13 @@ const SHADOW_CSS = `
 .cand-ttl {
   font-variant-numeric: tabular-nums;
   font-size: 11px;
-  color: #64748b;
+  color: var(--ink-faint);
   flex-shrink: 0;
 }
 
 .empty-box {
   padding: 16px 14px;
-  color: #475569;
+  color: var(--ink-muted);
   font-size: 12.5px;
   display: flex;
   flex-direction: column;
@@ -220,11 +276,12 @@ const SHADOW_CSS = `
 }
 .empty-title {
   font-weight: 600;
-  color: #0f172a;
+  color: var(--ink);
 }
 .empty-sub {
-  color: #64748b;
+  color: var(--ink-faint);
   font-size: 12px;
+  line-height: 1.55;
 }
 
 .dropdown-footer {
@@ -233,15 +290,15 @@ const SHADOW_CSS = `
   justify-content: space-between;
   gap: 8px;
   padding: 7px 10px;
-  border-top: 1px solid #eef2f7;
-  background: #f8fafc;
+  border-top: 1px solid var(--border);
+  background: var(--surface-subtle);
 }
 .footer-status {
   display: flex;
   align-items: center;
   gap: 6px;
   font-size: 11.5px;
-  color: #64748b;
+  color: var(--ink-faint);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -251,19 +308,19 @@ const SHADOW_CSS = `
   width: 7px;
   height: 7px;
   border-radius: 999px;
-  background: #16a34a;
+  background: #22c55e;
   flex-shrink: 0;
 }
-.status-dot.warn { background: #d97706; }
-.status-dot.err { background: #dc2626; }
+.status-dot.warn { background: #f59e0b; }
+.status-dot.err { background: #ef4444; }
 
 .gear-btn {
   width: 28px;
   height: 28px;
   border-radius: 7px;
-  border: 1px solid #dfe5ee;
-  background: #ffffff;
-  color: #475569;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -272,12 +329,11 @@ const SHADOW_CSS = `
   transition: background-color 120ms, color 120ms, border-color 120ms;
 }
 .gear-btn:hover {
-  background: #f1f5f9;
-  color: #0f172a;
-  border-color: #cbd5e1;
+  background: var(--surface-hover);
+  color: var(--ink);
 }
 .gear-btn:focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--accent-strong);
   outline-offset: 2px;
 }
 
@@ -287,11 +343,12 @@ const SHADOW_CSS = `
   bottom: 16px;
   pointer-events: auto;
   max-width: 340px;
-  background: #0f172a;
-  color: #ffffff;
+  background: var(--toast-bg);
+  color: var(--toast-fg);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 10px;
   padding: 10px 12px;
-  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.25);
+  box-shadow: var(--float-shadow);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -302,21 +359,21 @@ const SHADOW_CSS = `
   min-width: 0;
 }
 .toast-action {
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  background: #2563eb;
-  color: #ffffff;
+  border: none;
+  background: var(--toast-btn-bg);
+  color: var(--toast-btn-fg);
   border-radius: 6px;
-  padding: 4px 9px;
+  padding: 4px 10px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
 }
-.toast-action:hover { background: #1d4ed8; }
+.toast-action:hover { opacity: 0.92; }
 .toast-close {
   border: none;
   background: transparent;
-  color: #cbd5e1;
+  color: #94a3b8;
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
@@ -336,18 +393,18 @@ function svgBrandMark(size: number): SVGSVGElement {
 
   const p1 = document.createElementNS(ns, 'path');
   p1.setAttribute('d', 'M4 6.8C4 5.8 4.8 5 5.8 5H17.5C18.6 5 19.2 6.3 18.5 7.1L16.2 9.8H5.8C4.8 9.8 4 9 4 8V6.8Z');
-  p1.setAttribute('fill', '#0F172A');
+  p1.setAttribute('fill', 'currentColor');
 
   const p2 = document.createElementNS(ns, 'path');
   p2.setAttribute('d', 'M4 13.8C4 12.8 4.8 12 5.8 12H13.4C14.5 12 15.1 13.2 14.4 14.1L12.1 17.1C11.7 17.7 11 18 10.3 18H5.8C4.8 18 4 17.2 4 16.2V13.8Z');
-  p2.setAttribute('fill', '#0F172A');
+  p2.setAttribute('fill', 'currentColor');
   p2.setAttribute('fill-opacity', '0.78');
 
   const c = document.createElementNS(ns, 'circle');
   c.setAttribute('cx', '17.8');
   c.setAttribute('cy', '16.2');
   c.setAttribute('r', '2.8');
-  c.setAttribute('fill', '#0284C7');
+  c.setAttribute('class', 'brand-dot');
 
   svg.append(p1, p2, c);
   return svg;
@@ -532,6 +589,7 @@ export class OTPOverlay {
   private ttlTimer: ReturnType<typeof setInterval> | null = null;
   private rafId: number | null = null;
   private activeIdx = 0;
+  private mqCleanup: (() => void) | null = null;
 
   private state: OverlayRenderState = {
     connectionState: 'disconnected',
@@ -540,16 +598,31 @@ export class OTPOverlay {
     target: null,
     dropdownOpen: false,
     triggerPosition: 'auto',
+    themeMode: 'system',
   };
 
   constructor(callbacks: OverlayCallbacks) {
     this.callbacks = callbacks;
   }
 
+  private syncHostTheme(): void {
+    if (!this.host) return;
+    const mode = this.state.themeMode;
+    const isDark =
+      mode === 'dark' ||
+      (mode !== 'light' &&
+        typeof window !== 'undefined' &&
+        Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches));
+    this.host.setAttribute('data-theme', isDark ? 'dark' : 'light');
+  }
+
   private ensureMounted(): ShadowRoot {
     if (this.shadow && this.host?.isConnected) {
+      this.syncHostTheme();
       return this.shadow;
     }
+    this.mqCleanup?.();
+    this.mqCleanup = null;
     // Remove any stale host left over by extension reload.
     document.querySelectorAll(`[${HOST_ATTR}="true"]`).forEach((n) => n.remove());
 
@@ -566,6 +639,14 @@ export class OTPOverlay {
 
     this.host = host;
     this.shadow = shadow;
+    this.syncHostTheme();
+
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      const onChange = () => this.syncHostTheme();
+      mq.addEventListener('change', onChange);
+      this.mqCleanup = () => mq.removeEventListener('change', onChange);
+    }
     return shadow;
   }
 
@@ -581,6 +662,7 @@ export class OTPOverlay {
 
   update(next: Partial<OverlayRenderState>): void {
     this.state = { ...this.state, ...next };
+    this.syncHostTheme();
     if (this.activeIdx >= this.state.candidates.length) {
       this.activeIdx = 0;
     }
@@ -676,6 +758,8 @@ export class OTPOverlay {
   destroy(): void {
     this.hideAll();
     this.clearToast();
+    this.mqCleanup?.();
+    this.mqCleanup = null;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;

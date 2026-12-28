@@ -356,7 +356,7 @@ async function refreshBadge(): Promise<void> {
     }
     if (active.length > 0) {
       await chrome.action.setBadgeText({ text: String(Math.min(active.length, 99)) });
-      await chrome.action.setBadgeBackgroundColor({ color: '#2563eb' });
+      await chrome.action.setBadgeBackgroundColor({ color: '#0284c7' });
     } else {
       await chrome.action.setBadgeText({ text: '' });
     }
@@ -441,6 +441,7 @@ function buildDesensitizedForFrame(
     connectionState: wsClient.state,
     lastError: wsClient.error,
     autofillMode: settings.autofillMode,
+    themeMode: settings.themeMode,
     autoSubmit: settings.autoSubmit,
     triggerPosition: settings.triggerPosition,
     allowSpamAutofill: settings.allowSpamAutofill,
@@ -469,6 +470,7 @@ async function pushUpdatesToTrackedFrames(): Promise<void> {
       connectionState: payload.connectionState,
       lastError: payload.lastError,
       autofillMode: payload.autofillMode,
+      themeMode: payload.themeMode,
       autoSubmit: payload.autoSubmit,
       triggerPosition: payload.triggerPosition,
       allowSpamAutofill: payload.allowSpamAutofill,

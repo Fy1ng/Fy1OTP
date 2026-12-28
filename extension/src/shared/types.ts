@@ -1,5 +1,7 @@
 export type AutofillMode = 'dropdown' | 'auto';
 
+export type ThemeMode = 'system' | 'light' | 'dark';
+
 export type TriggerPosition = 'auto' | 'outside_right' | 'outside_left';
 
 export type MatchLevel = 'exact_domain' | 'root_domain' | 'brand_only' | 'none';
@@ -59,6 +61,7 @@ export interface DesensitizedCandidate {
 export interface ExtensionSettings {
   serverUrl: string;
   autofillMode: AutofillMode;
+  themeMode: ThemeMode;
   autoSubmit: boolean;
   triggerPosition: TriggerPosition;
   allowSpamAutofill: boolean;
@@ -75,6 +78,7 @@ export interface ExtensionSettings {
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   serverUrl: 'http://127.0.0.1:18492',
   autofillMode: 'dropdown',
+  themeMode: 'system',
   autoSubmit: false,
   triggerPosition: 'auto',
   allowSpamAutofill: false,
@@ -106,6 +110,7 @@ export type SWToContentMessage =
       connectionState: ConnectionState;
       lastError: string;
       autofillMode: AutofillMode;
+      themeMode: ThemeMode;
       autoSubmit: boolean;
       triggerPosition: TriggerPosition;
       allowSpamAutofill: boolean;
@@ -142,6 +147,7 @@ export interface ContentStateResponse {
   connectionState: ConnectionState;
   lastError: string;
   autofillMode: AutofillMode;
+  themeMode: ThemeMode;
   autoSubmit: boolean;
   triggerPosition: TriggerPosition;
   allowSpamAutofill: boolean;

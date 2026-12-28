@@ -502,7 +502,11 @@ func (c *Controller) handleProxyOrLocal(w http.ResponseWriter, r *http.Request) 
 		localErr := c.localErr
 		c.mu.Unlock()
 		if core == nil {
-			writeBridgeErr(w, http.StatusServiceUnavailable, "本地服务未运行: "+localErr)
+			msg := "本地服务未运行"
+			if strings.TrimSpace(localErr) != "" {
+				msg += ": " + localErr
+			}
+			writeBridgeErr(w, http.StatusServiceUnavailable, msg)
 			return
 		}
 		// Forward directly to embedded core handler, preserving exact bridge loopback Host:Port
@@ -536,7 +540,7 @@ func (c *Controller) handleProxyOrLocal(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
-		writeBridgeErr(rw, http.StatusBadGateway, fmt.Sprintf("无法连接到远程服务器 %s: %v", prefs.RemoteURL, proxyErr))
+		writeBridgeErr(rw, http.StatusBadGateway, fmt.Sprintf("无法连接到远程服务器 %s (%s)", prefs.RemoteURL, friendlyNetErr(proxyErr)))
 	}
 	proxy.ServeHTTP(w, r)
 }
@@ -655,6 +659,26 @@ func (c *Controller) staticUIHandler() http.Handler {
 		}
 		http.NotFound(w, r)
 	})
+}
+
+func friendlyNetErr(err error) string {
+	if err == nil {
+		return "未知网络错误"
+	}
+	s := err.Error()
+	low := strings.ToLower(s)
+	switch {
+	case strings.Contains(low, "actively refused") || strings.Contains(low, "connection refused"):
+		return "目标主机拒绝连接, 请确认服务已启动且监听局域网"
+	case strings.Contains(low, "i/o timeout") || strings.Contains(low, "deadline exceeded") || strings.Contains(low, "timed out"):
+		return "连接超时, 请检查网络或防火墙设置"
+	case strings.Contains(low, "no such host"):
+		return "域名或主机名无法解析"
+	case strings.Contains(low, "network is unreachable") || strings.Contains(low, "no route to host"):
+		return "目标网络不可达"
+	default:
+		return s
+	}
 }
 
 func writeBridgeErr(w http.ResponseWriter, code int, msg string) {

@@ -160,7 +160,48 @@ const NEGATIVE_KEYWORDS = [
   '金额',
   '数量',
   'quantity',
+  '有效期',
+  '超时时间',
+  '过期时间',
+  '冷却时间',
+  '间隔时间',
+  '尝试次数',
+  '最大次数',
+  '上限',
+  '阈值',
+  '端口号',
+  'ttl',
+  'timeout',
+  'cooldown',
+  'duration',
+  'interval',
+  'expiration',
+  'max_attempts',
+  'retry_limit',
 ];
+
+function isSelfConsoleDocument(doc: Document | null | undefined): boolean {
+  return Boolean(doc?.documentElement?.hasAttribute('data-fy1otp-console'));
+}
+
+function isNonOtpNumericRangeInput(el: HTMLInputElement): boolean {
+  const rawMax = el.getAttribute('max');
+  if (rawMax !== null && rawMax.trim() !== '') {
+    const maxVal = Number(rawMax);
+    // Standalone single OTP inputs hold at least 4 digits (0000..9999); max < 1000 is a config/count parameter.
+    if (Number.isFinite(maxVal) && maxVal > 0 && maxVal < 1000) {
+      return true;
+    }
+  }
+  const rawStep = el.getAttribute('step');
+  if (rawStep !== null && rawStep.trim() !== '' && rawStep.trim().toLowerCase() !== 'any') {
+    const stepVal = Number(rawStep);
+    if (Number.isFinite(stepVal) && stepVal !== 1) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function isASCIIWordChar(code: number): boolean {
   return (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57);
@@ -751,6 +792,8 @@ function finalizeSegmentedGroup(
  * Returns null if excluded or below precision threshold.
  */
 export function detectOTPTargetForElement(el: HTMLInputElement): OTPTarget | null {
+  if (isSelfConsoleDocument(el?.ownerDocument)) return null;
+
   // 1. Check transparent/overlaid single `<input>` over visual boxes first (handles opacity:0 / 1x1 inputs!).
   const overlayTarget = detectOverlaySingleOTP(el);
   if (overlayTarget) return overlayTarget;
@@ -765,6 +808,9 @@ export function detectOTPTargetForElement(el: HTMLInputElement): OTPTarget | nul
   if (EXCLUDED_AUTOCOMPLETE.has(ac)) return null;
 
   const type = (el.getAttribute('type') || 'text').toLowerCase();
+  if (type === 'number' && ac !== 'one-time-code' && isNonOtpNumericRangeInput(el)) {
+    return null;
+  }
   const fieldText = getFieldSignalsText(el);
   const hasStrongFieldKw = hasAnyKeyword(fieldText, STRONG_OTP_KEYWORDS);
 
@@ -849,6 +895,7 @@ function collectAllInputsDeep(root: Document | ShadowRoot | Element, depth = 0, 
  * Scans the current document (including open Shadow DOMs) for all unique visible OTP targets sorted by confidence score.
  */
 export function findOTPTargetsInDocument(doc: Document = document): OTPTarget[] {
+  if (isSelfConsoleDocument(doc)) return [];
   const inputs = collectAllInputsDeep(doc);
   const seenInputs = new Set<HTMLInputElement>();
   const targets: OTPTarget[] = [];

@@ -18,6 +18,67 @@ export class APIError extends Error {
   }
 }
 
+function normalizeServerErrorText(status: number, raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return `服务请求失败 (HTTP ${status})`;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('<!doctype') || lower.startsWith('<html') || /<\/?[a-z][\s\S]*>/i.test(trimmed)) {
+    if (status === 404) return '未检测到运行中的 Fy1OTP 服务接口 (HTTP 404)';
+    if (status === 502 || status === 503 || status === 504) {
+      return `后端服务暂时不可用或网关连接失败 (HTTP ${status})`;
+    }
+    return `服务返回了非预期页面响应 (HTTP ${status})`;
+  }
+  if (lower === 'not found' || lower === '404 page not found') {
+    return '未检测到运行中的 Fy1OTP 服务接口, 请确认后台服务已启动或检查目标地址';
+  }
+  if (lower === 'unauthorized') {
+    return '访问未授权, 请输入正确的访问密钥';
+  }
+  if (lower === 'forbidden') {
+    return '当前主机或来源无权访问该接口';
+  }
+  return trimmed
+    .replace(/connectex:\s*No connection could be made because the target machine actively refused it\.?/gi, '目标主机拒绝连接')
+    .replace(/connection refused/gi, '目标主机拒绝连接')
+    .replace(/i\/o timeout|context deadline exceeded/gi, '连接超时')
+    .replace(/no such host/gi, '主机名无法解析');
+}
+
+export function humanizeConnectionError(
+  err: unknown,
+  opts?: { isRemote?: boolean; remoteUrl?: string }
+): string {
+  if (err instanceof APIError) {
+    if (err.status === 404) {
+      if (opts?.isRemote && opts.remoteUrl) {
+        return `远程地址 ${opts.remoteUrl} 未响应 Fy1OTP 接口, 请检查地址与端口是否正确`;
+      }
+      return '未检测到运行中的 Fy1OTP 服务接口, 请确认后台服务已正常启动';
+    }
+    return normalizeServerErrorText(err.status, err.message);
+  }
+  const raw = err instanceof Error ? err.message.trim() : String(err ?? '').trim();
+  const lower = raw.toLowerCase();
+  if (
+    !raw ||
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('load failed') ||
+    lower.includes('network request failed')
+  ) {
+    if (opts?.isRemote) {
+      return opts.remoteUrl
+        ? `无法连接到远程服务 ${opts.remoteUrl}, 请确认目标主机在线且网络可达`
+        : '远程模式尚未配置可用的服务器地址';
+    }
+    return '无法连接到本机 Fy1OTP 服务, 请确认后台服务已启动';
+  }
+  return normalizeServerErrorText(0, raw);
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: 'same-origin',
@@ -37,11 +98,11 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!res.ok) {
-    const msg =
+    const rawMsg =
       typeof data === 'object' && data && 'error' in data && typeof (data as { error: unknown }).error === 'string'
         ? (data as { error: string }).error
-        : `请求失败 (${res.status})`;
-    throw new APIError(res.status, msg);
+        : '';
+    throw new APIError(res.status, normalizeServerErrorText(res.status, rawMsg));
   }
   return data as T;
 }
