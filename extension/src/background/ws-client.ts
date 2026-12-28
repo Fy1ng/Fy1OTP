@@ -1,0 +1,299 @@
+import { parseAndValidateServerUrl } from '../shared/domain';
+import type { WSEventEnvelope } from '../shared/sync-state';
+import type { ConnectionState } from '../shared/types';
+
+export interface WSClientHooks {
+  getConfig: () => Promise<{ serverUrl: string; sessionSecret: string }>;
+  onStateChange: (state: ConnectionState, lastError: string, authRequired: boolean) => void;
+  onEvent: (ev: WSEventEnvelope) => void;
+  onConnected?: () => void;
+}
+
+const PING_INTERVAL_MS = 20_000;
+const PONG_TIMEOUT_MS = 15_000;
+const INITIAL_BACKOFF_MS = 2_000;
+const MAX_BACKOFF_MS = 30_000;
+
+/**
+ * Single-instance MV3 Service Worker WebSocket client:
+ * - Verifies optional host permission for non-loopback servers before connecting
+ * - Exchanges Bearer secret for a 30s single-use ws-ticket via POST /api/v1/auth/ws-ticket when authRequired=true
+ * - Keeps MV3 SW alive with 20s ping frames + 15s pong watchdog timeout
+ * - Uses strict generation counters so overlapping reconnects never create duplicate sockets
+ */
+export class Fy1WSClient {
+  private hooks: WSClientHooks;
+  private ws: WebSocket | null = null;
+  private generation = 0;
+  private backoffMs = INITIAL_BACKOFF_MS;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private pongTimer: ReturnType<typeof setTimeout> | null = null;
+  private connecting = false;
+  private currentState: ConnectionState = 'disconnected';
+  private lastError = '';
+  private authRequired = false;
+
+  constructor(hooks: WSClientHooks) {
+    this.hooks = hooks;
+  }
+
+  get state(): ConnectionState {
+    return this.currentState;
+  }
+
+  get error(): string {
+    return this.lastError;
+  }
+
+  get isAuthRequired(): boolean {
+    return this.authRequired;
+  }
+
+  get isOpen(): boolean {
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  }
+
+  private setState(state: ConnectionState, lastError = '', authRequired = this.authRequired): void {
+    this.currentState = state;
+    this.lastError = lastError;
+    this.authRequired = authRequired;
+    this.hooks.onStateChange(state, lastError, authRequired);
+  }
+
+  private clearTimers(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.pongTimer !== null) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+    }
+  }
+
+  disconnect(): void {
+    this.generation++;
+    this.connecting = false;
+    this.clearTimers();
+    if (this.ws) {
+      try {
+        this.ws.onopen = null;
+        this.ws.onmessage = null;
+        this.ws.onerror = null;
+        this.ws.onclose = null;
+        this.ws.close();
+      } catch {
+        // ignore close errors
+      }
+      this.ws = null;
+    }
+  }
+
+  /**
+   * Forces an immediate reconnect (resets backoff). Safe to call on settings save, resync gap, or user wake.
+   */
+  reconnectNow(): void {
+    this.backoffMs = INITIAL_BACKOFF_MS;
+    this.disconnect();
+    void this.connect();
+  }
+
+  /**
+   * Ensures a connection is open or in-flight (idempotent for alarm watchdog / focus wake).
+   */
+  ensureConnected(): void {
+    if (this.isOpen || this.connecting) {
+      return;
+    }
+    this.backoffMs = INITIAL_BACKOFF_MS;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    void this.connect();
+  }
+
+  notifyPongReceived(): void {
+    if (this.pongTimer !== null) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+    }
+  }
+
+  private scheduleReconnect(gen: number): void {
+    if (gen !== this.generation) return;
+    if (this.reconnectTimer !== null) return;
+    const jitter = Math.floor(Math.random() * 600);
+    const delay = this.backoffMs + jitter;
+    this.backoffMs = Math.min(this.backoffMs * 2, MAX_BACKOFF_MS);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (gen === this.generation) {
+        void this.connect();
+      }
+    }, delay);
+  }
+
+  async connect(): Promise<void> {
+    if (this.isOpen || this.connecting) return;
+    const gen = ++this.generation;
+    this.connecting = true;
+    this.clearTimers();
+    this.setState('connecting', '');
+
+    try {
+      const { serverUrl, sessionSecret } = await this.hooks.getConfig();
+      if (gen !== this.generation) return;
+
+      const parsed = parseAndValidateServerUrl(serverUrl);
+      if (!parsed.ok) {
+        this.connecting = false;
+        this.setState('disconnected', parsed.error, false);
+        return;
+      }
+
+      // Check host permission for non-loopback servers before attempting fetch/WS.
+      if (!parsed.isLoopback && chrome.permissions?.contains) {
+        const permitted = await chrome.permissions.contains({ origins: [`${parsed.origin}/*`] });
+        if (gen !== this.generation) return;
+        if (!permitted) {
+          this.connecting = false;
+          this.setState('permission_required', '请在扩展设置中授权访问远程服务地址', false);
+          return;
+        }
+      }
+
+      // Step 1: Probe /api/v1/health to check server availability and authRequired.
+      const healthResp = await fetch(`${parsed.normalizedUrl}/api/v1/health`, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(6_000),
+      });
+      if (gen !== this.generation) return;
+      if (!healthResp.ok) {
+        throw new Error(`服务健康检查失败 (HTTP ${healthResp.status})`);
+      }
+      const health = (await healthResp.json()) as { status?: string; authRequired?: boolean };
+      const authReq = Boolean(health.authRequired);
+      this.authRequired = authReq;
+
+      // Step 2: If server requires auth, exchange session Bearer secret for a 30s single-use WS ticket.
+      let wsUrl = parsed.wsBaseUrl;
+      if (authReq) {
+        if (!sessionSecret) {
+          this.connecting = false;
+          this.setState('auth_required', '服务端已开启访问密钥保护, 请在扩展弹窗或设置页输入本次会话密钥', true);
+          return;
+        }
+        const ticketResp = await fetch(`${parsed.normalizedUrl}/api/v1/auth/ws-ticket`, {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { Authorization: `Bearer ${sessionSecret}` },
+          signal: AbortSignal.timeout(6_000),
+        });
+        if (gen !== this.generation) return;
+        if (ticketResp.status === 401 || ticketResp.status === 403) {
+          this.connecting = false;
+          this.setState('auth_required', '访问密钥无效或已轮换, 请重新输入', true);
+          return;
+        }
+        if (!ticketResp.ok) {
+          throw new Error(`获取 WebSocket 票据失败 (HTTP ${ticketResp.status})`);
+        }
+        const ticketData = (await ticketResp.json()) as { ticket?: string; authRequired?: boolean };
+        if (ticketData.authRequired && !ticketData.ticket) {
+          throw new Error('服务端未返回有效的 WebSocket 票据');
+        }
+        if (ticketData.ticket) {
+          wsUrl = `${parsed.wsBaseUrl}?ticket=${encodeURIComponent(ticketData.ticket)}`;
+        }
+      }
+
+      // Step 3: Establish single WebSocket instance.
+      const ws = new WebSocket(wsUrl);
+      this.ws = ws;
+
+      ws.onopen = () => {
+        if (gen !== this.generation) {
+          ws.close();
+          return;
+        }
+        this.connecting = false;
+        this.backoffMs = INITIAL_BACKOFF_MS;
+        this.setState('connected', '', authReq);
+        this.startHeartbeat(gen, ws);
+        this.hooks.onConnected?.();
+      };
+
+      ws.onmessage = (ev) => {
+        if (gen !== this.generation) return;
+        try {
+          const parsedEv = JSON.parse(String(ev.data)) as WSEventEnvelope;
+          if (parsedEv.type === 'pong') {
+            this.notifyPongReceived();
+          }
+          this.hooks.onEvent(parsedEv);
+        } catch {
+          // Ignore malformed JSON frames
+        }
+      };
+
+      ws.onerror = () => {
+        // Browser always fires onclose after onerror; let onclose handle state transition & backoff.
+      };
+
+      ws.onclose = () => {
+        if (gen !== this.generation) return;
+        this.connecting = false;
+        this.clearTimers();
+        this.ws = null;
+        this.setState('disconnected', '与 Fy1OTP 服务的实时连接已断开, 正在重连…', this.authRequired);
+        this.scheduleReconnect(gen);
+      };
+    } catch (err) {
+      if (gen !== this.generation) return;
+      this.connecting = false;
+      this.clearTimers();
+      this.ws = null;
+      const msg = err instanceof Error ? err.message : '无法连接到 Fy1OTP 服务';
+      this.setState('disconnected', `未连接到服务 (${msg})`, this.authRequired);
+      this.scheduleReconnect(gen);
+    }
+  }
+
+  private startHeartbeat(gen: number, ws: WebSocket): void {
+    this.pingTimer = setInterval(() => {
+      if (gen !== this.generation || ws.readyState !== WebSocket.OPEN) {
+        this.clearTimers();
+        return;
+      }
+      try {
+        ws.send(JSON.stringify({ type: 'ping' }));
+      } catch {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (this.pongTimer === null) {
+        this.pongTimer = setTimeout(() => {
+          this.pongTimer = null;
+          if (gen === this.generation && this.ws === ws) {
+            try {
+              ws.close();
+            } catch {
+              // ignore
+            }
+          }
+        }, PONG_TIMEOUT_MS);
+      }
+    }, PING_INTERVAL_MS);
+  }
+}

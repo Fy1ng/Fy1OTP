@@ -1,0 +1,374 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  containsKeywordSafe,
+  detectOTPTargetForElement,
+  findOTPTargetsInDocument,
+} from '../src/content/detector';
+import {
+  attemptSafeAutoSubmit,
+  canTargetFitCodeLength,
+  createFormSubmitWatcher,
+  fillOTPTarget,
+  findSafeSubmitButton,
+} from '../src/content/filler';
+
+function mockRect(el: HTMLElement, width = 220, height = 38): void {
+  Object.defineProperty(el, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => new DOMRect(20, 20, width, height),
+  });
+}
+
+describe('OTP detector & filler', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('enforces ASCII word boundaries on short keywords (footprint != otp)', () => {
+    expect(containsKeywordSafe('carbon footprint input', 'otp')).toBe(false);
+    expect(containsKeywordSafe('enter otp code', 'otp')).toBe(true);
+    expect(containsKeywordSafe('请输入短信验证码', '验证码')).toBe(true);
+  });
+
+  it('detects single-box autocomplete="one-time-code" and rejects negative traps', () => {
+    document.body.innerHTML = `
+      <form method="post">
+        <label for="search">Search</label><input id="search" type="search" />
+        <label for="pw">Password</label><input id="pw" type="password" name="password" />
+        <label for="phone">手机号</label><input id="phone" type="tel" autocomplete="tel" />
+        <label for="cap">图形验证码</label><input id="cap" type="text" placeholder="请输入图形验证码" />
+        <label for="fp">Carbon footprint</label><input id="fp" type="text" name="footprint" />
+        <label for="otp">Verification code</label><input id="otp" type="text" autocomplete="one-time-code" />
+      </form>
+    `;
+    document.querySelectorAll<HTMLElement>('input').forEach((el) => mockRect(el));
+
+    const targets = findOTPTargetsInDocument(document);
+    expect(targets.length).toBe(1);
+    expect(targets[0].kind).toBe('single');
+    expect(targets[0].primary.id).toBe('otp');
+  });
+
+  it('detects and fills 6-box segmented OTP inputs and verifies DOM readback', () => {
+    document.body.innerHTML = `
+      <form method="post" action="/verify">
+        <p>Enter your 6-digit verification code</p>
+        <div class="otp-group">
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+        </div>
+        <button type="button">重新发送</button>
+        <button type="submit" id="verify-btn">确认验证</button>
+      </form>
+    `;
+    const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('input'));
+    inputs.forEach((inp) => mockRect(inp, 42, 46));
+    document.querySelectorAll<HTMLElement>('button').forEach((b) => mockRect(b, 100, 36));
+
+    const target = detectOTPTargetForElement(inputs[0]);
+    expect(target).not.toBeNull();
+    expect(target?.kind).toBe('segmented');
+    expect(target?.inputs.length).toBe(6);
+
+    const inputSpy = vi.fn();
+    inputs.forEach((inp) => inp.addEventListener('input', inputSpy));
+
+    const res = fillOTPTarget(target!, '482910');
+    expect(res.ok).toBe(true);
+    expect(res.readback).toBe('482910');
+    expect(inputs.map((i) => i.value).join('')).toBe('482910');
+    expect(inputSpy).toHaveBeenCalledTimes(6);
+
+    const submitBtn = findSafeSubmitButton(target!);
+    expect(submitBtn?.id).toBe('verify-btn');
+  });
+
+  it('respects canceled beforeinput and reports readback failure honestly', () => {
+    document.body.innerHTML = `<input id="otp" type="text" autocomplete="one-time-code" />`;
+    const inp = document.getElementById('otp') as HTMLInputElement;
+    mockRect(inp);
+    inp.addEventListener('beforeinput', (e) => e.preventDefault());
+
+    const target = detectOTPTargetForElement(inp)!;
+    const res = fillOTPTarget(target, '123456');
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('beforeinput_canceled');
+    expect(inp.value).toBe('');
+  });
+
+  it('blocks auto-submit on default GET, formmethod=get override, dialog, form-less, cross-form, and incomplete required forms', () => {
+    // 1. Default GET form (omitted BOTH method AND action -> HTML defaults to GET!)
+    document.body.innerHTML = `
+      <form>
+        <input id="otp-default-get" type="text" autocomplete="one-time-code" value="123456" />
+        <button type="submit">Verify</button>
+      </form>
+    `;
+    document.querySelectorAll<HTMLElement>('input, button').forEach((el) => mockRect(el, 120, 36));
+    expect(findSafeSubmitButton(detectOTPTargetForElement(document.getElementById('otp-default-get') as HTMLInputElement)!)).toBeNull();
+
+    // 2. POST form overridden by button formmethod="get" -> MUST NOT click!
+    document.body.innerHTML = `
+      <form method="post" action="/verify">
+        <input id="otp-override" type="text" autocomplete="one-time-code" value="123456" />
+        <button type="submit" formmethod="get">Verify</button>
+      </form>
+    `;
+    document.querySelectorAll<HTMLElement>('input, button').forEach((el) => mockRect(el, 120, 36));
+    expect(findSafeSubmitButton(detectOTPTargetForElement(document.getElementById('otp-override') as HTMLInputElement)!)).toBeNull();
+
+    // 3. method="dialog" -> MUST NOT click!
+    document.body.innerHTML = `
+      <form method="dialog">
+        <input id="otp-dialog" type="text" autocomplete="one-time-code" value="123456" />
+        <button type="submit">Confirm</button>
+      </form>
+    `;
+    document.querySelectorAll<HTMLElement>('input, button').forEach((el) => mockRect(el, 120, 36));
+    expect(findSafeSubmitButton(detectOTPTargetForElement(document.getElementById('otp-dialog') as HTMLInputElement)!)).toBeNull();
+
+    // 4. Form-less input + button outside any <form> -> MUST NOT click!
+    document.body.innerHTML = `
+      <div>
+        <input id="otp-noform" type="text" autocomplete="one-time-code" value="123456" />
+        <button type="button">确认验证</button>
+      </div>
+    `;
+    document.querySelectorAll<HTMLElement>('input, button').forEach((el) => mockRect(el, 120, 36));
+    expect(findSafeSubmitButton(detectOTPTargetForElement(document.getElementById('otp-noform') as HTMLInputElement)!)).toBeNull();
+
+    // 5. Button pointing to a different form via form="other" -> MUST NOT click!
+    document.body.innerHTML = `
+      <form id="other" method="post"></form>
+      <form id="mine" method="post">
+        <input id="otp-xform" type="text" autocomplete="one-time-code" value="123456" />
+        <button type="submit" form="other">Verify</button>
+      </form>
+    `;
+    document.querySelectorAll<HTMLElement>('input, button').forEach((el) => mockRect(el, 120, 36));
+    expect(findSafeSubmitButton(detectOTPTargetForElement(document.getElementById('otp-xform') as HTMLInputElement)!)).toBeNull();
+
+    // 6. POST form with an empty required password field -> MUST NOT auto-submit!
+    document.body.innerHTML = `
+      <form method="post" action="/register">
+        <input id="reg-pw" type="password" name="password" required />
+        <input id="otp-post" type="text" autocomplete="one-time-code" value="123456" />
+        <button type="submit">完成注册</button>
+      </form>
+    `;
+    document.querySelectorAll<HTMLElement>('input, button').forEach((el) => mockRect(el, 160, 36));
+    expect(findSafeSubmitButton(detectOTPTargetForElement(document.getElementById('otp-post') as HTMLInputElement)!)).toBeNull();
+
+    // 7. POST form with explicit empty formmethod="" -> HTML spec treats empty formmethod as GET -> MUST NOT click!
+    document.body.innerHTML = `
+      <form method="post" action="/verify">
+        <input id="otp-empty-fm" type="text" autocomplete="one-time-code" value="123456" />
+        <button type="submit" formmethod="">Verify</button>
+      </form>
+    `;
+    document.querySelectorAll<HTMLElement>('input, button').forEach((el) => mockRect(el, 120, 36));
+    expect(findSafeSubmitButton(detectOTPTargetForElement(document.getElementById('otp-empty-fm') as HTMLInputElement)!)).toBeNull();
+
+    // 8. Whitespace-padded method=" post " -> HTML spec treats as invalid (defaults to GET) -> MUST NOT click!
+    document.body.innerHTML = `
+      <form method=" post " action="/verify">
+        <input id="otp-ws-method" type="text" autocomplete="one-time-code" value="123456" />
+        <button type="submit">Verify</button>
+      </form>
+    `;
+    document.querySelectorAll<HTMLElement>('input, button').forEach((el) => mockRect(el, 120, 36));
+    expect(findSafeSubmitButton(detectOTPTargetForElement(document.getElementById('otp-ws-method') as HTMLInputElement)!)).toBeNull();
+  });
+
+  it('does not borrow OTP semantics from a trailing sibling heading belonging to a different form', () => {
+    document.body.innerHTML = `
+      <div class="wrapper">
+        <form id="serial-form" method="post">
+          <div class="boxes">
+            <input type="text" maxlength="1" inputmode="numeric" />
+            <input type="text" maxlength="1" inputmode="numeric" />
+            <input type="text" maxlength="1" inputmode="numeric" />
+            <input type="text" maxlength="1" inputmode="numeric" />
+          </div>
+        </form>
+        <h2>请输入验证码</h2>
+        <form id="real-otp-form" method="post">
+          <input type="text" autocomplete="one-time-code" />
+        </form>
+      </div>
+    `;
+    document.querySelectorAll<HTMLElement>('input').forEach((el) => mockRect(el, 42, 46));
+    const serialFirst = document.querySelector('#serial-form input') as HTMLInputElement;
+    const serialTarget = detectOTPTargetForElement(serialFirst);
+    expect(serialTarget).not.toBeNull();
+    expect(serialTarget?.autoFillEligible).toBe(false);
+  });
+
+  it('aborts auto-submit when an SPA transiently sets aria-busy/disabled during fill and clears it before delay ends', async () => {
+    document.body.innerHTML = `
+      <form id="transient-spa" method="post" action="/verify">
+        <p>Enter verification code</p>
+        <div class="boxes">
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+        </div>
+        <button id="t-btn" type="submit">Verify</button>
+      </form>
+    `;
+    const form = document.getElementById('transient-spa') as HTMLFormElement;
+    const btn = document.getElementById('t-btn') as HTMLButtonElement;
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('.boxes input'));
+    boxes.forEach((b) => mockRect(b, 42, 46));
+    mockRect(btn, 100, 36);
+
+    // Emulate an SPA that does fetch() on 4th digit without native submit event,
+    // toggling aria-busy="true" briefly and clearing it before the 30ms auto-submit delay finishes!
+    boxes[3].addEventListener('input', () => {
+      btn.setAttribute('aria-busy', 'true');
+      setTimeout(() => btn.removeAttribute('aria-busy'), 5);
+    });
+
+    const target = detectOTPTargetForElement(boxes[0])!;
+    const watcher = createFormSubmitWatcher(form);
+    try {
+      const fillRes = fillOTPTarget(target, '4829');
+      expect(fillRes.ok).toBe(true);
+      const clickedExtra = await attemptSafeAutoSubmit(target, '4829', watcher, undefined, 30);
+      expect(clickedExtra).toBe(false);
+    } finally {
+      watcher.dispose();
+    }
+  });
+
+  it('rejects length mismatches across 4/6/8-box segmented & single-box inputs without truncating', () => {
+    document.body.innerHTML = `
+      <form method="post">
+        <p>Enter verification code</p>
+        <div class="g4">
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+        </div>
+      </form>
+    `;
+    const boxes4 = Array.from(document.querySelectorAll<HTMLInputElement>('.g4 input'));
+    boxes4.forEach((b) => mockRect(b, 42, 46));
+    const target4 = detectOTPTargetForElement(boxes4[0])!;
+    expect(target4.kind).toBe('segmented');
+    expect(target4.inputs.length).toBe(4);
+
+    // 6-digit and 8-digit codes MUST be rejected on 4-box input without filling any box!
+    expect(canTargetFitCodeLength(target4, 6)).toBe(false);
+    expect(canTargetFitCodeLength(target4, 8)).toBe(false);
+    const bad6 = fillOTPTarget(target4, '482910');
+    expect(bad6.ok).toBe(false);
+    expect(bad6.reason).toBe('length_mismatch');
+    expect(boxes4.map((b) => b.value).join('')).toBe('');
+
+    // Exact 4-digit code succeeds cleanly.
+    const ok4 = fillOTPTarget(target4, '4829');
+    expect(ok4.ok).toBe(true);
+    expect(ok4.readback).toBe('4829');
+
+    // Single-box with maxlength=4 rejects 6-digit code without truncation.
+    document.body.innerHTML = `<input id="s4" type="text" autocomplete="one-time-code" maxlength="4" />`;
+    const s4 = document.getElementById('s4') as HTMLInputElement;
+    mockRect(s4);
+    const tS4 = detectOTPTargetForElement(s4)!;
+    expect(canTargetFitCodeLength(tS4, 6)).toBe(false);
+    expect(fillOTPTarget(tS4, '482910').ok).toBe(false);
+    expect(s4.value).toBe('');
+  });
+
+  it('requires explicit OTP semantics and same-form ownership for autoFillEligible segmented groups', () => {
+    // 1. Plain 6 narrow numeric inputs with NO OTP context -> autoFillEligible MUST be false!
+    document.body.innerHTML = `
+      <form method="post">
+        <p>Enter serial digits</p>
+        <div class="plain-num">
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+        </div>
+      </form>
+    `;
+    const plain = Array.from(document.querySelectorAll<HTMLInputElement>('input'));
+    plain.forEach((b) => mockRect(b, 42, 46));
+    const plainTarget = detectOTPTargetForElement(plain[0]);
+    expect(plainTarget).not.toBeNull();
+    expect(plainTarget?.autoFillEligible).toBe(false);
+
+    // 2. Cross-form 3 + 3 boxes inside a shared wrapper MUST NOT merge into one 6-box group!
+    document.body.innerHTML = `
+      <div class="shared">
+        <form id="f1" method="post">
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+        </form>
+        <form id="f2" method="post">
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+        </form>
+      </div>
+    `;
+    const xf = Array.from(document.querySelectorAll<HTMLInputElement>('input'));
+    xf.forEach((b) => mockRect(b, 42, 46));
+    expect(detectOTPTargetForElement(xf[0])).toBeNull();
+  });
+
+  it('does not double-submit when an SPA auto-submits immediately on the final OTP digit', async () => {
+    document.body.innerHTML = `
+      <form id="spa-form" method="post" action="/verify">
+        <p>Enter verification code</p>
+        <div class="boxes">
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+        </div>
+        <button type="submit">Verify</button>
+      </form>
+    `;
+    const form = document.getElementById('spa-form') as HTMLFormElement;
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('.boxes input'));
+    boxes.forEach((b) => mockRect(b, 42, 46));
+    document.querySelectorAll<HTMLElement>('button').forEach((b) => mockRect(b, 100, 36));
+
+    let submitCount = 0;
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitCount++;
+    });
+
+    // Emulate an SPA that auto-submits as soon as the 4th digit enters WITHOUT clearing boxes or disabling button!
+    boxes[3].addEventListener('input', () => {
+      if (boxes.every((b) => b.value.length === 1)) {
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      }
+    });
+
+    const target = detectOTPTargetForElement(boxes[0])!;
+    const watcher = createFormSubmitWatcher(form);
+    try {
+      const fillRes = fillOTPTarget(target, '4829');
+      expect(fillRes.ok).toBe(true);
+      const clickedExtra = await attemptSafeAutoSubmit(target, '4829', watcher, undefined, 20);
+      expect(clickedExtra).toBe(false);
+      expect(submitCount).toBe(1);
+    } finally {
+      watcher.dispose();
+    }
+  });
+});

@@ -64,6 +64,13 @@ func (h *Hub) ReadAtSeq(fn func(seq uint64)) {
 // RegisterAndSnapshot registers the client under the hub lock while taking a consistent snapshot
 // at exact h.seq so no broadcast event with seq > snapshotSeq is dropped or reordered.
 func (h *Hub) RegisterAndSnapshot(conn *websocket.Conn, snapshotFn func(seq uint64) any) (*Client, bool) {
+	return h.RegisterAndSnapshotIf(conn, nil, snapshotFn)
+}
+
+// RegisterAndSnapshotIf atomically validates checkFn under the hub lock before registering conn
+// and emitting the initial snapshot, preventing stale upgraded connections from registering after
+// a concurrent DisconnectAll (e.g., auth secret rotation).
+func (h *Hub) RegisterAndSnapshotIf(conn *websocket.Conn, checkFn func() bool, snapshotFn func(seq uint64) any) (*Client, bool) {
 	c := &Client{
 		hub:  h,
 		conn: conn,
@@ -71,7 +78,7 @@ func (h *Hub) RegisterAndSnapshot(conn *websocket.Conn, snapshotFn func(seq uint
 	}
 
 	h.mu.Lock()
-	if h.closed {
+	if h.closed || (checkFn != nil && !checkFn()) {
 		h.mu.Unlock()
 		_ = conn.Close()
 		return nil, false

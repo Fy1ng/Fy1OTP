@@ -8,9 +8,12 @@
 *.test
 *.out
 
-# Frontend
+# Frontend & Extension
 /web/node_modules/
 /web/dist/
+/extension/node_modules/
+/extension/dist/
+/extension/*.zip
 *.tsbuildinfo
 /server/internal/webui/dist/*
 !/server/internal/webui/dist/.gitkeep

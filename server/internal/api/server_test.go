@@ -3,7 +3,9 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -498,5 +500,126 @@ func TestConcurrentMarkUsedEndpointTriggersSingleTransition(t *testing.T) {
 	if changedTrue != 1 {
 		t.Fatalf("expected exactly 1 caller to observe changed=true on /used, got %d", changedTrue)
 	}
+}
+
+func TestWSTicketSingleUseUpgradeOnlyAndAuthEpochInvalidation(t *testing.T) {
+	srv, ts := newTestServer(t)
+
+	// Enable auth with secret1.
+	reqSet, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/settings", strings.NewReader(`{"authEnabled":true,"newSharedSecret":"secret-one"}`))
+	reqSet.Header.Set("Content-Type", "application/json")
+	respSet, err := http.DefaultClient.Do(reqSet)
+	if err != nil || respSet.StatusCode != http.StatusOK {
+		t.Fatalf("enable auth failed: err=%v resp=%v", err, respSet)
+	}
+	respSet.Body.Close()
+
+	// Unauthenticated ws-ticket request fails (401).
+	rUnauth, _ := http.Post(ts.URL+"/api/v1/auth/ws-ticket", "application/json", nil)
+	rUnauth.Body.Close()
+	if rUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated ws-ticket, got %d", rUnauth.StatusCode)
+	}
+
+	mintTicket := func(secret string) string {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/ws-ticket", nil)
+		req.Header.Set("Authorization", "Bearer "+secret)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("mint ticket failed: err=%v resp=%v", err, resp)
+		}
+		defer resp.Body.Close()
+		if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Pragma") != "no-cache" {
+			t.Fatalf("missing no-store/no-cache headers: cc=%q pragma=%q", resp.Header.Get("Cache-Control"), resp.Header.Get("Pragma"))
+		}
+		var out struct {
+			AuthRequired bool   `json:"authRequired"`
+			Ticket       string `json:"ticket"`
+			ExpiresIn    int    `json:"expiresIn"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		if !out.AuthRequired || len(out.Ticket) < 32 || out.ExpiresIn <= 0 {
+			t.Fatalf("unexpected ticket response: %+v", out)
+		}
+		return out.Ticket
+	}
+
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+
+	// 1. Plain HTTP GET /ws?ticket=... without Upgrade header MUST fail (400) and NOT consume ticket.
+	t1 := mintTicket("secret-one")
+	rNonUpgrade, _ := http.Get(ts.URL + "/ws?ticket=" + t1)
+	rNonUpgrade.Body.Close()
+	if rNonUpgrade.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-upgrade GET /ws?ticket=..., got %d", rNonUpgrade.StatusCode)
+	}
+
+	// 2. Real WS upgrade with t1 succeeds and receives snapshot; replaying t1 fails (401).
+	ws1, _, err := websocket.DefaultDialer.Dial(wsBase+"?ticket="+t1, http.Header{"Origin": {"chrome-extension://ext123"}})
+	if err != nil {
+		t.Fatalf("dial ws with valid ticket failed: %v", err)
+	}
+	_ = ws1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, msg, err := ws1.ReadMessage(); err != nil || !strings.Contains(string(msg), `"snapshot"`) {
+		t.Fatalf("expected snapshot on ws1, err=%v msg=%s", err, string(msg))
+	}
+
+	_, rReplay, err := websocket.DefaultDialer.Dial(wsBase+"?ticket="+t1, http.Header{"Origin": {"chrome-extension://ext123"}})
+	if err == nil || rReplay == nil || rReplay.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on replayed ticket, err=%v resp=%v", err, rReplay)
+	}
+
+	// 3. Explicit invalid ticket MUST fail (401) even if valid Bearer header is also present.
+	_, rBadTok, err := websocket.DefaultDialer.Dial(wsBase+"?ticket=bogus", http.Header{
+		"Origin":        {"chrome-extension://ext123"},
+		"Authorization": {"Bearer secret-one"},
+	})
+	if err == nil || rBadTok == nil || rBadTok.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on explicit invalid ticket even with Bearer header, err=%v resp=%v", err, rBadTok)
+	}
+
+	// 4. Rotate sharedSecret -> previously minted unused ticket t2 MUST be rejected AND active ws1 MUST close.
+	t2 := mintTicket("secret-one")
+	reqRot, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/settings", strings.NewReader(`{"authEnabled":true,"newSharedSecret":"secret-two"}`))
+	reqRot.Header.Set("Content-Type", "application/json")
+	reqRot.Header.Set("Authorization", "Bearer secret-one")
+	rRot, err := http.DefaultClient.Do(reqRot)
+	if err != nil || rRot.StatusCode != http.StatusOK {
+		t.Fatalf("rotate secret failed: err=%v resp=%v", err, rRot)
+	}
+	rRot.Body.Close()
+
+	// ws1 must close promptly (explicitly verify actual close error, NOT a read timeout!).
+	_ = ws1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, readErr := ws1.ReadMessage()
+	if readErr == nil {
+		t.Fatalf("expected ws1 to close after secret rotation")
+	}
+	var netErr net.Error
+	if errors.Is(readErr, os.ErrDeadlineExceeded) || (errors.As(readErr, &netErr) && netErr.Timeout()) {
+		t.Fatalf("ws1 did not disconnect on rotation (hit read timeout instead): %v", readErr)
+	}
+	_ = ws1.Close()
+
+	// Deterministic cross-epoch mint test: a request authenticated under an older epoch MUST NOT mint a valid ticket.
+	staleEpoch := srv.authEpoch.Load()
+	srv.invalidateAllSessions()
+	if staleTok, ok := srv.mintWSTicketForEpoch(staleEpoch); ok || staleTok != "" {
+		t.Fatalf("cross-epoch mint must fail after rotation, got ok=%v tok=%q", ok, staleTok)
+	}
+
+	// Unused t2 from old epoch must be rejected (401).
+	_, rStale, err := websocket.DefaultDialer.Dial(wsBase+"?ticket="+t2, http.Header{"Origin": {"chrome-extension://ext123"}})
+	if err == nil || rStale == nil || rStale.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on pre-rotation ticket, err=%v resp=%v", err, rStale)
+	}
+
+	// Minting with secret-two works cleanly.
+	t3 := mintTicket("secret-two")
+	ws2, _, err := websocket.DefaultDialer.Dial(wsBase+"?ticket="+t3, http.Header{"Origin": {"chrome-extension://ext123"}})
+	if err != nil {
+		t.Fatalf("dial ws with rotated ticket failed: %v", err)
+	}
+	_ = ws2.Close()
 }
 

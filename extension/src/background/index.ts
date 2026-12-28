@@ -1,0 +1,752 @@
+import {
+  evaluateDomainMatch,
+  isHostDisabled,
+  normalizeHostname,
+  parseAndValidateServerUrl,
+  selectZeroConfirmCandidate,
+  toDesensitizedCandidate,
+} from '../shared/domain';
+import {
+  hardenSessionStorageAccess,
+  loadSessionSecret,
+  loadSettings,
+  saveSettingsWithSecretHygiene,
+} from '../shared/storage';
+import { OTPSyncState } from '../shared/sync-state';
+import type {
+  ClaimOTPResponse,
+  ContentStateResponse,
+  ContentToSWMessage,
+  DesensitizedCandidate,
+  ExtensionSettings,
+  OTPEntry,
+  PopupStateResponse,
+  SWToContentMessage,
+  StatusSnapshot,
+  TestConnectionResponse,
+  TrustedUIToSWMessage,
+} from '../shared/types';
+import { Fy1WSClient } from './ws-client';
+
+const KEEPALIVE_ALARM = 'fy1otp-sw-keepalive';
+
+const syncState = new OTPSyncState();
+let cachedSettings: ExtensionSettings | null = null;
+let restSnapshotAbort: AbortController | null = null;
+
+function notifyOpenPopups(): void {
+  try {
+    void chrome.runtime.sendMessage({ type: 'SW_POPUP_REFRESH' }).catch(() => {
+      // No open popup/options listener — safe to ignore.
+    });
+  } catch {
+    // ignore
+  }
+}
+
+// Track frames that currently report an OTP field so we can push desensitized updates cleanly
+// using strict (tabId, frameId, documentId, origin) identity — NEVER broadcasting blindly across frames.
+interface TrackedFrame {
+  tabId: number;
+  frameId: number;
+  documentId?: string;
+  origin: string;
+  host: string;
+  isTopFrame: boolean;
+}
+const trackedFrames = new Map<string, TrackedFrame>();
+
+function frameKey(tabId: number, frameId: number): string {
+  return `${tabId}:${frameId}`;
+}
+
+async function getSettingsCached(): Promise<ExtensionSettings> {
+  if (!cachedSettings) {
+    cachedSettings = await loadSettings();
+  }
+  return cachedSettings;
+}
+
+const wsClient = new Fy1WSClient({
+  getConfig: async () => {
+    const settings = await getSettingsCached();
+    const sessionSecret = await loadSessionSecret();
+    return { serverUrl: settings.serverUrl, sessionSecret };
+  },
+  onStateChange: () => {
+    void refreshBadge();
+    void pushUpdatesToTrackedFrames();
+    notifyOpenPopups();
+  },
+  onEvent: (ev) => {
+    const res = syncState.applyEvent(ev);
+    if (res.needsResync) {
+      // Detected sequence gap: reconnect cleanly to pull an authoritative fresh snapshot.
+      wsClient.reconnectNow();
+      return;
+    }
+    if (res.changed) {
+      void refreshBadge();
+      void pushUpdatesToTrackedFrames();
+      notifyOpenPopups();
+    }
+  },
+});
+
+async function initServiceWorker(): Promise<void> {
+  await hardenSessionStorageAccess();
+  cachedSettings = await loadSettings();
+  ensureKeepaliveAlarm();
+  wsClient.ensureConnected();
+  await refreshBadge();
+}
+
+function ensureKeepaliveAlarm(): void {
+  try {
+    chrome.alarms.get(KEEPALIVE_ALARM, (existing) => {
+      if (!existing) {
+        chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 1 });
+      }
+    });
+  } catch {
+    // ignore in non-alarm environments
+  }
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  void initServiceWorker();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void initServiceWorker();
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === KEEPALIVE_ALARM) {
+    if (syncState.pruneExpired()) {
+      void pushUpdatesToTrackedFrames();
+    }
+    void refreshBadge();
+    wsClient.ensureConnected();
+  }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  for (const [k, f] of trackedFrames) {
+    if (f.tabId === tabId) trackedFrames.delete(k);
+  }
+});
+
+chrome.commands.onCommand.addListener((command) => {
+  if (command !== 'fill-latest-otp') return;
+  void (async () => {
+    wsClient.ensureConnected();
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id) return;
+    try {
+      await chrome.tabs.sendMessage(
+        tab.id,
+        { type: 'SW_TRIGGER_MANUAL_FILL' } satisfies SWToContentMessage,
+        { frameId: 0 }
+      );
+    } catch {
+      // Tab may not have content script (e.g. chrome:// page)
+    }
+  })();
+});
+
+async function refreshBadge(): Promise<void> {
+  try {
+    const active = syncState.getActiveUnused();
+    if (wsClient.state === 'auth_required' || wsClient.state === 'permission_required') {
+      await chrome.action.setBadgeText({ text: '!' });
+      await chrome.action.setBadgeBackgroundColor({ color: '#b45309' });
+      return;
+    }
+    if (active.length > 0) {
+      await chrome.action.setBadgeText({ text: String(Math.min(active.length, 99)) });
+      await chrome.action.setBadgeBackgroundColor({ color: '#2563eb' });
+    } else {
+      await chrome.action.setBadgeText({ text: '' });
+    }
+  } catch {
+    // ignore action badge errors
+  }
+}
+
+function parseTrustedHttpOrigin(rawOrigin: string | undefined): { origin: string; host: string } | null {
+  if (!rawOrigin || rawOrigin === 'null') return null;
+  try {
+    const u = new URL(rawOrigin);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    const host = normalizeHostname(u.hostname);
+    if (!host) return null;
+    return { origin: u.origin, host };
+  } catch {
+    return null;
+  }
+}
+
+function validateContentSender(sender: chrome.runtime.MessageSender): TrackedFrame | null {
+  if (sender.tab?.id === undefined || sender.frameId === undefined) {
+    return null;
+  }
+  // Strictly use browser-verified sender.origin (never opaque 'null' sandboxed frames, never trust page-reported host).
+  const parsed = parseTrustedHttpOrigin(sender.origin);
+  if (!parsed) return null;
+
+  return {
+    tabId: sender.tab.id,
+    frameId: sender.frameId,
+    documentId: sender.documentId,
+    origin: parsed.origin,
+    host: parsed.host,
+    isTopFrame: sender.frameId === 0,
+  };
+}
+
+function isTrustedOptionsOrPopup(sender: chrome.runtime.MessageSender): boolean {
+  if (sender.id !== chrome.runtime.id) return false;
+  const expectedPrefix = `chrome-extension://${chrome.runtime.id}/`;
+  return Boolean(sender.url && sender.url.startsWith(expectedPrefix));
+}
+
+function buildDesensitizedForFrame(
+  frame: TrackedFrame,
+  settings: ExtensionSettings,
+  tabIsActive: boolean
+): ContentStateResponse {
+  const siteDisabled = isHostDisabled(frame.host, settings.disabledHosts);
+  const unused = syncState.getActiveUnused();
+  const scored = unused.map((entry) => ({
+    entry,
+    match: evaluateDomainMatch(entry, frame.host),
+  }));
+  scored.sort((a, b) => {
+    if (a.match.score !== b.match.score) return b.match.score - a.match.score;
+    return Date.parse(b.entry.receivedAt) - Date.parse(a.entry.receivedAt);
+  });
+
+  const candidates: DesensitizedCandidate[] = scored.map(({ entry, match }) =>
+    toDesensitizedCandidate(entry, match)
+  );
+
+  // Strict security invariant: zero-confirm autofill ONLY allowed in top-level active trusted document!
+  // Cross-origin or nested iframes ALWAYS require manual user confirmation.
+  const canAutoFillFrame = frame.isTopFrame && tabIsActive && !siteDisabled;
+  const autoFillCandidateId =
+    canAutoFillFrame && settings.autofillMode === 'auto'
+      ? selectZeroConfirmCandidate(unused, frame.host, frame.origin, settings.trustedAnyOtpOrigins)
+      : null;
+
+  return {
+    ok: true,
+    connectionState: wsClient.state,
+    lastError: wsClient.error,
+    autofillMode: settings.autofillMode,
+    autoSubmit: settings.autoSubmit,
+    siteDisabled,
+    canAutoFillFrame,
+    candidates,
+    autoFillCandidateId,
+  };
+}
+
+async function pushUpdatesToTrackedFrames(): Promise<void> {
+  if (trackedFrames.size === 0) return;
+  const settings = await getSettingsCached();
+  let activeTabIds = new Set<number>();
+  try {
+    const activeTabs = await chrome.tabs.query({ active: true });
+    activeTabIds = new Set(activeTabs.map((t) => t.id).filter((id): id is number => id !== undefined));
+  } catch {
+    // ignore
+  }
+
+  for (const [key, frame] of Array.from(trackedFrames.entries())) {
+    const payload = buildDesensitizedForFrame(frame, settings, activeTabIds.has(frame.tabId));
+    const msg: SWToContentMessage = {
+      type: 'SW_STATE_UPDATE',
+      connectionState: payload.connectionState,
+      lastError: payload.lastError,
+      autofillMode: payload.autofillMode,
+      autoSubmit: payload.autoSubmit,
+      siteDisabled: payload.siteDisabled,
+      canAutoFillFrame: payload.canAutoFillFrame,
+      candidates: payload.candidates,
+      autoFillCandidateId: payload.autoFillCandidateId,
+    };
+    try {
+      const target: chrome.tabs.MessageSendOptions = { frameId: frame.frameId };
+      if (frame.documentId) {
+        target.documentId = frame.documentId;
+      }
+      await chrome.tabs.sendMessage(frame.tabId, msg, target);
+    } catch {
+      trackedFrames.delete(key);
+    }
+  }
+}
+
+async function authedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const settings = await getSettingsCached();
+  const parsed = parseAndValidateServerUrl(settings.serverUrl);
+  if (!parsed.ok) {
+    throw new Error(parsed.error);
+  }
+  const secret = await loadSessionSecret();
+  const headers = new Headers(init.headers || {});
+  if (secret) {
+    headers.set('Authorization', `Bearer ${secret}`);
+  }
+  return fetch(`${parsed.normalizedUrl}${path}`, {
+    ...init,
+    headers,
+    cache: 'no-store',
+    signal: init.signal ?? AbortSignal.timeout(8_000),
+  });
+}
+
+async function fetchRestSnapshotIfDisconnected(notifyPopups = false): Promise<void> {
+  if (wsClient.isOpen && syncState.isSynced) return;
+  const epoch = syncState.epoch;
+  restSnapshotAbort?.abort();
+  const ctrl = new AbortController();
+  restSnapshotAbort = ctrl;
+  const timeoutId = setTimeout(() => ctrl.abort(), 8_000);
+  try {
+    const resp = await authedFetch('/api/v1/otps?includeUsed=true', { signal: ctrl.signal });
+    if (!resp.ok || epoch !== syncState.epoch) return;
+    const data = (await resp.json()) as { seq?: number; items?: OTPEntry[] };
+    if (syncState.applyRestSnapshot(data.items ?? [], data.seq, wsClient.isOpen, epoch)) {
+      await refreshBadge();
+      if (notifyPopups) {
+        notifyOpenPopups();
+      }
+    }
+  } catch {
+    // Best-effort hydration while WS reconnects or aborted on server switch
+  } finally {
+    clearTimeout(timeoutId);
+    if (restSnapshotAbort === ctrl) {
+      restSnapshotAbort = null;
+    }
+  }
+}
+
+async function handleContentClaimOTP(
+  frame: TrackedFrame,
+  otpId: string,
+  mode: 'manual' | 'auto'
+): Promise<ClaimOTPResponse> {
+  const settings = await getSettingsCached();
+  if (isHostDisabled(frame.host, settings.disabledHosts)) {
+    return { ok: false, reason: 'site_disabled' };
+  }
+
+  // Re-verify freshness & security invariants server-side in SW right before consuming /used.
+  const cached = syncState.getById(otpId);
+  if (mode === 'auto') {
+    if (!frame.isTopFrame) {
+      return { ok: false, reason: 'iframe_autofill_forbidden' };
+    }
+    if (settings.autofillMode !== 'auto') {
+      return { ok: false, reason: 'autofill_mode_changed' };
+    }
+    const unused = syncState.getActiveUnused();
+    const eligibleId = selectZeroConfirmCandidate(
+      unused,
+      frame.host,
+      frame.origin,
+      settings.trustedAnyOtpOrigins
+    );
+    if (!eligibleId || eligibleId !== otpId) {
+      return { ok: false, reason: 'not_eligible_for_autofill' };
+    }
+  } else if (cached && Date.now() >= Date.parse(cached.expiresAt)) {
+    return { ok: false, reason: 'expired' };
+  }
+
+  // Atomically consume via POST /api/v1/otps/{id}/used and return the authoritative `otp.code`
+  // directly from the HTTP response (never relying on local WS cache which may already have pruned it).
+  try {
+    const resp = await authedFetch(`/api/v1/otps/${encodeURIComponent(otpId)}/used`, {
+      method: 'POST',
+    });
+    if (resp.status === 404) {
+      return { ok: false, reason: 'not_found_or_expired' };
+    }
+    if (resp.status === 401 || resp.status === 403) {
+      return { ok: false, reason: 'auth_required' };
+    }
+    if (!resp.ok) {
+      return { ok: false, reason: `server_error_${resp.status}` };
+    }
+    const data = (await resp.json()) as { changed?: boolean; otp?: OTPEntry };
+    const entry = data.otp;
+    if (!entry || !entry.code) {
+      return { ok: false, reason: 'missing_otp_payload' };
+    }
+    if (Date.now() >= Date.parse(entry.expiresAt)) {
+      return { ok: false, reason: 'expired' };
+    }
+
+    // Optimistic local mark-used WITHOUT advancing WS seq!
+    syncState.markUsedLocalOptimistic(entry.id, entry.usedAt);
+    void refreshBadge();
+
+    if (!data.changed) {
+      // Already consumed by another tab/device.
+      return {
+        ok: false,
+        changed: false,
+        reason: 'already_used',
+      };
+    }
+
+    return {
+      ok: true,
+      changed: true,
+      code: entry.code,
+      issuer: entry.issuer || '',
+      sourceLabel: entry.sourceLabel || '',
+    };
+  } catch {
+    return { ok: false, reason: 'network_error' };
+  }
+}
+
+async function handleTestConnection(
+  rawUrl: string,
+  sessionSecret?: string
+): Promise<TestConnectionResponse> {
+  const parsed = parseAndValidateServerUrl(rawUrl);
+  if (!parsed.ok) {
+    return { ok: false, message: parsed.error };
+  }
+
+  if (!parsed.isLoopback && chrome.permissions?.contains) {
+    const permitted = await chrome.permissions.contains({ origins: [`${parsed.origin}/*`] });
+    if (!permitted) {
+      return { ok: false, message: '尚未授予该远程地址的网络访问权限, 请点击授权后再测试' };
+    }
+  }
+
+  try {
+    const hResp = await fetch(`${parsed.normalizedUrl}/api/v1/health`, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(6_000),
+    });
+    if (!hResp.ok) {
+      return { ok: false, message: `连接失败 (HTTP ${hResp.status})` };
+    }
+    const health = (await hResp.json()) as { status?: string; version?: string; authRequired?: boolean };
+    const authRequired = Boolean(health.authRequired);
+
+    const effectiveSecret =
+      typeof sessionSecret === 'string' && sessionSecret.trim() !== ''
+        ? sessionSecret.trim()
+        : (await loadSettings()).serverUrl === parsed.normalizedUrl
+          ? await loadSessionSecret()
+          : '';
+
+    let wsUrl = parsed.wsBaseUrl;
+    if (authRequired) {
+      if (!effectiveSecret) {
+        return {
+          ok: false,
+          authRequired: true,
+          message: '服务在线, 但已开启访问密钥保护, 请填写访问密钥后重试',
+        };
+      }
+      const tResp = await fetch(`${parsed.normalizedUrl}/api/v1/auth/ws-ticket`, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${effectiveSecret}` },
+        signal: AbortSignal.timeout(6_000),
+      });
+      if (tResp.status === 401 || tResp.status === 403) {
+        return { ok: false, authRequired: true, message: '访问密钥不正确, 鉴权被拒绝' };
+      }
+      if (!tResp.ok) {
+        return { ok: false, authRequired: true, message: `票据接口异常 (HTTP ${tResp.status})` };
+      }
+      const td = (await tResp.json()) as { ticket?: string };
+      if (td.ticket) {
+        wsUrl = `${parsed.wsBaseUrl}?ticket=${encodeURIComponent(td.ticket)}`;
+      }
+    }
+
+    // Verify real WebSocket snapshot handshake end-to-end.
+    const wsOk = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      const timer = setTimeout(() => {
+        try {
+          sock.close();
+        } catch {
+          // ignore
+        }
+        done(false);
+      }, 5_000);
+      const sock = new WebSocket(wsUrl);
+      sock.onmessage = (ev) => {
+        clearTimeout(timer);
+        try {
+          const msg = JSON.parse(String(ev.data)) as { type?: string };
+          sock.close();
+          done(msg.type === 'snapshot');
+        } catch {
+          sock.close();
+          done(false);
+        }
+      };
+      sock.onerror = () => {
+        clearTimeout(timer);
+        done(false);
+      };
+      sock.onclose = () => {
+        clearTimeout(timer);
+        done(false);
+      };
+    });
+
+    if (!wsOk) {
+      return {
+        ok: false,
+        authRequired,
+        wsVerified: false,
+        message: 'HTTP 连通但 WebSocket 实时通道握手失败, 请检查反向代理是否转发 Upgrade 头',
+      };
+    }
+
+    return {
+      ok: true,
+      authRequired,
+      wsVerified: true,
+      version: health.version || '',
+      message: authRequired
+        ? `连接成功 (Fy1OTP ${health.version || ''} · 已通过密钥与实时通道验证)`
+        : `连接成功 (Fy1OTP ${health.version || ''} · 实时推送正常)`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: `无法连接到 ${parsed.normalizedUrl}: ${err instanceof Error ? err.message : '网络错误'}`,
+    };
+  }
+}
+
+async function buildPopupState(tabOrigin?: string): Promise<PopupStateResponse> {
+  const settings = await getSettingsCached();
+  const sessionSecret = await loadSessionSecret();
+  wsClient.ensureConnected();
+  // Active query from Popup must NEVER emit SW_POPUP_REFRESH back to Popup (prevents WS-down REST polling loop!).
+  await fetchRestSnapshotIfDisconnected(false);
+
+  let activeTabHost = '';
+  let activeTabOrigin = '';
+  if (tabOrigin) {
+    const p = parseTrustedHttpOrigin(tabOrigin);
+    if (p) {
+      activeTabHost = p.host;
+      activeTabOrigin = p.origin;
+    }
+  } else {
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tab?.url) {
+        const p = parseTrustedHttpOrigin(tab.url);
+        if (p) {
+          activeTabHost = p.host;
+          activeTabOrigin = p.origin;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const unused = syncState.getActiveUnused();
+  const enriched = unused.map((entry) => {
+    const m = evaluateDomainMatch(entry, activeTabHost);
+    return {
+      ...entry,
+      matchLevel: m.level,
+      autoFillTrusted: m.autoFillTrusted,
+    };
+  });
+  enriched.sort((a, b) => {
+    const sa = evaluateDomainMatch(a, activeTabHost).score;
+    const sb = evaluateDomainMatch(b, activeTabHost).score;
+    if (sa !== sb) return sb - sa;
+    return Date.parse(b.receivedAt) - Date.parse(a.receivedAt);
+  });
+
+  const status: StatusSnapshot = {
+    connectionState: wsClient.state,
+    lastError: wsClient.error,
+    serverUrl: settings.serverUrl,
+    authRequired: wsClient.isAuthRequired,
+    hasSessionSecret: sessionSecret.length > 0,
+    activeCount: enriched.length,
+    lastSeq: syncState.seq,
+  };
+
+  return {
+    status,
+    settings,
+    otps: enriched,
+    activeTabHost,
+    activeTabOrigin,
+    activeTabDisabled: isHostDisabled(activeTabHost, settings.disabledHosts),
+  };
+}
+
+chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSWMessage, sender, sendResponse) => {
+  void (async () => {
+    try {
+      // 1. Content script messages (untrusted web page context -> strict origin/frame validation & desensitized responses)
+      if (
+        rawMsg.type === 'CONTENT_GET_STATE' ||
+        rawMsg.type === 'CONTENT_CLAIM_OTP' ||
+        rawMsg.type === 'CONTENT_OPEN_OPTIONS'
+      ) {
+        if (rawMsg.type === 'CONTENT_OPEN_OPTIONS') {
+          await chrome.runtime.openOptionsPage();
+          sendResponse({ ok: true });
+          return;
+        }
+        const frame = validateContentSender(sender);
+        if (!frame) {
+          sendResponse({ ok: false, reason: 'untrusted_frame_origin' });
+          return;
+        }
+        wsClient.ensureConnected();
+
+        if (rawMsg.type === 'CONTENT_GET_STATE') {
+          if (rawMsg.hasDetectedField) {
+            trackedFrames.set(frameKey(frame.tabId, frame.frameId), frame);
+          } else {
+            trackedFrames.delete(frameKey(frame.tabId, frame.frameId));
+          }
+          await fetchRestSnapshotIfDisconnected(true);
+          const settings = await getSettingsCached();
+          const tabIsActive = Boolean(sender.tab?.active);
+          sendResponse(buildDesensitizedForFrame(frame, settings, tabIsActive));
+          return;
+        }
+
+        if (rawMsg.type === 'CONTENT_CLAIM_OTP') {
+          const res = await handleContentClaimOTP(frame, rawMsg.otpId, rawMsg.mode);
+          sendResponse(res);
+          return;
+        }
+      }
+
+      // 2. Trusted Extension UI messages (Popup & Options pages ONLY — reject if sent from web content script!)
+      if (!isTrustedOptionsOrPopup(sender)) {
+        sendResponse({ ok: false, error: 'forbidden_sender' });
+        return;
+      }
+
+      switch (rawMsg.type) {
+        case 'UI_GET_STATE': {
+          sendResponse(await buildPopupState(rawMsg.tabOrigin));
+          return;
+        }
+        case 'UI_SAVE_SETTINGS': {
+          const { settings } = await saveSettingsWithSecretHygiene(rawMsg.settings, {
+            sessionSecret: rawMsg.sessionSecret,
+            clearSecret: rawMsg.clearSecret,
+          });
+          cachedSettings = settings;
+          restSnapshotAbort?.abort();
+          restSnapshotAbort = null;
+          syncState.reset();
+          wsClient.reconnectNow();
+          await pushUpdatesToTrackedFrames();
+          notifyOpenPopups();
+          sendResponse({ ok: true, settings });
+          return;
+        }
+        case 'UI_TEST_CONNECTION': {
+          sendResponse(await handleTestConnection(rawMsg.serverUrl, rawMsg.sessionSecret));
+          return;
+        }
+        case 'UI_MARK_USED': {
+          const resp = await authedFetch(`/api/v1/otps/${encodeURIComponent(rawMsg.otpId)}/used`, {
+            method: 'POST',
+          });
+          if (resp.ok) {
+            const d = (await resp.json()) as { otp?: OTPEntry };
+            syncState.markUsedLocalOptimistic(rawMsg.otpId, d.otp?.usedAt);
+            await refreshBadge();
+            await pushUpdatesToTrackedFrames();
+          }
+          sendResponse({ ok: resp.ok });
+          return;
+        }
+        case 'UI_DELETE_OTP': {
+          const resp = await authedFetch(`/api/v1/otps/${encodeURIComponent(rawMsg.otpId)}`, {
+            method: 'DELETE',
+          });
+          sendResponse({ ok: resp.ok });
+          return;
+        }
+        case 'UI_FILL_ACTIVE_TAB': {
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          if (!tab?.id) {
+            sendResponse({ ok: false, error: '未找到当前活动标签页' });
+            return;
+          }
+          try {
+            const tabRes = (await chrome.tabs.sendMessage(
+              tab.id,
+              { type: 'SW_TRIGGER_MANUAL_FILL', otpId: rawMsg.otpId } satisfies SWToContentMessage,
+              { frameId: 0 }
+            )) as { ok?: boolean; error?: string } | undefined;
+            if (tabRes?.ok) {
+              sendResponse({ ok: true });
+            } else {
+              sendResponse({ ok: false, error: tabRes?.error || '当前页面未检测到可填入的验证码框' });
+            }
+          } catch {
+            sendResponse({ ok: false, error: '当前页面未检测到可填入的验证码框 (或不支持扩展注入)' });
+          }
+          return;
+        }
+        case 'UI_TOGGLE_SITE_DISABLED': {
+          const cur = await getSettingsCached();
+          const host = normalizeHostname(rawMsg.host);
+          const nextDisabled = rawMsg.disabled
+            ? [...cur.disabledHosts, host]
+            : cur.disabledHosts.filter((h) => normalizeHostname(h) !== host);
+          const { settings } = await saveSettingsWithSecretHygiene({
+            ...cur,
+            disabledHosts: nextDisabled,
+          });
+          cachedSettings = settings;
+          await pushUpdatesToTrackedFrames();
+          sendResponse({ ok: true, settings });
+          return;
+        }
+        case 'UI_RECONNECT': {
+          wsClient.reconnectNow();
+          sendResponse({ ok: true });
+          return;
+        }
+      }
+    } catch (err) {
+      sendResponse({ ok: false, error: err instanceof Error ? err.message : 'internal_error' });
+    }
+  })();
+  return true; // Async sendResponse
+});
+
+// Boot immediately when SW script evaluates.
+void initServiceWorker();

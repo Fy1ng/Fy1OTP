@@ -48,6 +48,7 @@ Default local bind: `127.0.0.1:18492` (switchable to `0.0.0.0:18492` for LAN pho
   `{"status":"ok","version":"0.1.0","authRequired":false}`
 - `POST /api/v1/auth/session` — Body `{"secret":"..."}`, sets HttpOnly session cookie.
 - `DELETE /api/v1/auth/session` — Clears session cookie.
+- `POST /api/v1/auth/ws-ticket` (authenticated when `sharedSecret` set, returns `Cache-Control: no-store` & `Pragma: no-cache`) — Mints a single-use, 30-second opaque WebSocket ticket (`{"authRequired":true,"ticket":"...","expiresIn":30}`) bound to the current auth epoch for browser extensions whose `WebSocket` API cannot send custom `Authorization` headers. Consumed once exclusively on `GET /ws?ticket=<ticket>` with an explicit WebSocket `Upgrade` handshake; invalidated immediately upon secret rotation. Reverse proxies logging full query strings should redact `ticket` on `/ws`.
 - `GET /api/v1/info` (authenticated when `sharedSecret` set)
   `{"version":"0.1.0","listenAddr":"0.0.0.0:18492","lanEndpoints":["http://192.168.1.10:18492"],"otpTtlSeconds":300}`
 

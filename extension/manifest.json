@@ -1,0 +1,64 @@
+{
+  "manifest_version": 3,
+  "name": "Fy1OTP - 实时验证码助手",
+  "short_name": "Fy1OTP",
+  "version": "0.1.0",
+  "description": "实时接收本机或私有化部署 Fy1OTP 推送的短信与邮箱验证码, 提供 1Password 风格下拉填入与可控自动填入.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Fy1OTP 验证码",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "storage",
+    "alarms",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "commands": {
+    "fill-latest-otp": {
+      "suggested_key": {
+        "default": "Alt+Shift+O"
+      },
+      "description": "在当前聚焦的验证码框打开下拉或填入匹配验证码"
+    }
+  }
+}

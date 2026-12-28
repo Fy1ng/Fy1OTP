@@ -1,0 +1,156 @@
+export type AutofillMode = 'dropdown' | 'auto';
+
+export type MatchLevel = 'exact_domain' | 'root_domain' | 'brand_only' | 'none';
+
+export type ConnectionState =
+  | 'connecting'
+  | 'connected'
+  | 'disconnected'
+  | 'auth_required'
+  | 'permission_required';
+
+export interface OTPEntry {
+  id: string;
+  dedupeKey: string;
+  code: string;
+  channel: 'sms' | 'email' | string;
+  sourceLabel: string;
+  issuer: string;
+  domainHints: string[];
+  sender: string;
+  snippet: string;
+  redacted: boolean;
+  simulated: boolean;
+  sourceTimestamp?: string;
+  receivedAt: string;
+  expiresAt: string;
+  usedAt: string | null;
+  matchConfidence?: 'high' | 'medium' | 'none';
+  matchScore?: number;
+}
+
+/**
+ * Desensitized candidate metadata safe to send to web page content scripts.
+ * Never carries raw OTP code, raw snippet, or raw sender until the user explicitly selects a row.
+ */
+export interface DesensitizedCandidate {
+  id: string;
+  channel: 'sms' | 'email' | string;
+  issuer: string;
+  sourceLabel: string;
+  maskedCode: string;
+  codeLength: number;
+  compactLength: number;
+  receivedAt: string;
+  expiresAt: string;
+  matchLevel: MatchLevel;
+  autoFillTrusted: boolean;
+  simulated: boolean;
+}
+
+/**
+ * Persisted non-secret user preferences in chrome.storage.local.
+ * Sensitive authSecret is NEVER stored here (kept strictly in chrome.storage.session TRUSTED_CONTEXTS).
+ */
+export interface ExtensionSettings {
+  serverUrl: string;
+  autofillMode: AutofillMode;
+  autoSubmit: boolean;
+  disabledHosts: string[];
+  /**
+   * Explicit per-origin allowlist where the user intentionally permits zero-confirm autofill
+   * for a single fresh unambiguous OTP even when SMS/email has no domain hint (e.g. campus SSO).
+   * Global autofillMode='auto' NEVER weakens the strict domain baseline without explicit per-origin opt-in.
+   */
+  trustedAnyOtpOrigins: string[];
+}
+
+export const DEFAULT_SETTINGS: ExtensionSettings = {
+  serverUrl: 'http://127.0.0.1:18492',
+  autofillMode: 'dropdown',
+  autoSubmit: false,
+  disabledHosts: [],
+  trustedAnyOtpOrigins: [],
+};
+
+export interface StatusSnapshot {
+  connectionState: ConnectionState;
+  lastError: string;
+  serverUrl: string;
+  authRequired: boolean;
+  hasSessionSecret: boolean;
+  activeCount: number;
+  lastSeq: number;
+}
+
+// ---------- Runtime Messaging Protocol (Content/Popup/Options <-> Service Worker) ----------
+
+export type ContentToSWMessage =
+  | { type: 'CONTENT_GET_STATE'; hasDetectedField: boolean }
+  | { type: 'CONTENT_CLAIM_OTP'; otpId: string; mode: 'manual' | 'auto' }
+  | { type: 'CONTENT_OPEN_OPTIONS' };
+
+export type SWToContentMessage =
+  | {
+      type: 'SW_STATE_UPDATE';
+      connectionState: ConnectionState;
+      lastError: string;
+      autofillMode: AutofillMode;
+      autoSubmit: boolean;
+      siteDisabled: boolean;
+      canAutoFillFrame: boolean;
+      candidates: DesensitizedCandidate[];
+      autoFillCandidateId: string | null;
+    }
+  | {
+      type: 'SW_TRIGGER_MANUAL_FILL';
+      otpId?: string;
+    };
+
+export type TrustedUIToSWMessage =
+  | { type: 'UI_GET_STATE'; tabId?: number; tabOrigin?: string }
+  | { type: 'UI_SAVE_SETTINGS'; settings: ExtensionSettings; sessionSecret?: string; clearSecret?: boolean }
+  | { type: 'UI_TEST_CONNECTION'; serverUrl: string; sessionSecret?: string }
+  | { type: 'UI_MARK_USED'; otpId: string }
+  | { type: 'UI_DELETE_OTP'; otpId: string }
+  | { type: 'UI_FILL_ACTIVE_TAB'; otpId: string }
+  | { type: 'UI_TOGGLE_SITE_DISABLED'; host: string; disabled: boolean }
+  | { type: 'UI_RECONNECT' };
+
+export interface ContentStateResponse {
+  ok: boolean;
+  connectionState: ConnectionState;
+  lastError: string;
+  autofillMode: AutofillMode;
+  autoSubmit: boolean;
+  siteDisabled: boolean;
+  canAutoFillFrame: boolean;
+  candidates: DesensitizedCandidate[];
+  autoFillCandidateId: string | null;
+}
+
+export interface ClaimOTPResponse {
+  ok: boolean;
+  changed?: boolean;
+  code?: string;
+  issuer?: string;
+  sourceLabel?: string;
+  reason?: string;
+}
+
+export interface PopupStateResponse {
+  status: StatusSnapshot;
+  settings: ExtensionSettings;
+  otps: Array<OTPEntry & { matchLevel: MatchLevel; autoFillTrusted: boolean }>;
+  activeTabHost: string;
+  activeTabOrigin: string;
+  activeTabDisabled: boolean;
+}
+
+export interface TestConnectionResponse {
+  ok: boolean;
+  message: string;
+  authRequired?: boolean;
+  wsVerified?: boolean;
+  version?: string;
+}

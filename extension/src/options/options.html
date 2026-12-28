@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Fy1OTP 扩展设置</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="page-header">
+        <img src="icons/icon48.png" alt="" width="36" height="36" class="logo" />
+        <div>
+          <h1>Fy1OTP 浏览器扩展设置</h1>
+          <p class="subtitle">连接本机桌面端或局域网 / Tailscale 私有化服务, 配置 1Password 风格下拉与自动填入策略.</p>
+        </div>
+      </header>
+
+      <form id="settings-form" class="card" novalidate>
+        <h2>服务连接</h2>
+        <div class="field">
+          <label for="server-url">Fy1OTP 服务地址</label>
+          <input id="server-url" type="url" placeholder="http://127.0.0.1:18492" translate="no" />
+          <span class="hint">默认连接本机桌面端 (127.0.0.1:18492). 若填写远程域名, 必须使用 https:// 加密连接并在保存时授予访问权限.</span>
+        </div>
+
+        <div class="field">
+          <label for="session-secret">会话访问密钥 (仅服务端开启密钥保护时需要)</label>
+          <div class="secret-row">
+            <input id="session-secret" type="password" placeholder="未开启保护请留空" autocomplete="off" />
+            <button id="btn-clear-secret" type="button" class="btn">清除会话密钥</button>
+          </div>
+          <span id="secret-status" class="hint">仅保存在当前浏览器会话内存中, 不落盘; 更换服务地址时自动清空旧密钥.</span>
+        </div>
+
+        <div class="action-row">
+          <button id="btn-test" type="button" class="btn">测试连接</button>
+          <span id="test-result" class="test-result" role="status" aria-live="polite"></span>
+        </div>
+
+        <hr class="divider" />
+
+        <h2>验证码填入方式</h2>
+        <div class="mode-grid" role="radiogroup" aria-label="验证码填入方式">
+          <label class="mode-card">
+            <input type="radio" name="autofillMode" value="dropdown" checked />
+            <div class="mode-copy">
+              <strong>下拉确认填入 (推荐)</strong>
+              <span>聚焦验证码框时显示 1Password 风格脱敏下拉卡片, 点击或回车后再领取并填入对应验证码.</span>
+            </div>
+          </label>
+          <label class="mode-card">
+            <input type="radio" name="autofillMode" value="auto" />
+            <div class="mode-copy">
+              <strong>零确认自动填入</strong>
+              <span>仅在顶层活动标签页且存在唯一高可信域名匹配的真实验证码时自动领取并填入; 跨源 iframe 或多条候选自动降级为手动选择.</span>
+            </div>
+          </label>
+        </div>
+
+        <div id="auto-sub-options" class="sub-box">
+          <label class="checkbox-row">
+            <input id="auto-submit" type="checkbox" />
+            <span>
+              <strong>自动填入后尝试自动提交 (默认关闭)</strong>
+              <small>仅在表单非 GET 提交、其他必填项已完成、存在唯一明确确认按钮且页面未自行提交时触发点击.</small>
+            </span>
+          </label>
+        </div>
+
+        <hr class="divider" />
+
+        <h2>站点例外规则</h2>
+        <div class="two-col">
+          <div class="field">
+            <label for="disabled-hosts">暂停弹出的网站 (每行一个域名)</label>
+            <textarea id="disabled-hosts" rows="4" placeholder="例如:&#10;bank.example.com" translate="no"></textarea>
+            <span class="hint">命中该域名或其子域名时, 扩展完全隐藏下拉框且不会自动填入.</span>
+          </div>
+          <div class="field">
+            <label for="trusted-origins">允许任意新码自动填入 (每行一个源)</label>
+            <textarea id="trusted-origins" rows="4" placeholder="例如:&#10;https://sso.whpu.edu.cn" translate="no"></textarea>
+            <span class="hint">仅针对短信不含网站域名的特殊站点 (如高校统一认证), 且仅在 60 秒内只有唯一一条新验证码时生效.</span>
+          </div>
+        </div>
+
+        <div id="form-banner" class="banner" role="alert" hidden></div>
+
+        <div class="footer-actions">
+          <button id="btn-save" type="submit" class="btn btn-primary">保存设置</button>
+        </div>
+      </form>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

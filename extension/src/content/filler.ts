@@ -1,0 +1,431 @@
+import { isInputVisibleAndEditable, isTargetStillValid, type OTPTarget } from './detector';
+
+export interface FillResult {
+  ok: boolean;
+  readback: string;
+  reason?: string;
+}
+
+const nativeValueSetter = Object.getOwnPropertyDescriptor(
+  window.HTMLInputElement.prototype,
+  'value'
+)?.set;
+
+const BLOCKED_SUBMIT_KEYWORDS = [
+  '重新发送',
+  '重发',
+  '获取验证码',
+  '发送验证码',
+  'resend',
+  'send again',
+  'send code',
+  'cancel',
+  '取消',
+  '返回',
+  '上一步',
+  'back',
+  'close',
+  '关闭',
+  '更换',
+  '切换',
+];
+
+const POSITIVE_SUBMIT_KEYWORDS = [
+  '验证',
+  '确认',
+  '登录',
+  '登入',
+  '下一步',
+  '继续',
+  '提交',
+  '完成',
+  'verify',
+  'confirm',
+  'continue',
+  'submit',
+  'sign in',
+  'log in',
+  'next',
+];
+
+function setInputValueNative(input: HTMLInputElement, value: string): boolean {
+  if (!isInputVisibleAndEditable(input)) return false;
+
+  input.focus();
+
+  // Respect cancelable beforeinput event per DOM/UI Events spec.
+  if (typeof InputEvent !== 'undefined') {
+    const bi = new InputEvent('beforeinput', {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      inputType: 'insertText',
+      data: value,
+    });
+    if (!input.dispatchEvent(bi)) {
+      return false;
+    }
+  }
+
+  if (nativeValueSetter) {
+    nativeValueSetter.call(input, value);
+  } else {
+    input.value = value;
+  }
+
+  // Notify React 16-19 internal value tracker if present (triggers onChange cleanly).
+  const tracker = (input as unknown as { _valueTracker?: { setValue?: (v: string) => void } })._valueTracker;
+  if (tracker && typeof tracker.setValue === 'function') {
+    tracker.setValue('');
+  }
+
+  if (typeof InputEvent !== 'undefined') {
+    input.dispatchEvent(
+      new InputEvent('input', {
+        bubbles: true,
+        composed: true,
+        inputType: 'insertText',
+        data: value,
+      })
+    );
+  } else {
+    input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  }
+
+  return true;
+}
+
+function normalizeForComparison(s: string): string {
+  return s.replace(/[\s-]+/g, '').toLowerCase();
+}
+
+/**
+ * Checks BEFORE irreversible server `/used` consumption whether the target input(s)
+ * can fit the full normalized OTP without truncation or partial boxes.
+ */
+export function canTargetFitCodeLength(target: OTPTarget, compactLength: number): boolean {
+  if (compactLength <= 0) return false;
+  if (target.kind === 'segmented') {
+    return target.inputs.length === compactLength;
+  }
+  const ml = target.primary.maxLength;
+  if (ml > 0 && compactLength > ml) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Fills a single-box or segmented multi-box OTP target with framework-compatible events
+ * and verifies actual DOM readback against the COMPLETE OTP (never allowing truncation).
+ */
+export function fillOTPTarget(target: OTPTarget, rawCode: string): FillResult {
+  const code = (rawCode || '').trim();
+  if (!code) return { ok: false, readback: '', reason: 'empty_code' };
+  if (!isTargetStillValid(target)) {
+    return { ok: false, readback: '', reason: 'target_invalid' };
+  }
+
+  const compact = code.replace(/[\s-]+/g, '');
+  if (!canTargetFitCodeLength(target, compact.length)) {
+    return { ok: false, readback: '', reason: 'length_mismatch' };
+  }
+
+  if (target.kind === 'single') {
+    const inp = target.primary;
+    let valueToFill = code;
+    // If input restricts maxLength (e.g. 6) and code is hyphenated (e.g. "A3B-9K2" -> 7 chars), strip hyphen.
+    if (inp.maxLength > 0 && valueToFill.length > inp.maxLength) {
+      valueToFill = compact;
+    }
+    if (!setInputValueNative(inp, valueToFill)) {
+      return { ok: false, readback: inp.value, reason: 'beforeinput_canceled' };
+    }
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+    try {
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    } catch {
+      // type="number" inputs do not support setSelectionRange
+    }
+    const readback = inp.value;
+    const ok = normalizeForComparison(readback) === normalizeForComparison(code);
+    return { ok, readback, reason: ok ? undefined : 'readback_mismatch' };
+  }
+
+  // Segmented multi-box OTP filling: exact box-count match enforced above (no truncation!).
+  const chars = Array.from(compact);
+  if (chars.length !== target.inputs.length) {
+    return { ok: false, readback: '', reason: 'length_mismatch' };
+  }
+
+  for (let i = 0; i < chars.length; i++) {
+    const box = target.inputs[i];
+    if (!isInputVisibleAndEditable(box)) {
+      return { ok: false, readback: readSegmented(target), reason: 'box_disconnected' };
+    }
+    // If a framework handler on box 0 already distributed characters into box i, don't overwrite redundantly.
+    if (i > 0 && box.value === chars[i]) {
+      continue;
+    }
+    if (!setInputValueNative(box, chars[i])) {
+      return { ok: false, readback: readSegmented(target), reason: 'beforeinput_canceled' };
+    }
+  }
+  const lastBox = target.inputs[chars.length - 1];
+  lastBox.dispatchEvent(new Event('change', { bubbles: true }));
+  lastBox.focus();
+
+  const readback = readSegmented(target);
+  const ok = normalizeForComparison(readback) === normalizeForComparison(code);
+  return { ok, readback, reason: ok ? undefined : 'readback_mismatch' };
+}
+
+function readSegmented(target: OTPTarget): string {
+  return target.inputs.map((inp) => inp.value || '').join('');
+}
+
+function isElementVisible(el: HTMLElement): boolean {
+  if (!el.isConnected) return false;
+  const st = window.getComputedStyle(el);
+  if (
+    st.display === 'none' ||
+    st.visibility === 'hidden' ||
+    (st.opacity !== '' && Number.parseFloat(st.opacity) === 0)
+  ) {
+    return false;
+  }
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+}
+
+function isButtonEnabled(btn: HTMLButtonElement | HTMLInputElement): boolean {
+  if (btn.disabled) return false;
+  if (btn.getAttribute('aria-disabled') === 'true') return false;
+  if (btn.getAttribute('aria-busy') === 'true') return false;
+  return true;
+}
+
+function buttonLabelText(btn: HTMLButtonElement | HTMLInputElement): string {
+  if (btn instanceof HTMLInputElement) {
+    return `${btn.value || ''} ${btn.getAttribute('aria-label') || ''}`.trim().toLowerCase();
+  }
+  return `${btn.textContent || ''} ${btn.getAttribute('aria-label') || ''}`.trim().toLowerCase();
+}
+
+function hasOtherEmptyRequiredFields(form: HTMLFormElement, otpInputs: Set<HTMLInputElement>): boolean {
+  const controls = Array.from(form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input, select, textarea'));
+  for (const ctrl of controls) {
+    if (ctrl instanceof HTMLInputElement && otpInputs.has(ctrl)) continue;
+    if (ctrl.disabled) continue;
+    if (ctrl instanceof HTMLInputElement && (ctrl.type === 'hidden' || ctrl.type === 'submit' || ctrl.type === 'button')) {
+      continue;
+    }
+    if (!isElementVisible(ctrl)) continue;
+    if (ctrl.required) {
+      if (ctrl instanceof HTMLInputElement && (ctrl.type === 'checkbox' || ctrl.type === 'radio')) {
+        if (!ctrl.checked) return true;
+      } else if (ctrl.value.trim() === '') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export interface FormSubmitWatcher {
+  hasSubmitted: () => boolean;
+  dispose: () => void;
+}
+
+function isEffectivePostSubmission(
+  form: HTMLFormElement,
+  btn: HTMLButtonElement | HTMLInputElement
+): boolean {
+  // Per HTML spec, method/formmethod are ASCII case-insensitive with NO whitespace trimming,
+  // and an explicitly present empty formmethod="" overrides form.method to invalid-value default ("get").
+  if (btn.hasAttribute('formmethod')) {
+    return btn.getAttribute('formmethod')?.toLowerCase() === 'post';
+  }
+  return form.getAttribute('method')?.toLowerCase() === 'post';
+}
+
+/**
+ * Watches a target form BEFORE filling so that if the page's own SPA handler auto-submits
+ * immediately upon receiving the final digit (including brief async loading/busy/disabled states
+ * that clear before the delay elapses), `attemptSafeAutoSubmit` will NOT double-submit.
+ */
+export function createFormSubmitWatcher(form: HTMLFormElement | null): FormSubmitWatcher {
+  let submitted = false;
+  const onSubmit = () => {
+    submitted = true;
+  };
+  const onNav = () => {
+    submitted = true;
+  };
+  let mo: MutationObserver | null = null;
+  if (form) {
+    form.addEventListener('submit', onSubmit, true);
+    if (typeof MutationObserver !== 'undefined') {
+      mo = new MutationObserver((records) => {
+        for (const rec of records) {
+          const el = rec.target;
+          if (!(el instanceof Element)) continue;
+          if (
+            el.getAttribute('aria-busy') === 'true' ||
+            el.getAttribute('data-loading') === 'true' ||
+            el.getAttribute('aria-disabled') === 'true' ||
+            (el instanceof HTMLButtonElement && el.disabled) ||
+            (el instanceof HTMLInputElement && el.type === 'submit' && el.disabled)
+          ) {
+            submitted = true;
+            break;
+          }
+        }
+      });
+      mo.observe(form, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['aria-busy', 'data-loading', 'disabled', 'aria-disabled'],
+      });
+    }
+  }
+  window.addEventListener('beforeunload', onNav);
+  window.addEventListener('pagehide', onNav);
+  window.addEventListener('hashchange', onNav);
+  window.addEventListener('popstate', onNav);
+
+  return {
+    hasSubmitted: () => submitted,
+    dispose: () => {
+      if (form) {
+        form.removeEventListener('submit', onSubmit, true);
+      }
+      mo?.disconnect();
+      window.removeEventListener('beforeunload', onNav);
+      window.removeEventListener('pagehide', onNav);
+      window.removeEventListener('hashchange', onNav);
+      window.removeEventListener('popstate', onNav);
+    },
+  };
+}
+
+function resolveControlForm(ctrl: HTMLButtonElement | HTMLInputElement): HTMLFormElement | null {
+  const attr = ctrl.getAttribute('form');
+  if (attr !== null) {
+    const ref = attr.trim() ? document.getElementById(attr.trim()) : null;
+    return ref instanceof HTMLFormElement ? ref : null;
+  }
+  return ctrl.form || null;
+}
+
+/**
+ * Finds an unambiguous POST submit button strictly owned by `target.form`.
+ * Enforces HTML spec submission rules:
+ * - Form-less buttons are NEVER auto-submitted.
+ * - Omitted `method` defaults to GET -> rejected.
+ * - `method="dialog"` or `formmethod` override != `post` -> rejected.
+ * - Buttons owned by a different form (`btn.form !== target.form`) -> rejected.
+ */
+export function findSafeSubmitButton(target: OTPTarget): HTMLButtonElement | HTMLInputElement | null {
+  const form = target.form;
+  if (!form || !form.isConnected) {
+    return null;
+  }
+  if (form.getAttribute('aria-busy') === 'true' || form.getAttribute('data-loading') === 'true') {
+    return null;
+  }
+
+  const otpSet = new Set(target.inputs);
+  if (hasOtherEmptyRequiredFields(form, otpSet)) {
+    return null;
+  }
+  if (typeof form.checkValidity === 'function' && !form.checkValidity()) {
+    return null;
+  }
+
+  // Collect buttons inside the form or associated via form="<id>".
+  const buttonSet = new Set<HTMLButtonElement | HTMLInputElement>();
+  form.querySelectorAll<HTMLButtonElement | HTMLInputElement>('button, input[type="submit"]').forEach((b) => {
+    buttonSet.add(b);
+  });
+  if (form.id) {
+    try {
+      document
+        .querySelectorAll<HTMLButtonElement | HTMLInputElement>(
+          `button[form="${CSS.escape(form.id)}"], input[type="submit"][form="${CSS.escape(form.id)}"]`
+        )
+        .forEach((b) => buttonSet.add(b));
+    } catch {
+      // ignore CSS.escape edge cases
+    }
+  }
+
+  const validCandidates: Array<{ btn: HTMLButtonElement | HTMLInputElement; priority: number }> = [];
+
+  for (const btn of buttonSet) {
+    if (resolveControlForm(btn) !== form) continue;
+    if (!isElementVisible(btn) || !isButtonEnabled(btn)) continue;
+
+    const isExplicitSubmit =
+      (btn instanceof HTMLInputElement && btn.type === 'submit') ||
+      (btn instanceof HTMLButtonElement && btn.type === 'submit');
+    if (!isExplicitSubmit) continue;
+
+    // Strict HTML-spec effective POST check (no whitespace trimming; empty formmethod="" -> GET).
+    if (!isEffectivePostSubmission(form, btn)) continue;
+
+    const label = buttonLabelText(btn);
+    if (BLOCKED_SUBMIT_KEYWORDS.some((kw) => label.includes(kw))) {
+      continue;
+    }
+
+    const hasPositiveText = POSITIVE_SUBMIT_KEYWORDS.some((kw) => label.includes(kw));
+    validCandidates.push({ btn, priority: hasPositiveText ? 3 : 2 });
+  }
+
+  if (validCandidates.length === 0) return null;
+  validCandidates.sort((a, b) => b.priority - a.priority);
+
+  // Refuse ambiguous multiple top-priority buttons so we never click the wrong action.
+  const topPriority = validCandidates[0].priority;
+  const topMatches = validCandidates.filter((c) => c.priority === topPriority);
+  if (topMatches.length !== 1) return null;
+  return topMatches[0].btn;
+}
+
+/**
+ * Safely attempts to click an unambiguous POST submit button after waiting `delayMs` for SPA updates,
+ * aborting immediately if the page/form already submitted, navigated, became busy, or lost focus/state.
+ */
+export async function attemptSafeAutoSubmit(
+  target: OTPTarget,
+  expectedCode: string,
+  watcher?: FormSubmitWatcher,
+  canStillSubmit?: () => boolean,
+  delayMs = 250
+): Promise<boolean> {
+  const beforeHref = window.location.href;
+  await new Promise((r) => setTimeout(r, delayMs));
+
+  if (watcher?.hasSubmitted()) return false;
+  if (canStillSubmit && !canStillSubmit()) return false;
+  if (document.visibilityState !== 'visible') return false;
+  if (window.location.href !== beforeHref) return false;
+  if (!isTargetStillValid(target)) return false;
+
+  // Confirm filled code is still present intact (if site already cleared/submitted, abort).
+  const currentVal = target.kind === 'single' ? target.primary.value : readSegmented(target);
+  if (normalizeForComparison(currentVal) !== normalizeForComparison(expectedCode)) {
+    return false;
+  }
+
+  // Abort if any busy/loading indicator appeared inside the form while waiting.
+  if (target.form?.querySelector('[aria-busy="true"], [data-loading="true"]')) {
+    return false;
+  }
+
+  const btn = findSafeSubmitButton(target);
+  if (!btn) return false;
+  btn.click();
+  return true;
+}

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -31,6 +32,8 @@ const (
 	AppVersion        = "0.1.0"
 	sessionCookieName = "fy1otp_session"
 	maxJSONBodyBytes  = 256 * 1024
+	wsTicketTTL       = 30 * time.Second
+	maxWSTickets      = 256
 )
 
 // Options configures the core HTTP/WebSocket Server.
@@ -50,6 +53,11 @@ type pairingSession struct {
 	Used      bool      `json:"-"`
 }
 
+type wsTicket struct {
+	ExpiresAt time.Time
+	Epoch     uint64
+}
+
 // Server ties together Config, OTP Store, Email Manager, OAuth Manager, WebSocket Hub, and HTTP API.
 type Server struct {
 	opts     Options
@@ -59,9 +67,12 @@ type Server struct {
 	oauthMgr *oauth.Manager
 	mailMgr  *mail.Manager
 
-	mu       sync.Mutex
-	sessions map[string]time.Time
-	pairings map[string]*pairingSession
+	authEpoch atomic.Uint64
+
+	mu        sync.Mutex
+	sessions  map[string]time.Time
+	wsTickets map[string]wsTicket
+	pairings  map[string]*pairingSession
 
 	onNewOTP func(otp.Entry)
 }
@@ -73,13 +84,14 @@ func NewServer(cfgStore *config.Store, opts Options) *Server {
 	wsHub := hub.New()
 
 	s := &Server{
-		opts:     opts,
-		cfgStore: cfgStore,
-		otpStore: otpStore,
-		hub:      wsHub,
-		sessions: make(map[string]time.Time),
-		pairings: make(map[string]*pairingSession),
-		onNewOTP: opts.OnNewOTP,
+		opts:      opts,
+		cfgStore:  cfgStore,
+		otpStore:  otpStore,
+		hub:       wsHub,
+		sessions:  make(map[string]time.Time),
+		wsTickets: make(map[string]wsTicket),
+		pairings:  make(map[string]*pairingSession),
+		onNewOTP:  opts.OnNewOTP,
 	}
 
 	s.oauthMgr = oauth.NewManager(func(accountID string, expectedVersion uint64, tok oauth.TokenResult) error {
@@ -149,6 +161,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/pairing/claim", s.handlePairingClaim)
 
 	// Protected endpoints (zero-friction when AuthEnabled==false)
+	// /api/v1/auth/ws-ticket binds auth validation and ticket minting to the same authEpoch atomically.
+	mux.HandleFunc("POST /api/v1/auth/ws-ticket", s.handleCreateWSTicket)
 	mux.Handle("GET /api/v1/info", s.requireAuth(http.HandlerFunc(s.handleInfo)))
 	mux.Handle("GET /api/v1/otps", s.requireAuth(http.HandlerFunc(s.handleListOTPs)))
 	mux.Handle("POST /api/v1/otps/{id}/used", s.requireAuth(http.HandlerFunc(s.handleMarkOTPUsed)))
@@ -174,7 +188,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/oauth/start", s.requireAuth(http.HandlerFunc(s.handleOAuthStart)))
 	mux.Handle("GET /api/v1/oauth/status/{flowId}", s.requireAuth(http.HandlerFunc(s.handleOAuthStatus)))
 
-	mux.Handle("GET /ws", s.requireAuth(http.HandlerFunc(s.handleWebSocket)))
+	// /ws enforces epoch-bound ticket or standard auth directly before upgrade and hub registration.
+	mux.HandleFunc("GET /ws", s.handleWebSocket)
 
 	// Shared static Web UI
 	if s.opts.EnableWebUI && s.opts.WebFS != nil {
@@ -321,9 +336,113 @@ func (s *Server) checkRequestAuth(r *http.Request, secret string) bool {
 
 func (s *Server) invalidateAllSessions() {
 	s.mu.Lock()
+	s.authEpoch.Add(1)
 	clear(s.sessions)
+	clear(s.wsTickets)
 	s.mu.Unlock()
 	s.hub.DisconnectAll()
+}
+
+func (s *Server) handleCreateWSTicket(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+
+	// Capture authEpoch BEFORE reading config so a concurrent secret rotation is guaranteed to be detected.
+	boundEpoch := s.authEpoch.Load()
+	cfg := s.cfgStore.Get()
+	if !cfg.AuthEnabled || cfg.SharedSecret == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"authRequired": false,
+			"ticket":       "",
+			"expiresIn":    0,
+		})
+		return
+	}
+	if !s.checkRequestAuth(r, cfg.SharedSecret) {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+
+	ticket, ok := s.mintWSTicketForEpoch(boundEpoch)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication state changed; please retry")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authRequired": true,
+		"ticket":       ticket,
+		"expiresIn":    int(wsTicketTTL.Seconds()),
+	})
+}
+
+func (s *Server) mintWSTicketForEpoch(boundEpoch uint64) (string, bool) {
+	now := time.Now()
+	ticket := randomToken(32)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.authEpoch.Load() != boundEpoch {
+		return "", false
+	}
+
+	for k, v := range s.wsTickets {
+		if !now.Before(v.ExpiresAt) || v.Epoch != boundEpoch {
+			delete(s.wsTickets, k)
+		}
+	}
+	if len(s.wsTickets) >= maxWSTickets {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, v := range s.wsTickets {
+			if oldestKey == "" || v.ExpiresAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.ExpiresAt
+			}
+		}
+		if oldestKey != "" {
+			delete(s.wsTickets, oldestKey)
+		}
+	}
+	s.wsTickets[ticket] = wsTicket{
+		ExpiresAt: now.Add(wsTicketTTL),
+		Epoch:     boundEpoch,
+	}
+	return ticket, true
+}
+
+func (s *Server) consumeWSTicket(raw string) (uint64, bool) {
+	tok := strings.TrimSpace(raw)
+	if tok == "" {
+		return 0, false
+	}
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.wsTickets[tok]
+	if !ok {
+		return 0, false
+	}
+	// Always consume single-use ticket on first lookup.
+	delete(s.wsTickets, tok)
+	curEpoch := s.authEpoch.Load()
+	if !now.Before(t.ExpiresAt) || t.Epoch != curEpoch {
+		return 0, false
+	}
+	return t.Epoch, true
+}
+
+func isWebSocketUpgrade(r *http.Request) bool {
+	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+		return false
+	}
+	for _, token := range strings.Split(r.Header.Get("Connection"), ",") {
+		if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -1314,6 +1433,34 @@ func (s *Server) handleOAuthStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
+	// Capture authEpoch BEFORE reading config so a concurrent secret rotation
+	// (which updates config first and increments authEpoch second) is always detected.
+	boundEpoch := s.authEpoch.Load()
+	cfg := s.cfgStore.Get()
+	authRequired := cfg.AuthEnabled && cfg.SharedSecret != ""
+
+	hasTicketParam := r.URL.Query().Has("ticket")
+
+	if hasTicketParam {
+		if !isWebSocketUpgrade(r) {
+			writeError(w, http.StatusBadRequest, "websocket upgrade required for ticket authentication")
+			return
+		}
+		if authRequired {
+			ep, ok := s.consumeWSTicket(r.URL.Query().Get("ticket"))
+			if !ok {
+				writeError(w, http.StatusUnauthorized, "invalid or expired websocket ticket")
+				return
+			}
+			boundEpoch = ep
+		}
+	} else if authRequired {
+		if !s.checkRequestAuth(r, cfg.SharedSecret) {
+			writeError(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
+	}
+
 	upgrader := websocket.Upgrader{
 		ReadBufferSize:  2048,
 		WriteBufferSize: 4096,
@@ -1327,13 +1474,19 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.hub.RegisterAndSnapshot(conn, func(seq uint64) any {
-		items, _ := s.otpStore.List("", true)
-		return map[string]any{
-			"otps":     items,
-			"accounts": s.mailMgr.Statuses(),
-		}
-	})
+	s.hub.RegisterAndSnapshotIf(
+		conn,
+		func() bool {
+			return s.authEpoch.Load() == boundEpoch
+		},
+		func(seq uint64) any {
+			items, _ := s.otpStore.List("", true)
+			return map[string]any{
+				"otps":     items,
+				"accounts": s.mailMgr.Statuses(),
+			}
+		},
+	)
 }
 
 func (s *Server) lanEndpoints(listenAddr string) []string {
