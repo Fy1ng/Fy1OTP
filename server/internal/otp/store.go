@@ -16,6 +16,18 @@ const (
 	MaxItems          = 100
 )
 
+// MailRef identifies the exact source email of an in-memory OTP for generation-safe mark-read.
+// Strictly memory-only and never serialized to JSON.
+type MailRef struct {
+	AccountID      string
+	AccountVersion uint64
+	Transport      string // "imap" | "gmail_rest"
+	Mailbox        string
+	UIDValidity    uint32
+	IMAPUID        uint32
+	GmailMsgID     string
+}
+
 // Entry represents one active OTP in memory (never written to disk).
 type Entry struct {
 	ID              string     `json:"id"`
@@ -35,6 +47,7 @@ type Entry struct {
 	UsedAt          *time.Time `json:"usedAt"`
 	MatchConfidence string     `json:"matchConfidence,omitempty"` // "high" | "medium" | "none"
 	MatchScore      int        `json:"matchScore,omitempty"`
+	MailRef         *MailRef   `json:"-"`
 }
 
 // IngestRequest is the normalized input to Store.Add.
@@ -51,6 +64,7 @@ type IngestRequest struct {
 	Simulated       bool
 	SourceTimestamp *time.Time
 	AgeSeconds      int // monotonic age reported by device or mail server date delta
+	MailRef         *MailRef
 }
 
 // AddResult describes the outcome of Store.Add.
@@ -202,25 +216,27 @@ func (s *Store) Add(req IngestRequest) AddResult {
 		}
 	}
 
-	// Short-window semantic merge: identical (code, lower issuer, channel) within 30s doesn't spam duplicates.
-	// Also record a tombstone for req.DedupeKey pointing at the existing entry (without extending its TTL)
-	// so deleting/clearing the merged OTP suppresses later retries of the second messageId.
-	normIssuer := strings.ToLower(strings.TrimSpace(req.Issuer))
-	for _, it := range s.items {
-		if it.Code == req.Code && it.Channel == req.Channel &&
-			strings.ToLower(strings.TrimSpace(it.Issuer)) == normIssuer &&
-			now.Sub(it.ReceivedAt) <= 30*time.Second {
-			if req.DedupeKey != "" {
-				tbDur := s.ttl
-				if tbDur < 10*time.Minute {
-					tbDur = 10 * time.Minute
+	// Short-window semantic merge applies to SMS/simulated pushes (e.g. dual-SIM or retry without messageId),
+	// NOT to real email messages, which carry exact mailbox/UID/messageID identity and independent MailRef.
+	if req.Channel != "email" || req.Simulated {
+		normIssuer := strings.ToLower(strings.TrimSpace(req.Issuer))
+		for _, it := range s.items {
+			if it.Code == req.Code && it.Channel == req.Channel &&
+				it.Simulated == req.Simulated &&
+				strings.ToLower(strings.TrimSpace(it.Issuer)) == normIssuer &&
+				now.Sub(it.ReceivedAt) <= 30*time.Second {
+				if req.DedupeKey != "" {
+					tbDur := s.ttl
+					if tbDur < 10*time.Minute {
+						tbDur = 10 * time.Minute
+					}
+					s.tombstones[req.DedupeKey] = tombstone{
+						entryID:   it.ID,
+						expiresAt: now.Add(tbDur),
+					}
 				}
-				s.tombstones[req.DedupeKey] = tombstone{
-					entryID:   it.ID,
-					expiresAt: now.Add(tbDur),
-				}
+				return AddResult{Entry: cloneEntry(it), Seq: s.seq, Accepted: true, Duplicate: true}
 			}
-			return AddResult{Entry: cloneEntry(it), Seq: s.seq, Accepted: true, Duplicate: true}
 		}
 	}
 
@@ -228,6 +244,12 @@ func (s *Store) Add(req IngestRequest) AddResult {
 	snippet := req.Snippet
 	if req.Redacted {
 		snippet = ""
+	}
+
+	var mailRefCopy *MailRef
+	if req.MailRef != nil {
+		mr := *req.MailRef
+		mailRefCopy = &mr
 	}
 
 	s.seq++
@@ -247,6 +269,7 @@ func (s *Store) Add(req IngestRequest) AddResult {
 		ReceivedAt:      now,
 		ExpiresAt:       expiresAt,
 		UsedAt:          nil,
+		MailRef:         mailRefCopy,
 	}
 
 	s.items = append(s.items, entry)
@@ -416,6 +439,10 @@ func cloneEntry(e Entry) Entry {
 	if e.UsedAt != nil {
 		t := *e.UsedAt
 		cp.UsedAt = &t
+	}
+	if e.MailRef != nil {
+		mr := *e.MailRef
+		cp.MailRef = &mr
 	}
 	return cp
 }

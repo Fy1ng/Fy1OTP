@@ -35,6 +35,8 @@ export interface AccountStatus {
   updatedAt: string;
 }
 
+export type MarkReadMode = 'off' | 'on_extract' | 'on_used';
+
 export interface EmailAccount {
   id: string;
   version: number;
@@ -49,8 +51,10 @@ export interface EmailAccount {
   sendImapId: boolean;
   proxyUrl: string;
   oauthClientId?: string;
+  markReadMode: MarkReadMode;
   enabled: boolean;
   hasPassword: boolean;
+  hasOAuthClientSecret: boolean;
   hasOAuthToken: boolean;
   tokenExpiry?: number;
   status: AccountStatus;

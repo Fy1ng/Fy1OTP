@@ -22,85 +22,113 @@ const (
 	LANListenAddr     = "0.0.0.0:18492"
 )
 
-// AuthType defines how an email account authenticates to IMAP.
+// AuthType defines how an email account authenticates.
 type AuthType string
 
 const (
-	AuthPassword        AuthType = "password"
-	AuthOAuthMicrosoft  AuthType = "oauth_microsoft"
-	AuthOAuthGoogle     AuthType = "oauth_google"
+	AuthPassword       AuthType = "password"
+	AuthOAuthMicrosoft AuthType = "oauth_microsoft"
+	AuthOAuthGoogle    AuthType = "oauth_google"
 )
+
+// MarkReadMode controls whether OTP emails are marked read on the mail server.
+type MarkReadMode string
+
+const (
+	MarkReadOff       MarkReadMode = "off"
+	MarkReadOnExtract MarkReadMode = "on_extract"
+	MarkReadOnUsed    MarkReadMode = "on_used"
+)
+
+// NormalizeMarkReadMode validates mode and defaults unknown/empty values safely to MarkReadOff.
+func NormalizeMarkReadMode(raw MarkReadMode) MarkReadMode {
+	switch MarkReadMode(strings.ToLower(strings.TrimSpace(string(raw)))) {
+	case MarkReadOnExtract:
+		return MarkReadOnExtract
+	case MarkReadOnUsed:
+		return MarkReadOnUsed
+	default:
+		return MarkReadOff
+	}
+}
 
 // EmailAccount holds decrypted runtime config for one monitored mailbox.
 // On disk, sensitive fields are stored inside encrypted envelope fields only.
 type EmailAccount struct {
-	ID            string   `json:"id"`
-	Version       uint64   `json:"version"`
-	Name          string   `json:"name"`
-	Provider      string   `json:"provider"` // "qq", "163", "gmail", "outlook", "m365_edu", "custom"
-	Email         string   `json:"email"`
-	IMAPHost      string   `json:"imapHost"`
-	IMAPPort      int      `json:"imapPort"`
-	UseTLS        bool     `json:"useTls"`
-	AuthType      AuthType `json:"authType"`
-	Mailbox       string   `json:"mailbox"`
-	SendIMAPID    bool     `json:"sendImapId"`
-	ProxyURL      string   `json:"proxyUrl"`
-	OAuthClientID string   `json:"oauthClientId,omitempty"`
-	Enabled       bool     `json:"enabled"`
+	ID            string       `json:"id"`
+	Version       uint64       `json:"version"`
+	Name          string       `json:"name"`
+	Provider      string       `json:"provider"` // "qq", "163", "gmail", "outlook", "m365_edu", "custom"
+	Email         string       `json:"email"`
+	IMAPHost      string       `json:"imapHost"`
+	IMAPPort      int          `json:"imapPort"`
+	UseTLS        bool         `json:"useTls"`
+	AuthType      AuthType     `json:"authType"`
+	Mailbox       string       `json:"mailbox"`
+	SendIMAPID    bool         `json:"sendImapId"`
+	ProxyURL      string       `json:"proxyUrl"`
+	OAuthClientID string       `json:"oauthClientId,omitempty"`
+	MarkReadMode  MarkReadMode `json:"markReadMode,omitempty"`
+	Enabled       bool         `json:"enabled"`
 
 	// Runtime-only plaintext secrets (never serialized directly to disk or API responses).
-	Password     string `json:"-"`
-	AccessToken  string `json:"-"`
-	RefreshToken string `json:"-"`
-	TokenExpiry  int64  `json:"tokenExpiry,omitempty"` // unix seconds
+	Password          string `json:"-"`
+	OAuthClientSecret string `json:"-"`
+	AccessToken       string `json:"-"`
+	RefreshToken      string `json:"-"`
+	TokenExpiry       int64  `json:"tokenExpiry,omitempty"` // unix seconds
 
 	// Encrypted on-disk envelopes.
-	EncPassword     string `json:"encPassword,omitempty"`
-	EncAccessToken  string `json:"encAccessToken,omitempty"`
-	EncRefreshToken string `json:"encRefreshToken,omitempty"`
+	EncPassword          string `json:"encPassword,omitempty"`
+	EncOAuthClientSecret string `json:"encOAuthClientSecret,omitempty"`
+	EncAccessToken       string `json:"encAccessToken,omitempty"`
+	EncRefreshToken      string `json:"encRefreshToken,omitempty"`
 }
 
 // PublicAccount is the safe API projection (never leaks raw secrets).
 type PublicAccount struct {
-	ID            string   `json:"id"`
-	Version       uint64   `json:"version"`
-	Name          string   `json:"name"`
-	Provider      string   `json:"provider"`
-	Email         string   `json:"email"`
-	IMAPHost      string   `json:"imapHost"`
-	IMAPPort      int      `json:"imapPort"`
-	UseTLS        bool     `json:"useTls"`
-	AuthType      AuthType `json:"authType"`
-	Mailbox       string   `json:"mailbox"`
-	SendIMAPID    bool     `json:"sendImapId"`
-	ProxyURL      string   `json:"proxyUrl"`
-	OAuthClientID string   `json:"oauthClientId,omitempty"`
-	Enabled       bool     `json:"enabled"`
-	HasPassword   bool     `json:"hasPassword"`
-	HasOAuthToken bool     `json:"hasOAuthToken"`
-	TokenExpiry   int64    `json:"tokenExpiry,omitempty"`
+	ID                   string       `json:"id"`
+	Version              uint64       `json:"version"`
+	Name                 string       `json:"name"`
+	Provider             string       `json:"provider"`
+	Email                string       `json:"email"`
+	IMAPHost             string       `json:"imapHost"`
+	IMAPPort             int          `json:"imapPort"`
+	UseTLS               bool         `json:"useTls"`
+	AuthType             AuthType     `json:"authType"`
+	Mailbox              string       `json:"mailbox"`
+	SendIMAPID           bool         `json:"sendImapId"`
+	ProxyURL             string       `json:"proxyUrl"`
+	OAuthClientID        string       `json:"oauthClientId,omitempty"`
+	MarkReadMode         MarkReadMode `json:"markReadMode"`
+	Enabled              bool         `json:"enabled"`
+	HasPassword          bool         `json:"hasPassword"`
+	HasOAuthClientSecret bool         `json:"hasOAuthClientSecret"`
+	HasOAuthToken        bool         `json:"hasOAuthToken"`
+	TokenExpiry          int64        `json:"tokenExpiry,omitempty"`
 }
 
 func (a EmailAccount) Public() PublicAccount {
 	return PublicAccount{
-		ID:            a.ID,
-		Version:       a.Version,
-		Name:          a.Name,
-		Provider:      a.Provider,
-		Email:         a.Email,
-		IMAPHost:      a.IMAPHost,
-		IMAPPort:      a.IMAPPort,
-		UseTLS:        a.UseTLS,
-		AuthType:      a.AuthType,
-		Mailbox:       a.Mailbox,
-		SendIMAPID:    a.SendIMAPID,
-		ProxyURL:      a.ProxyURL,
-		OAuthClientID: a.OAuthClientID,
-		Enabled:       a.Enabled,
-		HasPassword:   a.Password != "",
-		HasOAuthToken: a.RefreshToken != "" || a.AccessToken != "",
-		TokenExpiry:   a.TokenExpiry,
+		ID:                   a.ID,
+		Version:              a.Version,
+		Name:                 a.Name,
+		Provider:             a.Provider,
+		Email:                a.Email,
+		IMAPHost:             a.IMAPHost,
+		IMAPPort:             a.IMAPPort,
+		UseTLS:               a.UseTLS,
+		AuthType:             a.AuthType,
+		Mailbox:              a.Mailbox,
+		SendIMAPID:           a.SendIMAPID,
+		ProxyURL:             a.ProxyURL,
+		OAuthClientID:        a.OAuthClientID,
+		MarkReadMode:         NormalizeMarkReadMode(a.MarkReadMode),
+		Enabled:              a.Enabled,
+		HasPassword:          a.Password != "",
+		HasOAuthClientSecret: a.OAuthClientSecret != "",
+		HasOAuthToken:        a.RefreshToken != "" || a.AccessToken != "",
+		TokenExpiry:          a.TokenExpiry,
 	}
 }
 
@@ -256,6 +284,7 @@ func normalizeServerConfig(cfg *ServerConfig) {
 		if cfg.Accounts[i].Version == 0 {
 			cfg.Accounts[i].Version = 1
 		}
+		cfg.Accounts[i].MarkReadMode = NormalizeMarkReadMode(cfg.Accounts[i].MarkReadMode)
 	}
 }
 
@@ -273,6 +302,12 @@ func (s *Store) decryptConfig(cfg *ServerConfig) error {
 			a.Password, err = s.sealer.Open(a.EncPassword)
 			if err != nil {
 				return fmt.Errorf("account %s password: %w", a.ID, err)
+			}
+		}
+		if a.EncOAuthClientSecret != "" {
+			a.OAuthClientSecret, err = s.sealer.Open(a.EncOAuthClientSecret)
+			if err != nil {
+				return fmt.Errorf("account %s oauthClientSecret: %w", a.ID, err)
 			}
 		}
 		if a.EncAccessToken != "" {
@@ -301,6 +336,10 @@ func (s *Store) encryptConfigCopy(cfg ServerConfig) (ServerConfig, error) {
 	for i := range cp.Accounts {
 		a := &cp.Accounts[i]
 		a.EncPassword, err = s.sealer.Seal(a.Password)
+		if err != nil {
+			return ServerConfig{}, err
+		}
+		a.EncOAuthClientSecret, err = s.sealer.Seal(a.OAuthClientSecret)
 		if err != nil {
 			return ServerConfig{}, err
 		}

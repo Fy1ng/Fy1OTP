@@ -1,6 +1,7 @@
 package otp
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -236,7 +237,30 @@ func TestStoreTTLTombstoneClockSkewAndAtomicMarkUsed(t *testing.T) {
 		t.Fatalf("expected exactly 1 atomic MarkUsed transition, got %d", changedCount)
 	}
 
-	// 6. Semantic merge (B within 30s with distinct dedupeKey) records tombstone for B too,
+	// 6. Real email messages with the same code from distinct mailboxes/messages must NOT semantically merge,
+	//    preserving independent MailRef per email, while SMS semantic merge remains intact.
+	mailA := st.Add(IngestRequest{
+		DedupeKey: "email:acc1:INBOX:10:1",
+		Code:      "777888",
+		Channel:   "email",
+		Issuer:    "Cloudflare",
+		MailRef:   &MailRef{AccountID: "acc1", AccountVersion: 1, Transport: "imap", Mailbox: "INBOX", UIDValidity: 10, IMAPUID: 1},
+	})
+	mailB := st.Add(IngestRequest{
+		DedupeKey: "email:acc2:INBOX:20:2",
+		Code:      "777888",
+		Channel:   "email",
+		Issuer:    "Cloudflare",
+		MailRef:   &MailRef{AccountID: "acc2", AccountVersion: 1, Transport: "imap", Mailbox: "INBOX", UIDValidity: 20, IMAPUID: 2},
+	})
+	if !mailA.Accepted || mailA.Duplicate || !mailB.Accepted || mailB.Duplicate || mailA.Entry.ID == mailB.Entry.ID {
+		t.Fatalf("distinct real emails must not collapse: A=%+v B=%+v", mailA, mailB)
+	}
+	if mailA.Entry.MailRef == nil || mailB.Entry.MailRef == nil || mailA.Entry.MailRef.AccountID == mailB.Entry.MailRef.AccountID {
+		t.Fatalf("expected independent MailRef on each email entry")
+	}
+
+	// 7. Semantic merge (SMS B within 30s with distinct dedupeKey) records tombstone for B too,
 	//    so deleting A suppresses later retries of BOTH A and B without resurrection.
 	mergeB := st.Add(IngestRequest{
 		DedupeKey: "sms:dev1:m1-dup-channel",
@@ -274,11 +298,121 @@ func TestStoreTTLTombstoneClockSkewAndAtomicMarkUsed(t *testing.T) {
 		}
 	}
 
-	// 7. Boundary expiry: now == expiresAt MUST expire (now >= expiresAt).
+	// 8. Boundary expiry: now == expiresAt MUST expire (now >= expiresAt).
 	advance(270 * time.Second) // total 300s since second item added at t+30s -> now=t+300s, second expires at t+330s
 	advance(30 * time.Second)  // now == t+330s == second.ExpiresAt
 	afterExp, _ := st.List("", true)
 	if len(afterExp) != 0 {
 		t.Fatalf("expected 0 items at exact expiry boundary, got %+v", afterExp)
+	}
+}
+
+func TestAutoMarkEligibleRejectsNonOTPCodes(t *testing.T) {
+	negatives := []ExtractInput{
+		{
+			Channel:  "email",
+			Sender:   "deals@store.example.com",
+			Subject:  "Weekend sale!",
+			TextBody: "Use discount code: 482910 at checkout for 20% off.",
+		},
+		{
+			Channel:  "email",
+			Sender:   "orders@shop.example.com",
+			Subject:  "Order confirmation",
+			TextBody: "Your order code: 987654 has been shipped.",
+		},
+		{
+			Channel:  "email",
+			Sender:   "delivery@locker.example.com",
+			Subject:  "包裹已入柜",
+			TextBody: "您的快递取件码: 654321，请及时前往快递柜取件。",
+		},
+		{
+			Channel:  "email",
+			Sender:   "info@gym.example.com",
+			Subject:  "Locker info",
+			TextBody: "Your door PIN: 4567 is active today.",
+		},
+		{
+			Channel:  "email",
+			Sender:   "address@usps.example.com",
+			Subject:  "Address update",
+			TextBody: "90210 is your ZIP code.",
+		},
+		{
+			Channel:  "email",
+			Sender:   "checkin@airline.example.com",
+			Subject:  "Flight Check-in",
+			TextBody: "Boarding pass: 482910. Gate B12 opens at 08:30.",
+		},
+		{
+			Channel:  "email",
+			Sender:   "deals@store.example.com",
+			Subject:  "Special offer",
+			TextBody: "Your verification code is 739104.",
+			HTMLBody: `<p>Enjoy 20% off with this <b>promo code</b> 739104 at checkout!</p>`,
+		},
+		{
+			Channel:  "email",
+			Sender:   "orders@shop.example.com",
+			Subject:  "Receipt",
+			TextBody: "Order confirmation: 482910. Thank you for shopping with us.",
+		},
+		{
+			Channel:  "email",
+			Sender:   "travel@hotel.example.com",
+			Subject:  "Stay summary",
+			TextBody: "Hotel confirmation: 519204 for check-in Friday.",
+		},
+		{
+			Channel:  "email",
+			Sender:   "report@eco.example.com",
+			Subject:  "Monthly climate report",
+			TextBody: "Your carbon footprint: 1234 kg this quarter.",
+		},
+		{
+			Channel:  "email",
+			Sender:   "notify@service.example.com",
+			Subject:  "Ticket confirmation",
+			TextBody: "Your code is 482910." + strings.Repeat(" Detailed terms and conditions text.", 12) + " Enable 2FA verification code protection in account settings.",
+		},
+	}
+	for _, in := range negatives {
+		res := Extract(in)
+		if res.AutoMarkEligible {
+			t.Fatalf("non-OTP message must NOT be AutoMarkEligible: subject=%q res=%+v", in.Subject, res)
+		}
+	}
+
+	// Ensure "footprint" (which contains substring "otp") is not even extracted as a candidate OTP.
+	fp := Extract(ExtractInput{
+		Channel:  "email",
+		Sender:   "report@eco.example.com",
+		Subject:  "Monthly climate report",
+		TextBody: "Your carbon footprint: 1234 kg this quarter.",
+	})
+	if fp.Found || fp.AutoMarkEligible {
+		t.Fatalf("carbon footprint must NOT extract or auto-mark: %+v", fp)
+	}
+
+	positives := []ExtractInput{
+		{
+			Channel:  "email",
+			Sender:   "noreply@github.com",
+			Subject:  "[GitHub] Please verify your device",
+			TextBody: "Your verification code is 739104.",
+		},
+		{
+			Channel:  "email",
+			Sender:   "security@cloudflare.com",
+			Subject:  "登录验证码",
+			TextBody: "您的验证码是 482910，5分钟内有效。",
+		},
+	}
+	for _, in := range positives {
+		res := Extract(in)
+		if !res.Found || !res.AutoMarkEligible {
+			t.Fatalf("authentic OTP message must be Found && AutoMarkEligible: subject=%q res=%+v", in.Subject, res)
+		}
 	}
 }

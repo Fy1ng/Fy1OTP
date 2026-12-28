@@ -3,9 +3,13 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -295,6 +299,204 @@ func TestPartialAccountUpdatePreservesProxyAndOAuthClientID(t *testing.T) {
 	}
 	if !msHasDefault {
 		t.Fatalf("expected microsoft provider hasDefaultClientId=true, got %+v", capsResp.Providers)
+	}
+}
+
+func TestOAuthClientSecretEncryptionPreservationAndIdentityReset(t *testing.T) {
+	srv, ts := newTestServer(t)
+
+	// 1. Create Google OAuth account without imapHost, with custom mailbox, client secret and markReadMode=on_used.
+	createBody := `{
+		"name":"My Gmail",
+		"provider":"gmail",
+		"email":"alice@gmail.com",
+		"authType":"oauth_google",
+		"mailbox":"OTP",
+		"oauthClientId":"cid-111.apps.googleusercontent.com",
+		"oauthClientSecret":"GOCSPX-super-secret-value",
+		"markReadMode":"on_used"
+	}`
+	rCreate, err := http.Post(ts.URL+"/api/v1/accounts", "application/json", strings.NewReader(createBody))
+	if err != nil || rCreate.StatusCode != http.StatusCreated {
+		t.Fatalf("create google oauth account failed: err=%v status=%v", err, rCreate)
+	}
+	rawCreateResp, _ := io.ReadAll(rCreate.Body)
+	rCreate.Body.Close()
+	if strings.Contains(string(rawCreateResp), "GOCSPX-super-secret-value") {
+		t.Fatalf("API response leaked plaintext oauthClientSecret!")
+	}
+	var created struct {
+		ID                   string `json:"id"`
+		Mailbox              string `json:"mailbox"`
+		MarkReadMode         string `json:"markReadMode"`
+		HasOAuthClientSecret bool   `json:"hasOAuthClientSecret"`
+		Enabled              bool   `json:"enabled"`
+	}
+	_ = json.Unmarshal(rawCreateResp, &created)
+	if !created.HasOAuthClientSecret || created.MarkReadMode != "on_used" || created.Enabled || created.Mailbox != "OTP" {
+		t.Fatalf("unexpected created google account: %+v", created)
+	}
+
+	// Verify server.json on disk contains zero plaintext secret, and reopening Store decrypts it identically.
+	rawDisk, err := os.ReadFile(filepath.Join(srv.opts.DataDir, "server.json"))
+	if err != nil {
+		t.Fatalf("read server.json: %v", err)
+	}
+	if strings.Contains(string(rawDisk), "GOCSPX-super-secret-value") {
+		t.Fatalf("server.json on disk leaked plaintext oauthClientSecret!")
+	}
+	reopened, err := config.OpenStore(srv.opts.DataDir)
+	if err != nil {
+		t.Fatalf("reopen config store: %v", err)
+	}
+	var reAcc config.EmailAccount
+	ok := false
+	for _, a := range reopened.Get().Accounts {
+		if a.ID == created.ID {
+			reAcc = a
+			ok = true
+			break
+		}
+	}
+	if !ok || reAcc.OAuthClientSecret != "GOCSPX-super-secret-value" || reAcc.Mailbox != "OTP" {
+		t.Fatalf("reopened store failed to decrypt OAuthClientSecret or preserve Mailbox: ok=%v mailbox=%q secretMatch=%v",
+			ok, reAcc.Mailbox, reAcc.OAuthClientSecret == "GOCSPX-super-secret-value")
+	}
+
+	// 2. Partial PUT changing only name MUST preserve oauthClientSecret, mailbox, and markReadMode.
+	reqName, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/accounts/"+created.ID, strings.NewReader(`{"name":"Renamed Gmail"}`))
+	reqName.Header.Set("Content-Type", "application/json")
+	rName, err := http.DefaultClient.Do(reqName)
+	if err != nil || rName.StatusCode != http.StatusOK {
+		t.Fatalf("partial rename failed: %v", err)
+	}
+	var renamed struct {
+		Mailbox              string `json:"mailbox"`
+		HasOAuthClientSecret bool   `json:"hasOAuthClientSecret"`
+		MarkReadMode         string `json:"markReadMode"`
+	}
+	_ = json.NewDecoder(rName.Body).Decode(&renamed)
+	rName.Body.Close()
+	if !renamed.HasOAuthClientSecret || renamed.MarkReadMode != "on_used" || renamed.Mailbox != "OTP" {
+		t.Fatalf("partial rename wiped secret, mailbox, or markReadMode: %+v", renamed)
+	}
+
+	// 3. Starting OAuth with mismatched provider against an oauth_google account MUST fail (400).
+	mismatchStart := `{"provider":"microsoft","mode":"pkce_loopback","accountId":"` + created.ID + `"}`
+	rMis, err := http.Post(ts.URL+"/api/v1/oauth/start", "application/json", strings.NewReader(mismatchStart))
+	if err != nil {
+		t.Fatalf("mismatch oauth/start error: %v", err)
+	}
+	rMis.Body.Close()
+	if rMis.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for mismatched provider vs account authType, got %d", rMis.StatusCode)
+	}
+
+	// 4. Starting OAuth without sending clientId/clientSecret in body must pull saved credentials and request gmail.modify.
+	startBody := `{"provider":"google","mode":"pkce_loopback","accountId":"` + created.ID + `"}`
+	rStart, err := http.Post(ts.URL+"/api/v1/oauth/start", "application/json", strings.NewReader(startBody))
+	if err != nil || rStart.StatusCode != http.StatusOK {
+		t.Fatalf("oauth/start failed: err=%v status=%v", err, rStart)
+	}
+	var flow struct {
+		AuthURL string `json:"authUrl"`
+	}
+	_ = json.NewDecoder(rStart.Body).Decode(&flow)
+	rStart.Body.Close()
+	if !strings.Contains(flow.AuthURL, "gmail.modify") || strings.Contains(flow.AuthURL, "mail.google.com") {
+		t.Fatalf("expected gmail.modify scope in authUrl, got %s", flow.AuthURL)
+	}
+
+	// 5. Changing OAuthClientID without providing a new secret MUST clear old incompatible secret.
+	reqNewCID, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/accounts/"+created.ID, strings.NewReader(`{"oauthClientId":"cid-222.apps.googleusercontent.com"}`))
+	reqNewCID.Header.Set("Content-Type", "application/json")
+	rNewCID, err := http.DefaultClient.Do(reqNewCID)
+	if err != nil || rNewCID.StatusCode != http.StatusOK {
+		t.Fatalf("update clientId failed: %v", err)
+	}
+	var afterCID struct {
+		HasOAuthClientSecret bool `json:"hasOAuthClientSecret"`
+	}
+	_ = json.NewDecoder(rNewCID.Body).Decode(&afterCID)
+	rNewCID.Body.Close()
+	if afterCID.HasOAuthClientSecret {
+		t.Fatalf("changing oauthClientId without new secret must clear previous client secret")
+	}
+
+	// 6. Re-add secret, then switch authType from oauth_google -> oauth_microsoft -> MUST clear Google ClientID & ClientSecret.
+	reqReSec, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/accounts/"+created.ID, strings.NewReader(`{"oauthClientSecret":"GOCSPX-second-secret"}`))
+	reqReSec.Header.Set("Content-Type", "application/json")
+	rReSec, _ := http.DefaultClient.Do(reqReSec)
+	rReSec.Body.Close()
+
+	reqSwitchMS, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/accounts/"+created.ID, strings.NewReader(`{"authType":"oauth_microsoft","imapHost":"outlook.office365.com","imapPort":993}`))
+	reqSwitchMS.Header.Set("Content-Type", "application/json")
+	rSwitchMS, err := http.DefaultClient.Do(reqSwitchMS)
+	if err != nil || rSwitchMS.StatusCode != http.StatusOK {
+		t.Fatalf("switch authType to microsoft failed: err=%v resp=%v", err, rSwitchMS)
+	}
+	var afterSwitch struct {
+		AuthType             string `json:"authType"`
+		OAuthClientID        string `json:"oauthClientId"`
+		HasOAuthClientSecret bool   `json:"hasOAuthClientSecret"`
+	}
+	_ = json.NewDecoder(rSwitchMS.Body).Decode(&afterSwitch)
+	rSwitchMS.Body.Close()
+	if afterSwitch.AuthType != "oauth_microsoft" || afterSwitch.OAuthClientID != "" || afterSwitch.HasOAuthClientSecret {
+		t.Fatalf("switching authType did not clear old Google credentials: %+v", afterSwitch)
+	}
+}
+
+func TestConcurrentMarkUsedEndpointTriggersSingleTransition(t *testing.T) {
+	_, ts := newTestServer(t)
+
+	simResp, err := http.Post(ts.URL+"/api/v1/ingest/simulate", "application/json", strings.NewReader(`{"channel":"email","body":"Your verification code is 628318."}`))
+	if err != nil || simResp.StatusCode != http.StatusOK {
+		t.Fatalf("simulate failed: err=%v resp=%v", err, simResp)
+	}
+	var sim struct {
+		OTP struct {
+			ID string `json:"id"`
+		} `json:"otp"`
+	}
+	_ = json.NewDecoder(simResp.Body).Decode(&sim)
+	simResp.Body.Close()
+	if sim.OTP.ID == "" {
+		t.Fatalf("missing simulated otp id")
+	}
+
+	const workers = 10
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	changedTrue := 0
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := http.Post(ts.URL+"/api/v1/otps/"+sim.OTP.ID+"/used", "application/json", nil)
+			if err != nil {
+				t.Errorf("post /used failed: %v", err)
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("unexpected status %d", resp.StatusCode)
+				return
+			}
+			var body struct {
+				Changed bool `json:"changed"`
+			}
+			_ = json.NewDecoder(resp.Body).Decode(&body)
+			if body.Changed {
+				mu.Lock()
+				changedTrue++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if changedTrue != 1 {
+		t.Fatalf("expected exactly 1 caller to observe changed=true on /used, got %d", changedTrue)
 	}
 }
 

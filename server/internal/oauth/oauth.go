@@ -27,19 +27,43 @@ const (
 
 	// Microsoft Outlook.com & M365 IMAP OAuth2 scopes
 	MicrosoftIMAPScope = "offline_access https://outlook.office.com/IMAP.AccessAsUser.All"
-	// Google Gmail IMAP OAuth2 scope
-	GoogleIMAPScope = "https://mail.google.com/"
+	// Google Gmail REST API OAuth2 scope (supports reading messages and removing UNREAD label;
+	// avoids full mail.google.com permanent-delete scope for Google OAuth verification compliance).
+	GoogleGmailScope = "https://www.googleapis.com/auth/gmail.modify"
 )
+
+// Optional build-time injectable Google Desktop OAuth defaults (empty in source repository).
+var (
+	DefaultGoogleClientID     = ""
+	DefaultGoogleClientSecret = ""
+
+	// Package-level token endpoints (overridable in unit tests with local httptest servers).
+	googleTokenURL    = "https://oauth2.googleapis.com/token"
+	microsoftTokenURL = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+)
+
+// EffectiveClientCredentials resolves client ID and paired client secret without cross-pairing
+// a user-provided custom client ID with a different built-in default secret.
+func EffectiveClientCredentials(provider, customID, customSecret string) (clientID, clientSecret string) {
+	id := strings.TrimSpace(customID)
+	sec := strings.TrimSpace(customSecret)
+	if id != "" {
+		return id, sec
+	}
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case ProviderMicrosoft:
+		return DefaultMicrosoftClientID, ""
+	case ProviderGoogle:
+		return strings.TrimSpace(DefaultGoogleClientID), strings.TrimSpace(DefaultGoogleClientSecret)
+	default:
+		return "", ""
+	}
+}
 
 // EffectiveClientID returns customID if provided, otherwise falls back to the built-in public client ID.
 func EffectiveClientID(provider, customID string) string {
-	if id := strings.TrimSpace(customID); id != "" {
-		return id
-	}
-	if strings.EqualFold(strings.TrimSpace(provider), ProviderMicrosoft) {
-		return DefaultMicrosoftClientID
-	}
-	return ""
+	id, _ := EffectiveClientCredentials(provider, customID, "")
+	return id
 }
 
 // ProviderCapabilities describes what OAuth flows are viable in the current deployment mode.
@@ -130,9 +154,9 @@ func Capabilities(isLoopback bool) []ProviderCapabilities {
 		Provider:           ProviderGoogle,
 		LoopbackPKCE:       isLoopback,
 		DeviceCodeFlow:     false,
-		HasDefaultClientID: false,
+		HasDefaultClientID: strings.TrimSpace(DefaultGoogleClientID) != "",
 		Recommended:        "app_password",
-		Notice:             "Google 不支持设备码申请 Gmail 权限, 且不允许局域网 HTTP IP 回调. 推荐直接使用 Gmail 16 位应用专用密码; 若走 OAuth 仅支持本机桌面回调并需自建 Client ID.",
+		Notice:             "Google OAuth2 使用 Gmail REST API (gmail.modify 权限, 约 4 秒本机轻量轮询, 支持自动标已读), 仅支持本机桌面回调; 无头服务器推荐继续使用 Gmail 16 位应用专用密码.",
 	}
 	if isLoopback {
 		gg.Recommended = "pkce_loopback"
@@ -156,7 +180,7 @@ type StartRequest struct {
 // Start launches a new PKCE loopback or Microsoft device-code flow.
 func (m *Manager) Start(ctx context.Context, req StartRequest) (FlowStatus, error) {
 	req.Provider = strings.ToLower(strings.TrimSpace(req.Provider))
-	req.ClientID = EffectiveClientID(req.Provider, req.ClientID)
+	req.ClientID, req.ClientSecret = EffectiveClientCredentials(req.Provider, req.ClientID, req.ClientSecret)
 	if req.ClientID == "" {
 		return FlowStatus{}, errors.New("oauth clientId is required")
 	}
@@ -164,7 +188,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (FlowStatus, erro
 		return FlowStatus{}, fmt.Errorf("unsupported oauth provider: %s", req.Provider)
 	}
 	if req.Provider == ProviderGoogle && req.Mode == "device_code" {
-		return FlowStatus{}, errors.New("Google does not support Device Code flow for Gmail IMAP scope; use loopback PKCE on desktop or an App Password on headless LAN")
+		return FlowStatus{}, errors.New("Google does not support Device Code flow for Gmail scope; use loopback PKCE on desktop or an App Password on headless LAN")
 	}
 
 	m.gcExpiredLocked()
@@ -220,7 +244,7 @@ func (m *Manager) startPKCELoopback(flowID string, req StartRequest, now time.Ti
 		scope = MicrosoftIMAPScope
 	} else {
 		authEndpoint = "https://accounts.google.com/o/oauth2/v2/auth"
-		scope = GoogleIMAPScope
+		scope = GoogleGmailScope
 	}
 
 	params := url.Values{
@@ -447,9 +471,9 @@ func (m *Manager) HandleCallback(ctx context.Context, stateToken, code, errParam
 		return m.Status(flowID)
 	}
 
-	tokenURL := "https://oauth2.googleapis.com/token"
+	tokenURL := googleTokenURL
 	if provider == ProviderMicrosoft {
-		tokenURL = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+		tokenURL = microsoftTokenURL
 	}
 
 	form := url.Values{
@@ -459,7 +483,7 @@ func (m *Manager) HandleCallback(ctx context.Context, stateToken, code, errParam
 		"redirect_uri":  {redirectURI},
 		"code_verifier": {verifier},
 	}
-	if clientSecret != "" {
+	if provider != ProviderMicrosoft && clientSecret != "" {
 		form.Set("client_secret", clientSecret)
 	}
 
@@ -494,14 +518,20 @@ func (m *Manager) HandleCallback(ctx context.Context, stateToken, code, errParam
 	return m.Status(flowID)
 }
 
-// RefreshSingleflight coalesces concurrent token refreshes for the same accountID.
-func (m *Manager) RefreshSingleflight(ctx context.Context, accountID, provider, clientID, refreshToken, proxyURL string) (TokenResult, error) {
+// RefreshSingleflight coalesces concurrent token refreshes for the same (accountID, accountVersion).
+func (m *Manager) RefreshSingleflight(ctx context.Context, accountID string, accountVersion uint64, provider, clientID, clientSecret, refreshToken, proxyURL string) (TokenResult, error) {
 	if refreshToken == "" {
 		return TokenResult{}, errors.New("missing refresh token; please re-authorize account")
 	}
 
+	effID, effSecret := EffectiveClientCredentials(provider, clientID, clientSecret)
+	if effID == "" {
+		return TokenResult{}, errors.New("missing oauth clientId; please configure account credentials")
+	}
+
+	flightKey := fmt.Sprintf("%s:%d", accountID, accountVersion)
 	m.mu.Lock()
-	if f, exists := m.inflight[accountID]; exists {
+	if f, exists := m.inflight[flightKey]; exists {
 		m.mu.Unlock()
 		select {
 		case <-f.done:
@@ -511,10 +541,10 @@ func (m *Manager) RefreshSingleflight(ctx context.Context, accountID, provider, 
 		}
 	}
 	flight := &refreshFlight{done: make(chan struct{})}
-	m.inflight[accountID] = flight
+	m.inflight[flightKey] = flight
 	m.mu.Unlock()
 
-	res, err := doRefresh(ctx, provider, EffectiveClientID(provider, clientID), refreshToken, proxyURL)
+	res, err := doRefresh(ctx, provider, effID, effSecret, refreshToken, proxyURL)
 	// Preserve existing refresh token if provider omits a rotated one (RFC 6749).
 	if err == nil && res.RefreshToken == "" {
 		res.RefreshToken = refreshToken
@@ -525,7 +555,7 @@ func (m *Manager) RefreshSingleflight(ctx context.Context, accountID, provider, 
 	close(flight.done)
 
 	m.mu.Lock()
-	delete(m.inflight, accountID)
+	delete(m.inflight, flightKey)
 	m.mu.Unlock()
 	return res, err
 }
@@ -539,21 +569,22 @@ func IsAuthPermanentError(err error) bool {
 	return strings.Contains(s, "invalid_grant") ||
 		strings.Contains(s, "unauthorized_client") ||
 		strings.Contains(s, "invalid_client") ||
+		strings.Contains(s, "deleted_client") ||
 		strings.Contains(s, "missing refresh token")
 }
 
-func doRefresh(ctx context.Context, provider, clientID, refreshToken, proxyURL string) (TokenResult, error) {
-	tokenURL := "https://oauth2.googleapis.com/token"
-	scope := GoogleIMAPScope
-	if provider == ProviderMicrosoft {
-		tokenURL = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
-		scope = MicrosoftIMAPScope
-	}
+func doRefresh(ctx context.Context, provider, clientID, clientSecret, refreshToken, proxyURL string) (TokenResult, error) {
+	tokenURL := googleTokenURL
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
 		"client_id":     {clientID},
 		"refresh_token": {refreshToken},
-		"scope":         {scope},
+	}
+	if provider == ProviderMicrosoft {
+		tokenURL = microsoftTokenURL
+		form.Set("scope", MicrosoftIMAPScope)
+	} else if strings.TrimSpace(clientSecret) != "" {
+		form.Set("client_secret", strings.TrimSpace(clientSecret))
 	}
 	client, err := newHTTPClient(proxyURL, 20*time.Second)
 	if err != nil {

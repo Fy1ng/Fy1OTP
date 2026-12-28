@@ -20,11 +20,12 @@ type ExtractInput struct {
 
 // ExtractResult is the structured OTP extraction result.
 type ExtractResult struct {
-	Code        string
-	Issuer      string
-	DomainHints []string
-	Snippet     string
-	Found       bool
+	Code             string
+	Issuer           string
+	DomainHints      []string
+	Snippet          string
+	Found            bool
+	AutoMarkEligible bool // true only when unambiguous OTP verification context is confirmed
 }
 
 var (
@@ -39,12 +40,20 @@ var (
 	reSMSBracketCN = regexp.MustCompile(`【([^】]{1,24})】`)
 	reSMSBracketEN = regexp.MustCompile(`^\s*\[([^\]]{1,24})\]`)
 
-	// Explicit high-confidence patterns: keyword closely followed/preceded by code.
-	reDirectPatterns = []*regexp.Regexp{
+	// Unambiguous high-confidence OTP patterns (eligible for automatic mark-read).
+	// Avoids ambiguous bare "pass" (e.g. "Boarding pass: 482910"), bare "confirmation" (e.g. "Order confirmation: 482910"),
+	// and trailing bare "code" (e.g. "90210 is your ZIP code").
+	reStrongDirectPatterns = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)(?:验证码|校验码|动态码|安全码|确认码|登录码|注册码|动态密码|一次性密码|口令)\s*(?:为|是|：|:|為)?\s*[「【\["']?\s*([A-Za-z0-9]{1,2}-[0-9]{4,6}|[0-9]{4,8}|[A-Z0-9]{3,4}-[A-Z0-9]{3,4})\b`),
-		regexp.MustCompile(`(?i)(?:verification|security|login|sign[- ]?in|confirmation|authentication|one[- ]?time|2fa|otp|pass)\s*(?:code|pin|password|token)?\s*(?:is|:|：|=)?\s*[「【\["']?\s*([A-Z]-[0-9]{4,8}|[0-9]{4,8}|[A-Z0-9]{3,4}-[A-Z0-9]{3,4})\b`),
-		regexp.MustCompile(`(?i)\b([0-9]{4,8})\s*(?:is your|is the)\s*(?:[a-z0-9-]+\s+){0,3}(?:verification|security|login|confirmation|one[- ]?time|otp|passcode|code)`),
-		regexp.MustCompile(`(?i)(?:code|pin|otp)\s*(?:is|:|：)\s*([0-9]{4,8})\b`),
+		regexp.MustCompile(`(?i)\b(?:verification|security|login|sign[- ]?in|confirmation|authentication|one[- ]?time)\s+(?:code|pin|password|token)\s*(?:is|:|：|=)?\s*[「【\["']?\s*([A-Z]-[0-9]{4,8}|[0-9]{4,8}|[A-Z0-9]{3,4}-[A-Z0-9]{3,4})\b`),
+		regexp.MustCompile(`(?i)\b(?:2fa|otp|passcode)\s*(?:code|pin|password|token)?\s*(?:is|:|：|=)?\s*[「【\["']?\s*([A-Z]-[0-9]{4,8}|[0-9]{4,8}|[A-Z0-9]{3,4}-[A-Z0-9]{3,4})\b`),
+		regexp.MustCompile(`(?i)\b([A-Z]-[0-9]{4,8}|[0-9]{4,8})\s*(?:is your|is the)\s*(?:[a-z0-9-]+\s+){0,3}(?:verification|security|login|sign[- ]?in|confirmation|authentication|one[- ]?time|otp|passcode)(?:\s+code)?\b`),
+	}
+
+	// Generic display-only patterns (may match non-OTP codes like promo/ZIP/boarding pass/order confirmation/locker PIN; never auto-mark-read alone).
+	reGenericDirectPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)\b(?:code|pin|pass|confirmation)\s*(?:is|:|：)\s*([0-9]{4,8})\b`),
+		regexp.MustCompile(`(?i)\b([0-9]{4,8})\s*(?:is your|is the)\s*(?:[a-z0-9-]+\s+){0,3}code\b`),
 	}
 
 	reCandidateToken = regexp.MustCompile(`\b([A-Z]-[0-9]{5,6}|[0-9]{4,8}|[A-Z0-9]{3}-[A-Z0-9]{3}|[A-Z0-9]{4}-[A-Z0-9]{4})\b`)
@@ -61,6 +70,22 @@ var contextKeywords = []string{
 	"verification", "verify", "security code", "passcode", "one-time", "onetime", "otp", "2fa",
 	"login code", "sign-in code", "sign in code", "confirmation code", "authentication code",
 	"confirm your", "your code", "enter this code", "use code", "auth code",
+}
+
+// strongOTPKeywords identify authentic login/account-verification OTP messages for safe auto-mark-read.
+var strongOTPKeywords = []string{
+	"验证码", "校验码", "动态码", "安全码", "确认码", "登录码", "注册码", "一次性密码", "动态密码", "短信码", "身份认证", "二次验证",
+	"verification code", "verify your", "security code", "passcode", "one-time", "onetime", "2fa", "two-factor",
+	"login code", "sign-in code", "sign in code", "confirmation code", "authentication code", "auth code", "otp",
+}
+
+// nonOTPDisqualifiers catch promo, coupon, order, shipping, boarding, ZIP, and parcel pickup notices so auto-mark-read never touches them.
+var nonOTPDisqualifiers = []string{
+	"discount code", "promo code", "coupon code", "voucher code", "referral code", "gift code", "redeem code",
+	"order code", "order number", "order confirmation", "booking confirmation", "reservation confirmation", "flight confirmation",
+	"tracking number", "tracking pin", "pickup code", "locker pin", "delivery pin",
+	"boarding pass", "zip code", "postal code", "area code",
+	"优惠码", "折扣码", "兑换码", "礼品码", "取件码", "提货码", "快递单号", "运单号", "订单号", "促销", "满减", "邮编", "登机牌",
 }
 
 var relaySubdomains = map[string]bool{
@@ -93,23 +118,28 @@ func CleanHTML(raw string) string {
 // Extract finds the highest-confidence OTP code, issuer, and domain hints.
 // If plain text body yields no OTP and HTMLBody is present (e.g. multipart emails whose
 // text/plain part only says "View in HTML"), falls back to CleanHTML(HTMLBody).
+// Disqualifiers are evaluated across ALL representations (subject, plain, cleaned HTML)
+// so a plain-text match never bypasses promo/order cues present in the HTML body.
 func Extract(in ExtractInput) ExtractResult {
 	plain := strings.TrimSpace(in.TextBody)
-	if res := extractFromBody(in, plain); res.Found {
+	cleanedHTML := ""
+	if in.HTMLBody != "" {
+		cleanedHTML = CleanHTML(in.HTMLBody)
+	}
+	allRepresentations := strings.Join(nonEmpty(in.Subject, plain, cleanedHTML), "\n")
+
+	if res := extractFromBody(in, plain, allRepresentations); res.Found {
 		return res
 	}
-	if in.HTMLBody != "" {
-		cleaned := CleanHTML(in.HTMLBody)
-		if cleaned != "" && cleaned != plain {
-			if res := extractFromBody(in, cleaned); res.Found {
-				return res
-			}
+	if cleanedHTML != "" && cleanedHTML != plain {
+		if res := extractFromBody(in, cleanedHTML, allRepresentations); res.Found {
+			return res
 		}
 	}
 	return ExtractResult{}
 }
 
-func extractFromBody(in ExtractInput, plain string) ExtractResult {
+func extractFromBody(in ExtractInput, plain, allRepresentations string) ExtractResult {
 	combined := strings.TrimSpace(strings.Join(nonEmpty(in.Subject, plain), "\n"))
 	if combined == "" {
 		return ExtractResult{}
@@ -119,25 +149,27 @@ func extractFromBody(in ExtractInput, plain string) ExtractResult {
 
 	// 1. Check subject first if it contains a clear direct match.
 	if in.Subject != "" {
-		if code := matchDirect(in.Subject); code != "" {
+		if code, strong := matchDirect(in.Subject); code != "" {
 			return ExtractResult{
-				Code:        code,
-				Issuer:      issuer,
-				DomainHints: hints,
-				Snippet:     makeSnippet(in.Subject, plain),
-				Found:       true,
+				Code:             code,
+				Issuer:           issuer,
+				DomainHints:      hints,
+				Snippet:          makeSnippet(in.Subject, plain),
+				Found:            true,
+				AutoMarkEligible: isAutoMarkEligible(allRepresentations, in.Subject, code, strong),
 			}
 		}
 	}
 
 	// 2. Check full text with direct keyword-anchored patterns.
-	if code := matchDirect(combined); code != "" {
+	if code, strong := matchDirect(combined); code != "" {
 		return ExtractResult{
-			Code:        code,
-			Issuer:      issuer,
-			DomainHints: hints,
-			Snippet:     makeSnippet(in.Subject, plain),
-			Found:       true,
+			Code:             code,
+			Issuer:           issuer,
+			DomainHints:      hints,
+			Snippet:          makeSnippet(in.Subject, plain),
+			Found:            true,
+			AutoMarkEligible: isAutoMarkEligible(allRepresentations, combined, code, strong),
 		}
 	}
 
@@ -147,28 +179,144 @@ func extractFromBody(in ExtractInput, plain string) ExtractResult {
 	}
 	if code := scoreBestCandidate(combined); code != "" {
 		return ExtractResult{
-			Code:        code,
-			Issuer:      issuer,
-			DomainHints: hints,
-			Snippet:     makeSnippet(in.Subject, plain),
-			Found:       true,
+			Code:             code,
+			Issuer:           issuer,
+			DomainHints:      hints,
+			Snippet:          makeSnippet(in.Subject, plain),
+			Found:            true,
+			AutoMarkEligible: isAutoMarkEligible(allRepresentations, combined, code, false),
 		}
 	}
 
 	return ExtractResult{}
 }
 
-func matchDirect(text string) string {
+func matchDirect(text string) (string, bool) {
 	sanitized := stripNoiseForExtraction(text)
-	for _, re := range reDirectPatterns {
+	for _, re := range reStrongDirectPatterns {
 		matches := re.FindAllStringSubmatch(sanitized, -1)
 		for _, m := range matches {
 			if len(m) >= 2 && isPlausibleOTP(m[1], sanitized) {
-				return m[1]
+				return m[1], true
 			}
 		}
 	}
-	return ""
+	for _, re := range reGenericDirectPatterns {
+		matches := re.FindAllStringSubmatch(sanitized, -1)
+		for _, m := range matches {
+			if len(m) >= 2 && isPlausibleOTP(m[1], sanitized) {
+				return m[1], false
+			}
+		}
+	}
+	return "", false
+}
+
+func isAutoMarkEligible(allRepresentations, matchedText, code string, strongDirectMatch bool) bool {
+	if hasNonOTPDisqualifier(allRepresentations) {
+		return false
+	}
+	if strongDirectMatch {
+		return true
+	}
+	// Require a strong OTP keyword directly near the extracted candidate code (<= 140 bytes)
+	// so unrelated footer notices ("Enable 2FA...") cannot elevate a non-OTP number.
+	return hasStrongOTPKeywordNearCode(matchedText, code, 140)
+}
+
+func isASCIIWordChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+// keywordMatchAt enforces ASCII word boundaries on ASCII-starting/ending keywords
+// so short tokens like "otp" or "2fa" never match inside unrelated words such as "footprint".
+// Non-ASCII keywords (e.g. Chinese "验证码") match without space/word-boundary requirements.
+func keywordMatchAt(lower, kw string, pos int) bool {
+	if len(kw) == 0 || pos < 0 || pos+len(kw) > len(lower) {
+		return false
+	}
+	if isASCIIWordChar(kw[0]) && pos > 0 && isASCIIWordChar(lower[pos-1]) {
+		return false
+	}
+	end := pos + len(kw)
+	if isASCIIWordChar(kw[len(kw)-1]) && end < len(lower) && isASCIIWordChar(lower[end]) {
+		return false
+	}
+	return true
+}
+
+func containsKeyword(lower, kw string) bool {
+	idx := 0
+	for {
+		pos := strings.Index(lower[idx:], kw)
+		if pos < 0 {
+			return false
+		}
+		abs := idx + pos
+		if keywordMatchAt(lower, kw, abs) {
+			return true
+		}
+		idx = abs + 1
+	}
+}
+
+func hasStrongOTPKeywordNearCode(text, code string, maxDist int) bool {
+	if code == "" {
+		return false
+	}
+	sanitized := stripNoiseForExtraction(text)
+	lower := strings.ToLower(sanitized)
+	lowerCode := strings.ToLower(code)
+
+	var codePositions []int
+	search := 0
+	for {
+		pos := strings.Index(lower[search:], lowerCode)
+		if pos < 0 {
+			break
+		}
+		codePositions = append(codePositions, search+pos)
+		search += pos + len(lowerCode)
+	}
+	if len(codePositions) == 0 {
+		return false
+	}
+
+	for _, kw := range strongOTPKeywords {
+		idx := 0
+		for {
+			pos := strings.Index(lower[idx:], kw)
+			if pos < 0 {
+				break
+			}
+			kwPos := idx + pos
+			if !keywordMatchAt(lower, kw, kwPos) {
+				idx = kwPos + 1
+				continue
+			}
+			for _, cp := range codePositions {
+				d := cp - kwPos
+				if d < 0 {
+					d = -d
+				}
+				if d <= maxDist {
+					return true
+				}
+			}
+			idx = kwPos + len(kw)
+		}
+	}
+	return false
+}
+
+func hasNonOTPDisqualifier(text string) bool {
+	lower := strings.ToLower(text)
+	for _, kw := range nonOTPDisqualifiers {
+		if containsKeyword(lower, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func scoreBestCandidate(text string) string {
@@ -184,8 +332,13 @@ func scoreBestCandidate(text string) string {
 			if pos < 0 {
 				break
 			}
-			kwPositions = append(kwPositions, idx+pos)
-			idx += pos + len(kw)
+			kwPos := idx + pos
+			if !keywordMatchAt(lower, kw, kwPos) {
+				idx = kwPos + 1
+				continue
+			}
+			kwPositions = append(kwPositions, kwPos)
+			idx = kwPos + len(kw)
 		}
 	}
 	if len(kwPositions) == 0 {
@@ -268,7 +421,7 @@ func stripNoiseForExtraction(text string) string {
 func hasOTPContext(text string) bool {
 	lower := strings.ToLower(text)
 	for _, kw := range contextKeywords {
-		if strings.Contains(lower, kw) {
+		if containsKeyword(lower, kw) {
 			return true
 		}
 	}

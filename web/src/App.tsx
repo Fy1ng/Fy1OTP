@@ -37,12 +37,12 @@ import type {
 type Tab = 'otps' | 'accounts' | 'pairing' | 'settings';
 type ConnState = 'connecting' | 'connected' | 'disconnected' | 'auth_required';
 
-function stateLabel(st?: WorkerState): { text: string; cls: string } {
+function stateLabel(st?: WorkerState, mode?: string): { text: string; cls: string } {
   switch (st) {
     case 'idle':
       return { text: '实时推送 (IDLE)', cls: 'ok' };
     case 'polling':
-      return { text: '轮询监听', cls: 'ok' };
+      return { text: mode === 'gmail_api' ? 'Gmail API 轮询' : '轮询监听', cls: 'ok' };
     case 'connecting':
       return { text: '连接中…', cls: 'blue' };
     case 'reconnecting':
@@ -557,7 +557,10 @@ export function App() {
 
     const needsOAuth = savedAcc.authType !== 'password' && !savedAcc.hasOAuthToken;
     if (needsOAuth) {
-      void openOAuthModal(savedAcc, savedAcc.authType === 'oauth_microsoft');
+      const canAutoStart =
+        savedAcc.authType === 'oauth_microsoft' ||
+        (savedAcc.authType === 'oauth_google' && Boolean(savedAcc.oauthClientId));
+      void openOAuthModal(savedAcc, canAutoStart);
     } else {
       flashNotice('success', editingId ? '邮箱账号已更新并重启监听.' : '邮箱账号已添加并开始监听.');
     }
@@ -606,22 +609,30 @@ export function App() {
   ) {
     const provider = acc.authType === 'oauth_google' ? 'google' : 'microsoft';
     const trimmedCid = customClientId.trim();
+    const trimmedSec = clientSecret.trim();
     if (provider === 'google' && !trimmedCid) {
-      setOAuthErr('Google OAuth 需要填写自行创建的桌面应用 Client ID');
+      setOAuthErr('Google OAuth 需要填写或导入桌面应用 Client ID');
       return;
     }
     setOAuthErr('');
     setOAuthBusy(true);
     try {
+      const patch: Record<string, unknown> = {};
       if (trimmedCid !== (acc.oauthClientId || '')) {
-        await api.updateAccount(acc.id, { oauthClientId: trimmedCid });
+        patch.oauthClientId = trimmedCid;
+      }
+      if (trimmedSec !== '') {
+        patch.oauthClientSecret = trimmedSec;
+      }
+      if (Object.keys(patch).length > 0) {
+        await api.updateAccount(acc.id, patch);
       }
       const flow = await api.startOAuth({
         provider,
         mode,
         accountId: acc.id,
         clientId: trimmedCid || undefined,
-        clientSecret: clientSecret.trim() || undefined,
+        clientSecret: trimmedSec || undefined,
       });
       setOAuthFlow(flow);
     } catch (err) {
@@ -641,7 +652,7 @@ export function App() {
     setOAuthCopied(false);
     setOAuthLinkCopied(false);
     setOAuthErr('');
-    if (autoStart && acc.authType === 'oauth_microsoft') {
+    if (autoStart) {
       await launchOAuthFlow(acc, defaultMode, acc.oauthClientId || '', '');
     }
   }
@@ -1050,7 +1061,7 @@ export function App() {
               <div className="card">
                 <div className="card-header">
                   <h3 className="card-title">已配置邮箱 ({accounts.length})</h3>
-                  <span className="field-hint">所有邮箱均以只读方式抓取, 绝不改动原邮件的未读状态</span>
+                  <span className="field-hint">默认只读监测不改未读状态; 开启自动已读后仅标记含验证码邮件</span>
                 </div>
                 {accounts.length === 0 ? (
                   <div className="empty-state" style={{ borderStyle: 'solid' }}>
@@ -1063,7 +1074,7 @@ export function App() {
                   </div>
                 ) : (
                   accounts.map((acc) => {
-                    const st = stateLabel(acc.status?.state);
+                    const st = stateLabel(acc.status?.state, acc.status?.mode);
                     const testRes = testResults[acc.id];
                     return (
                       <div key={acc.id} className="account-row">
@@ -1072,6 +1083,12 @@ export function App() {
                             <ProviderLogo provider={acc.provider} size={22} />
                             <span>{acc.name}</span>
                             <span className={`pill ${st.cls}`}>{st.text}</span>
+                            {acc.markReadMode === 'on_extract' && (
+                              <span className="pill blue">提取后已读</span>
+                            )}
+                            {acc.markReadMode === 'on_used' && (
+                              <span className="pill blue">使用后已读</span>
+                            )}
                             {acc.authType !== 'password' && (
                               <span className={`pill ${acc.hasOAuthToken ? 'ok' : 'warn'}`}>
                                 {acc.hasOAuthToken ? 'OAuth 已授权' : '待 OAuth 授权'}
@@ -1079,7 +1096,10 @@ export function App() {
                             )}
                           </div>
                           <div className="account-sub" translate="no">
-                            {acc.email} · {acc.imapHost}:{acc.imapPort}
+                            {acc.email} ·{' '}
+                            {acc.authType === 'oauth_google'
+                              ? 'Gmail REST API'
+                              : `${acc.imapHost}:${acc.imapPort}`}
                             {acc.proxyUrl ? ` · 代理: ${acc.proxyUrl}` : ''}
                           </div>
                           {acc.status?.lastError && (
@@ -1099,7 +1119,13 @@ export function App() {
                             <button
                               type="button"
                               className="btn btn-primary"
-                              onClick={() => void openOAuthModal(acc, acc.authType === 'oauth_microsoft')}
+                              onClick={() =>
+                                void openOAuthModal(
+                                  acc,
+                                  acc.authType === 'oauth_microsoft' ||
+                                    (acc.authType === 'oauth_google' && Boolean(acc.oauthClientId))
+                                )
+                              }
                             >
                               {acc.hasOAuthToken ? '重新授权' : 'OAuth 授权'}
                             </button>
@@ -1514,10 +1540,13 @@ export function App() {
                   />
                 </div>
                 <div className="field full">
-                  <label htmlFor="oa-csec">Client Secret (部分 Google 客户端需要)</label>
+                  <label htmlFor="oa-csec">
+                    Client Secret {oauthAccount.hasOAuthClientSecret ? '(已加密保存, 留空使用已保存密钥)' : '(Google 桌面应用必填)'}
+                  </label>
                   <input
                     id="oa-csec"
                     type="password"
+                    placeholder={oauthAccount.hasOAuthClientSecret ? '已加密保存, 留空保持不变' : '粘贴桌面应用 Client Secret'}
                     value={oauthClientSecret}
                     onChange={(e) => setOAuthClientSecret(e.target.value)}
                   />

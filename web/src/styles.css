@@ -368,6 +368,20 @@ a:focus-visible {
   white-space: nowrap;
 }
 
+.google-import-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.google-import-ok {
+  font-size: 12px;
+  color: var(--success);
+  font-weight: 500;
+}
+
 .otp-list {
   display: flex;
   flex-direction: column;

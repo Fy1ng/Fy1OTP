@@ -94,25 +94,46 @@ func (c *cursorState) isSeen(uid imap.UID) bool {
 	return ok
 }
 
-// Worker owns the IMAP connection for a single account exclusively on one goroutine.
+// Worker owns the mail transport for a single account exclusively on one goroutine.
 type Worker struct {
 	mgr     *Manager
 	account config.EmailAccount
 
-	wakeCh chan struct{}
-	cancel context.CancelFunc
-	doneCh chan struct{}
+	wakeCh     chan struct{}
+	markReadCh chan otp.MailRef
+	cancel     context.CancelFunc
+	doneCh     chan struct{}
 
-	cursor cursorState
+	cursor           cursorState
+	selectedReadOnly bool
+	gmailCursor      gmailCursorState
 }
 
 func newWorker(mgr *Manager, acc config.EmailAccount) *Worker {
 	return &Worker{
-		mgr:     mgr,
-		account: acc,
-		wakeCh:  make(chan struct{}, 1),
-		doneCh:  make(chan struct{}),
+		mgr:        mgr,
+		account:    acc,
+		wakeCh:     make(chan struct{}, 1),
+		markReadCh: make(chan otp.MailRef, 32),
+		doneCh:     make(chan struct{}),
 	}
+}
+
+func (w *Worker) enqueueMarkRead(ref otp.MailRef) bool {
+	select {
+	case w.markReadCh <- ref:
+		w.triggerCheck()
+		return true
+	default:
+		return false
+	}
+}
+
+func (w *Worker) effectiveMailbox() string {
+	if strings.TrimSpace(w.account.Mailbox) != "" {
+		return strings.TrimSpace(w.account.Mailbox)
+	}
+	return "INBOX"
 }
 
 func (w *Worker) start(parent context.Context) {
@@ -203,6 +224,10 @@ func (w *Worker) run(ctx context.Context) {
 }
 
 func (w *Worker) runSession(ctx context.Context) (isAuthError bool, err error) {
+	if w.account.AuthType == config.AuthOAuthGoogle {
+		return w.runGmailSession(ctx)
+	}
+
 	// Acquire global dial semaphore so mass network recovery never stampedes.
 	if err := w.mgr.acquireDial(ctx); err != nil {
 		return false, err
@@ -218,21 +243,20 @@ func (w *Worker) runSession(ctx context.Context) (isAuthError bool, err error) {
 		_ = conn.Close()
 	}()
 
-	mailbox := w.account.Mailbox
-	if mailbox == "" {
-		mailbox = "INBOX"
-	}
-	// Protocol-level read-only EXAMINE guarantees unread flags are never mutated.
-	sel, err := client.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait()
+	mailbox := w.effectiveMailbox()
+	readOnly := config.NormalizeMarkReadMode(w.account.MarkReadMode) == config.MarkReadOff
+	sel, err := client.Select(mailbox, &imap.SelectOptions{ReadOnly: readOnly}).Wait()
 	if err != nil {
-		return isIMAPAuthFailure(err), fmt.Errorf("examine %s: %w", mailbox, err)
+		return isIMAPAuthFailure(err), fmt.Errorf("select %s: %w", mailbox, err)
 	}
+	w.selectedReadOnly = readOnly || sel.ReadOnly
 
 	// Only apply bounded startup catch-up on initial connect (or UIDVALIDITY change inside syncMailbox).
 	// Normal reconnects keep existing monotonic cursor and sync ALL valid messages received while offline.
 	if err := w.syncMailbox(ctx, client, sel, !w.cursor.initialized); err != nil {
 		return false, err
 	}
+	w.drainIMAPMarkRead(client)
 
 	supportsIdle := client.Caps().Has(imap.CapIdle) || client.Caps().Has(imap.CapIMAP4rev2)
 	if supportsIdle {
@@ -311,7 +335,7 @@ func (w *Worker) connectAndAuth(ctx context.Context) (*imapclient.Client, net.Co
 	// Authenticate using password or OAuth2 XOAUTH2.
 	switch w.account.AuthType {
 	case config.AuthOAuthMicrosoft, config.AuthOAuthGoogle:
-		tok, isAuthErr, err := w.ensureAccessToken(authCtx)
+		tok, isAuthErr, err := w.ensureAccessToken(authCtx, false)
 		if err != nil {
 			cleanupOnErr()
 			return nil, nil, nil, isAuthErr, err
@@ -346,9 +370,9 @@ func (w *Worker) connectAndAuth(ctx context.Context) (*imapclient.Client, net.Co
 	return client, conn, stopWatch, false, nil
 }
 
-func (w *Worker) ensureAccessToken(ctx context.Context) (string, bool, error) {
+func (w *Worker) ensureAccessToken(ctx context.Context, forceRefresh bool) (string, bool, error) {
 	now := time.Now().Unix()
-	if w.account.AccessToken != "" && w.account.TokenExpiry > now+90 {
+	if !forceRefresh && w.account.AccessToken != "" && w.account.TokenExpiry > now+90 {
 		return w.account.AccessToken, false, nil
 	}
 	if w.account.RefreshToken == "" {
@@ -361,8 +385,10 @@ func (w *Worker) ensureAccessToken(ctx context.Context) (string, bool, error) {
 	res, err := w.mgr.oauthMgr.RefreshSingleflight(
 		ctx,
 		w.account.ID,
+		w.account.Version,
 		provider,
 		w.account.OAuthClientID,
+		w.account.OAuthClientSecret,
 		w.account.RefreshToken,
 		w.effectiveProxy(),
 	)
@@ -370,8 +396,12 @@ func (w *Worker) ensureAccessToken(ctx context.Context) (string, bool, error) {
 		return "", oauth.IsAuthPermanentError(err), err
 	}
 	// Commit refreshed token with version guard so a stale worker never overwrites updated config.
-	if _, err := w.mgr.cfgStore.UpdateAccountTokens(w.account.ID, w.account.Version, res.AccessToken, res.RefreshToken, res.ExpiresAt, false); err != nil {
+	committed, err := w.mgr.cfgStore.UpdateAccountTokens(w.account.ID, w.account.Version, res.AccessToken, res.RefreshToken, res.ExpiresAt, false)
+	if err != nil {
 		return "", false, err
+	}
+	if !committed {
+		return "", false, errors.New("account version superseded during token refresh")
 	}
 	w.account.AccessToken = res.AccessToken
 	w.account.RefreshToken = res.RefreshToken
@@ -393,9 +423,11 @@ func (w *Worker) idleLoop(ctx context.Context, client *imapclient.Client, mailbo
 			return ctx.Err()
 		}
 
-		// Drain any already-queued wake signal by syncing before entering IDLE.
+		// Drain any already-queued wake signal or pending mark-read before entering IDLE.
+		w.drainIMAPMarkRead(client)
 		select {
 		case <-w.wakeCh:
+			w.drainIMAPMarkRead(client)
 			if err := w.refreshAndSync(ctx, client, mailbox); err != nil {
 				return err
 			}
@@ -444,9 +476,11 @@ func (w *Worker) idleLoop(ctx context.Context, client *imapclient.Client, mailbo
 			}
 		}
 
+		w.drainIMAPMarkRead(client)
 		if err := w.refreshAndSync(ctx, client, mailbox); err != nil {
 			return err
 		}
+		w.drainIMAPMarkRead(client)
 	}
 }
 
@@ -454,14 +488,17 @@ func (w *Worker) pollLoop(ctx context.Context, client *imapclient.Client, mailbo
 	ticker := time.NewTicker(pollFallbackInterval)
 	defer ticker.Stop()
 	for {
+		w.drainIMAPMarkRead(client)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-w.wakeCh:
+			w.drainIMAPMarkRead(client)
 			if err := w.refreshAndSync(ctx, client, mailbox); err != nil {
 				return err
 			}
 		case <-ticker.C:
+			w.drainIMAPMarkRead(client)
 			if err := w.refreshAndSync(ctx, client, mailbox); err != nil {
 				return err
 			}
@@ -470,12 +507,52 @@ func (w *Worker) pollLoop(ctx context.Context, client *imapclient.Client, mailbo
 }
 
 func (w *Worker) refreshAndSync(ctx context.Context, client *imapclient.Client, mailbox string) error {
-	// Refresh mailbox state read-only to discover new UIDs cleanly.
-	sel, err := client.Select(mailbox, &imap.SelectOptions{ReadOnly: true}).Wait()
+	// Refresh mailbox state using the same read-only/read-write mode as initial selection.
+	readOnly := config.NormalizeMarkReadMode(w.account.MarkReadMode) == config.MarkReadOff
+	sel, err := client.Select(mailbox, &imap.SelectOptions{ReadOnly: readOnly}).Wait()
 	if err != nil {
-		return fmt.Errorf("re-examine %s: %w", mailbox, err)
+		return fmt.Errorf("re-select %s: %w", mailbox, err)
 	}
+	w.selectedReadOnly = readOnly || sel.ReadOnly
 	return w.syncMailbox(ctx, client, sel, false)
+}
+
+func (w *Worker) drainIMAPMarkRead(client *imapclient.Client) {
+	for {
+		select {
+		case ref := <-w.markReadCh:
+			if ref.AccountID != w.account.ID || ref.AccountVersion != w.account.Version || ref.Transport != "imap" {
+				continue
+			}
+			if config.NormalizeMarkReadMode(w.account.MarkReadMode) != config.MarkReadOnUsed {
+				continue
+			}
+			w.markIMAPUIDRead(client, ref.Mailbox, ref.UIDValidity, imap.UID(ref.IMAPUID))
+		default:
+			return
+		}
+	}
+}
+
+func (w *Worker) markIMAPUIDRead(client *imapclient.Client, mailbox string, uidValidity uint32, uid imap.UID) {
+	if uid == 0 || uidValidity == 0 || w.selectedReadOnly {
+		return
+	}
+	if config.NormalizeMarkReadMode(w.account.MarkReadMode) == config.MarkReadOff {
+		return
+	}
+	if mailbox != w.effectiveMailbox() || w.cursor.uidValidity != uidValidity {
+		return
+	}
+	_ = client.Store(
+		imap.UIDSetNum(uid),
+		&imap.StoreFlags{
+			Op:     imap.StoreFlagsAdd,
+			Silent: true,
+			Flags:  []imap.Flag{imap.FlagSeen},
+		},
+		nil,
+	).Close()
 }
 
 func (w *Worker) syncMailbox(ctx context.Context, client *imapclient.Client, sel *imap.SelectData, isStartup bool) error {
@@ -627,9 +704,23 @@ func (w *Worker) fetchAndIngestOne(client *imapclient.Client, uid imap.UID, rfcS
 	if label == "" {
 		label = w.account.Email
 	}
-	dedupeKey := fmt.Sprintf("email:%s:%d:%d", w.account.ID, w.cursor.uidValidity, uid)
+	mailbox := w.effectiveMailbox()
+	dedupeKey := fmt.Sprintf("email:%s:%s:%d:%d", w.account.ID, mailbox, w.cursor.uidValidity, uid)
+	var mailRef *otp.MailRef
+	// Only attach MailRef for high-confidence OTP emails so neither on_extract nor on_used
+	// can ever mark promotional/order/non-OTP emails as read.
+	if res.AutoMarkEligible {
+		mailRef = &otp.MailRef{
+			AccountID:      w.account.ID,
+			AccountVersion: w.account.Version,
+			Transport:      "imap",
+			Mailbox:        mailbox,
+			UIDValidity:    w.cursor.uidValidity,
+			IMAPUID:        uint32(uid),
+		}
+	}
 
-	w.mgr.onOTPIngested(otp.IngestRequest{
+	addRes := w.mgr.onOTPIngested(otp.IngestRequest{
 		DedupeKey:       dedupeKey,
 		Code:            res.Code,
 		Channel:         "email",
@@ -641,11 +732,17 @@ func (w *Worker) fetchAndIngestOne(client *imapclient.Client, uid imap.UID, rfcS
 		Redacted:        false,
 		SourceTimestamp: srcTime,
 		AgeSeconds:      ageSec,
+		MailRef:         mailRef,
 	})
+
+	if addRes.Accepted && !addRes.Duplicate && res.AutoMarkEligible &&
+		config.NormalizeMarkReadMode(w.account.MarkReadMode) == config.MarkReadOnExtract {
+		w.markIMAPUIDRead(client, mailbox, w.cursor.uidValidity, uid)
+	}
 	return nil
 }
 
-// TestConnection performs a one-shot read-only dial + auth + EXAMINE check for UI diagnostics.
+// TestConnection performs a one-shot read-only dial + auth + EXAMINE (or Gmail profile) check for UI diagnostics.
 func TestConnection(ctx context.Context, acc config.EmailAccount, globalProxy string, oauthMgr *oauth.Manager, cfgStore *config.Store) (string, error) {
 	testCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
@@ -653,6 +750,10 @@ func TestConnection(ctx context.Context, acc config.EmailAccount, globalProxy st
 	proxyURL := strings.TrimSpace(acc.ProxyURL)
 	if proxyURL == "" {
 		proxyURL = strings.TrimSpace(globalProxy)
+	}
+
+	if acc.AuthType == config.AuthOAuthGoogle {
+		return testGmailConnection(testCtx, acc, proxyURL, oauthMgr, cfgStore)
 	}
 
 	client, conn, err := DialIMAP(testCtx, acc.IMAPHost, acc.IMAPPort, acc.UseTLS, proxyURL, &imapclient.Options{
@@ -688,7 +789,7 @@ func TestConnection(ctx context.Context, acc config.EmailAccount, globalProxy st
 			if acc.AuthType == config.AuthOAuthGoogle {
 				provider = oauth.ProviderGoogle
 			}
-			refreshed, err := oauthMgr.RefreshSingleflight(testCtx, acc.ID, provider, acc.OAuthClientID, acc.RefreshToken, proxyURL)
+			refreshed, err := oauthMgr.RefreshSingleflight(testCtx, acc.ID, acc.Version, provider, acc.OAuthClientID, acc.OAuthClientSecret, acc.RefreshToken, proxyURL)
 			if err != nil {
 				return "", fmt.Errorf("OAuth refresh failed: %w", err)
 			}

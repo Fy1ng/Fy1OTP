@@ -90,15 +90,17 @@ type fakeIMAPMsg struct {
 }
 
 type fakeIMAPServer struct {
-	ln           net.Listener
-	mu           sync.Mutex
-	uidValidity  uint32
-	msgs         []*fakeIMAPMsg
-	usedExamine  bool
-	usedSelectRW bool
-	usedPeek     bool
-	usedNonPeek  bool
-	idleConn     net.Conn
+	ln                  net.Listener
+	mu                  sync.Mutex
+	uidValidity         uint32
+	msgs                []*fakeIMAPMsg
+	usedExamine         bool
+	usedSelectRW        bool
+	usedPeek            bool
+	usedNonPeek         bool
+	serverForceReadOnly bool
+	storedSeenUIDs      []uint32
+	idleConn            net.Conn
 }
 
 func startFakeIMAPServer(t *testing.T, initial []*fakeIMAPMsg) *fakeIMAPServer {
@@ -207,8 +209,11 @@ func (s *fakeIMAPServer) handleConn(conn net.Conn) {
 			_, _ = fmt.Fprintf(conn, "* %d EXISTS\r\n", cnt)
 			_, _ = fmt.Fprintf(conn, "* OK [UIDVALIDITY %d] UIDs valid\r\n", uv)
 			_, _ = fmt.Fprintf(conn, "* OK [UIDNEXT %d] Predicted next UID\r\n", nextUID)
-			if cmd == "EXAMINE" {
-				_, _ = fmt.Fprintf(conn, "%s OK [READ-ONLY] EXAMINE completed\r\n", tag)
+			s.mu.Lock()
+			forceRO := s.serverForceReadOnly
+			s.mu.Unlock()
+			if cmd == "EXAMINE" || forceRO {
+				_, _ = fmt.Fprintf(conn, "%s OK [READ-ONLY] %s completed\r\n", tag, cmd)
 			} else {
 				_, _ = fmt.Fprintf(conn, "%s OK [READ-WRITE] SELECT completed\r\n", tag)
 			}
@@ -220,10 +225,12 @@ func (s *fakeIMAPServer) handleConn(conn net.Conn) {
 			idleTag = tag
 			_, _ = fmt.Fprint(conn, "+ idling\r\n")
 		case "UID":
-			// UID FETCH <set> (...)
+			// UID FETCH <set> (...) or UID STORE <set> +FLAGS.SILENT (\Seen)
 			sub := strings.SplitN(args, " ", 3)
 			if len(sub) >= 3 && strings.EqualFold(sub[0], "FETCH") {
 				s.handleFetch(conn, tag, true, sub[1], sub[2])
+			} else if len(sub) >= 3 && strings.EqualFold(sub[0], "STORE") {
+				s.handleUIDStore(conn, tag, sub[1], sub[2])
 			} else {
 				_, _ = fmt.Fprintf(conn, "%s OK\r\n", tag)
 			}
@@ -296,6 +303,21 @@ func (s *fakeIMAPServer) handleFetch(conn net.Conn, tag string, byUID bool, setS
 	_, _ = fmt.Fprintf(conn, "%s OK FETCH completed\r\n", tag)
 }
 
+func (s *fakeIMAPServer) handleUIDStore(conn net.Conn, tag, setStr, args string) {
+	upper := strings.ToUpper(args)
+	if strings.Contains(upper, "\\SEEN") {
+		s.mu.Lock()
+		for _, m := range s.msgs {
+			if matchSet(setStr, m.uid) {
+				m.seen = true
+				s.storedSeenUIDs = append(s.storedSeenUIDs, m.uid)
+			}
+		}
+		s.mu.Unlock()
+	}
+	_, _ = fmt.Fprintf(conn, "%s OK STORE completed\r\n", tag)
+}
+
 func matchSet(setStr string, num uint32) bool {
 	for _, part := range strings.Split(setStr, ",") {
 		if strings.Contains(part, ":") {
@@ -365,9 +387,10 @@ func TestWorkerRealTimeIDLEAndReadOnlyGuarantee(t *testing.T) {
 		cfgStore,
 		otpStore,
 		nil,
-		func(req otp.IngestRequest) {
-			otpStore.Add(req)
+		func(req otp.IngestRequest) otp.AddResult {
+			res := otpStore.Add(req)
 			gotCh <- req
+			return res
 		},
 		func(st AccountStatus) {
 			if st.State == StateIdle {
@@ -696,5 +719,312 @@ func TestGreetingWaitRespectsContextCancel(t *testing.T) {
 		t.Fatalf("greeting wait did not abort promptly on context cancel: elapsed=%v", time.Since(start))
 	}
 }
+
+func TestIMAPMarkReadModesAndNonOTPSafety(t *testing.T) {
+	t.Run("on_extract marks ONLY authentic OTP UID and keeps promo & normal emails unseen", func(t *testing.T) {
+		fakeSrv := startFakeIMAPServer(t, nil)
+		dir := t.TempDir()
+		t.Setenv("FY1OTP_MASTER_KEY", "mr-extract-key")
+		cfgStore, err := config.OpenStore(dir)
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		_, err = cfgStore.Update(func(c *config.ServerConfig) error {
+			c.Accounts = []config.EmailAccount{{
+				ID:           "acc_mr_ext",
+				Version:      1,
+				Name:         "QQ Test",
+				Email:        "u@qq.com",
+				IMAPHost:     "127.0.0.1",
+				IMAPPort:     fakeSrv.port(),
+				UseTLS:       false,
+				AuthType:     config.AuthPassword,
+				Password:     "pw",
+				Mailbox:      "INBOX",
+				MarkReadMode: config.MarkReadOnExtract,
+				Enabled:      true,
+			}}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+
+		otpStore := otp.NewStore(300, nil)
+		defer otpStore.Close()
+		idleReady := make(chan struct{}, 1)
+		gotCh := make(chan otp.Entry, 4)
+		mgr := NewManager(cfgStore, otpStore, nil, func(req otp.IngestRequest) otp.AddResult {
+			res := otpStore.Add(req)
+			if res.Accepted && !res.Duplicate {
+				gotCh <- res.Entry
+			}
+			return res
+		}, func(st AccountStatus) {
+			if st.State == StateIdle {
+				select {
+				case idleReady <- struct{}{}:
+				default:
+				}
+			}
+		})
+		mgr.SyncFromConfig()
+		defer mgr.Stop()
+
+		select {
+		case <-idleReady:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("did not enter IDLE")
+		}
+
+		now := time.Now().UTC()
+		// UID 101: ordinary email (no code)
+		fakeSrv.pushNewMessage(&fakeIMAPMsg{
+			uid:          101,
+			internalDate: now,
+			raw:          "From: Boss <boss@company.com>\r\nSubject: Weekly update\r\n\r\nLet's meet tomorrow.",
+		})
+		// UID 102: promotional discount email (display-only, NOT AutoMarkEligible)
+		fakeSrv.pushNewMessage(&fakeIMAPMsg{
+			uid:          102,
+			internalDate: now,
+			raw:          "From: Deals <deals@shop.example.com>\r\nSubject: Weekend Sale\r\n\r\nUse discount code: 482910 at checkout.",
+		})
+		// UID 103: authentic OTP email
+		fakeSrv.pushNewMessage(&fakeIMAPMsg{
+			uid:          103,
+			internalDate: now,
+			raw:          "From: GitHub <noreply@github.com>\r\nSubject: Verify device\r\n\r\nYour verification code is 739104.",
+		})
+
+		// Wait until UID 103 OTP arrives (promo 102 may also arrive first).
+		deadline := time.After(4 * time.Second)
+		got103 := false
+		for !got103 {
+			select {
+			case e := <-gotCh:
+				if e.Code == "739104" {
+					got103 = true
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for OTP 739104")
+			}
+		}
+		time.Sleep(150 * time.Millisecond)
+
+		fakeSrv.mu.Lock()
+		defer fakeSrv.mu.Unlock()
+		if !fakeSrv.usedSelectRW || !fakeSrv.usedPeek || fakeSrv.usedNonPeek {
+			t.Fatalf("expected SELECT RW + BODY.PEEK only: selectRW=%v peek=%v nonPeek=%v",
+				fakeSrv.usedSelectRW, fakeSrv.usedPeek, fakeSrv.usedNonPeek)
+		}
+		if len(fakeSrv.storedSeenUIDs) != 1 || fakeSrv.storedSeenUIDs[0] != 103 {
+			t.Fatalf("expected ONLY UID 103 marked seen, got %v", fakeSrv.storedSeenUIDs)
+		}
+		for _, m := range fakeSrv.msgs {
+			if m.uid == 103 && !m.seen {
+				t.Fatalf("UID 103 should be seen")
+			}
+			if m.uid != 103 && m.seen {
+				t.Fatalf("non-OTP UID %d was wrongly marked seen!", m.uid)
+			}
+		}
+	})
+
+	t.Run("on_used waits for matching AccountVersion EnqueueMarkRead and wakes IDLE", func(t *testing.T) {
+		fakeSrv := startFakeIMAPServer(t, nil)
+		dir := t.TempDir()
+		t.Setenv("FY1OTP_MASTER_KEY", "mr-used-key")
+		cfgStore, err := config.OpenStore(dir)
+		if err != nil {
+			t.Fatalf("OpenStore: %v", err)
+		}
+		_, err = cfgStore.Update(func(c *config.ServerConfig) error {
+			c.Accounts = []config.EmailAccount{{
+				ID:           "acc_mr_used",
+				Version:      2,
+				Name:         "Outlook Test",
+				Email:        "u@outlook.com",
+				IMAPHost:     "127.0.0.1",
+				IMAPPort:     fakeSrv.port(),
+				UseTLS:       false,
+				AuthType:     config.AuthPassword,
+				Password:     "pw",
+				Mailbox:      "INBOX",
+				MarkReadMode: config.MarkReadOnUsed,
+				Enabled:      true,
+			}}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("Update: %v", err)
+		}
+
+		otpStore := otp.NewStore(300, nil)
+		defer otpStore.Close()
+		idleReady := make(chan struct{}, 1)
+		gotCh := make(chan otp.Entry, 4)
+		mgr := NewManager(cfgStore, otpStore, nil, func(req otp.IngestRequest) otp.AddResult {
+			res := otpStore.Add(req)
+			if res.Accepted && !res.Duplicate {
+				gotCh <- res.Entry
+			}
+			return res
+		}, func(st AccountStatus) {
+			if st.State == StateIdle {
+				select {
+				case idleReady <- struct{}{}:
+				default:
+				}
+			}
+		})
+		mgr.SyncFromConfig()
+		defer mgr.Stop()
+
+		select {
+		case <-idleReady:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("did not enter IDLE")
+		}
+
+		now := time.Now().UTC()
+		// UID 204: promotional / order confirmation emails (not AutoMarkEligible -> must NOT get MailRef in on_used mode!)
+		fakeSrv.pushNewMessage(&fakeIMAPMsg{
+			uid:          204,
+			internalDate: now,
+			raw:          "From: Orders <orders@shop.example.com>\r\nSubject: Receipt\r\n\r\nOrder confirmation: 482910. Thank you for shopping.",
+		})
+		// UID 205: authentic OTP email
+		fakeSrv.pushNewMessage(&fakeIMAPMsg{
+			uid:          205,
+			internalDate: now,
+			raw:          "From: Cloudflare <no-reply@cloudflare.com>\r\nSubject: Verify\r\n\r\nYour verification code is 551199.",
+		})
+
+		var entry otp.Entry
+		var promoEntry *otp.Entry
+		deadlineWait := time.After(3 * time.Second)
+		for entry.Code == "" {
+			select {
+			case e := <-gotCh:
+				if e.Code == "482910" {
+					cp := e
+					promoEntry = &cp
+				}
+				if e.Code == "551199" {
+					entry = e
+				}
+			case <-deadlineWait:
+				t.Fatalf("timed out waiting for OTP")
+			}
+		}
+		if promoEntry != nil && promoEntry.MailRef != nil {
+			t.Fatalf("non-AutoMarkEligible promo email MUST NOT carry MailRef in on_used mode: %+v", promoEntry.MailRef)
+		}
+		if entry.MailRef == nil || entry.MailRef.IMAPUID != 205 || entry.MailRef.AccountVersion != 2 {
+			t.Fatalf("unexpected MailRef: %+v", entry.MailRef)
+		}
+
+		// Must remain unseen BEFORE mark-used!
+		time.Sleep(150 * time.Millisecond)
+		fakeSrv.mu.Lock()
+		beforeCount := len(fakeSrv.storedSeenUIDs)
+		fakeSrv.mu.Unlock()
+		if beforeCount != 0 {
+			t.Fatalf("expected 0 STORE before MarkUsed, got %d", beforeCount)
+		}
+
+		// Stale version EnqueueMarkRead must be rejected!
+		staleRef := *entry.MailRef
+		staleRef.AccountVersion = 1
+		if mgr.EnqueueMarkRead(staleRef) {
+			t.Fatalf("stale AccountVersion should have been rejected")
+		}
+
+		// Valid EnqueueMarkRead wakes IDLE and marks UID 205 seen.
+		if !mgr.EnqueueMarkRead(*entry.MailRef) {
+			t.Fatalf("expected EnqueueMarkRead to accept valid ref")
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			fakeSrv.mu.Lock()
+			done := len(fakeSrv.storedSeenUIDs) == 1 && fakeSrv.storedSeenUIDs[0] == 205
+			fakeSrv.mu.Unlock()
+			if done {
+				return
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for UID 205 to be marked seen after EnqueueMarkRead")
+	})
+
+	t.Run("server read-only downgrade extracts OTP without issuing STORE", func(t *testing.T) {
+		fakeSrv := startFakeIMAPServer(t, nil)
+		fakeSrv.serverForceReadOnly = true
+		dir := t.TempDir()
+		t.Setenv("FY1OTP_MASTER_KEY", "mr-ro-key")
+		cfgStore, _ := config.OpenStore(dir)
+		_, _ = cfgStore.Update(func(c *config.ServerConfig) error {
+			c.Accounts = []config.EmailAccount{{
+				ID:           "acc_mr_ro",
+				Version:      1,
+				Name:         "RO Server",
+				Email:        "u@edu.cn",
+				IMAPHost:     "127.0.0.1",
+				IMAPPort:     fakeSrv.port(),
+				UseTLS:       false,
+				AuthType:     config.AuthPassword,
+				Password:     "pw",
+				Mailbox:      "INBOX",
+				MarkReadMode: config.MarkReadOnExtract,
+				Enabled:      true,
+			}}
+			return nil
+		})
+		otpStore := otp.NewStore(300, nil)
+		defer otpStore.Close()
+		idleReady := make(chan struct{}, 1)
+		gotCh := make(chan otp.Entry, 2)
+		mgr := NewManager(cfgStore, otpStore, nil, func(req otp.IngestRequest) otp.AddResult {
+			res := otpStore.Add(req)
+			if res.Accepted && !res.Duplicate {
+				gotCh <- res.Entry
+			}
+			return res
+		}, func(st AccountStatus) {
+			if st.State == StateIdle {
+				select {
+				case idleReady <- struct{}{}:
+				default:
+				}
+			}
+		})
+		mgr.SyncFromConfig()
+		defer mgr.Stop()
+
+		<-idleReady
+		fakeSrv.pushNewMessage(&fakeIMAPMsg{
+			uid:          301,
+			internalDate: time.Now().UTC(),
+			raw:          "From: SSO <sso@edu.cn>\r\nSubject: 登录验证码\r\n\r\n您的验证码是 908172。",
+		})
+		select {
+		case e := <-gotCh:
+			if e.Code != "908172" {
+				t.Fatalf("unexpected code: %q", e.Code)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for OTP")
+		}
+		time.Sleep(120 * time.Millisecond)
+		fakeSrv.mu.Lock()
+		nStored := len(fakeSrv.storedSeenUIDs)
+		fakeSrv.mu.Unlock()
+		if nStored != 0 {
+			t.Fatalf("expected 0 STORE when server downgraded mailbox to READ-ONLY, got %d", nStored)
+		}
+	})
+}
+
 
 

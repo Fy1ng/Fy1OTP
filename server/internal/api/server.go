@@ -100,8 +100,8 @@ func NewServer(cfgStore *config.Store, opts Options) *Server {
 		cfgStore,
 		otpStore,
 		s.oauthMgr,
-		func(req otp.IngestRequest) {
-			s.ingestAndBroadcast(req)
+		func(req otp.IngestRequest) otp.AddResult {
+			return s.ingestAndBroadcast(req)
 		},
 		func(st mail.AccountStatus) {
 			s.hub.Broadcast(hub.Event{
@@ -446,6 +446,10 @@ func (s *Server) handleMarkOTPUsed(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "otp not found or expired")
 		return
 	}
+	// Enqueue generation-safe mark-read OUTSIDE hub.Publish so Hub/HTTP never block on mail I/O.
+	if changed && entry.MailRef != nil && s.mailMgr != nil {
+		s.mailMgr.EnqueueMarkRead(*entry.MailRef)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"changed": changed,
 		"seq":     seq,
@@ -778,19 +782,22 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 }
 
 type accountUpsertPayload struct {
-	Name          string          `json:"name"`
-	Provider      string          `json:"provider"`
-	Email         string          `json:"email"`
-	IMAPHost      string          `json:"imapHost"`
-	IMAPPort      int             `json:"imapPort"`
-	UseTLS        *bool           `json:"useTls"`
-	AuthType      config.AuthType `json:"authType"`
-	Password      string          `json:"password"`
-	Mailbox       string          `json:"mailbox"`
-	SendIMAPID    *bool           `json:"sendImapId"`
-	ProxyURL      *string         `json:"proxyUrl"`
-	OAuthClientID *string         `json:"oauthClientId"`
-	Enabled       *bool           `json:"enabled"`
+	Name                   string               `json:"name"`
+	Provider               string               `json:"provider"`
+	Email                  string               `json:"email"`
+	IMAPHost               string               `json:"imapHost"`
+	IMAPPort               int                  `json:"imapPort"`
+	UseTLS                 *bool                `json:"useTls"`
+	AuthType               config.AuthType      `json:"authType"`
+	Password               string               `json:"password"`
+	Mailbox                string               `json:"mailbox"`
+	SendIMAPID             *bool                `json:"sendImapId"`
+	ProxyURL               *string              `json:"proxyUrl"`
+	OAuthClientID          *string              `json:"oauthClientId"`
+	OAuthClientSecret      *string              `json:"oauthClientSecret"`
+	ClearOAuthClientSecret bool                 `json:"clearOAuthClientSecret"`
+	MarkReadMode           *config.MarkReadMode `json:"markReadMode"`
+	Enabled                *bool                `json:"enabled"`
 }
 
 func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
@@ -799,7 +806,21 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if strings.TrimSpace(p.Email) == "" || strings.TrimSpace(p.IMAPHost) == "" {
+	authType := p.AuthType
+	if authType == "" {
+		authType = config.AuthPassword
+	}
+	imapHost := strings.TrimSpace(p.IMAPHost)
+	port := p.IMAPPort
+	if authType == config.AuthOAuthGoogle {
+		if imapHost == "" {
+			imapHost = "gmail.googleapis.com"
+		}
+		if port <= 0 {
+			port = 443
+		}
+	}
+	if strings.TrimSpace(p.Email) == "" || (authType != config.AuthOAuthGoogle && imapHost == "") {
 		writeError(w, http.StatusBadRequest, "email and imapHost are required")
 		return
 	}
@@ -812,17 +833,12 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	if p.Enabled != nil {
 		enabled = *p.Enabled
 	}
-	port := p.IMAPPort
 	if port <= 0 {
 		port = 993
 	}
 	mailbox := strings.TrimSpace(p.Mailbox)
 	if mailbox == "" {
 		mailbox = "INBOX"
-	}
-	authType := p.AuthType
-	if authType == "" {
-		authType = config.AuthPassword
 	}
 	// Newly created OAuth accounts have no token yet; stay paused until OAuth completes
 	// (which automatically enables the account) so the worker doesn't flash a spurious auth_error.
@@ -838,26 +854,37 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		proxyURL = strings.TrimSpace(*p.ProxyURL)
 	}
 	oauthCID := ""
-	if p.OAuthClientID != nil {
+	if authType != config.AuthPassword && p.OAuthClientID != nil {
 		oauthCID = strings.TrimSpace(*p.OAuthClientID)
+	}
+	oauthSecret := ""
+	// Strictly bind OAuthClientSecret to Google OAuth accounts only (never persist for Microsoft or Password).
+	if authType == config.AuthOAuthGoogle && p.OAuthClientSecret != nil {
+		oauthSecret = strings.TrimSpace(*p.OAuthClientSecret)
+	}
+	markRead := config.MarkReadOff
+	if p.MarkReadMode != nil {
+		markRead = config.NormalizeMarkReadMode(*p.MarkReadMode)
 	}
 
 	acc := config.EmailAccount{
-		ID:            config.NewAccountID(),
-		Version:       1,
-		Name:          strings.TrimSpace(p.Name),
-		Provider:      strings.TrimSpace(p.Provider),
-		Email:         strings.TrimSpace(p.Email),
-		IMAPHost:      strings.TrimSpace(p.IMAPHost),
-		IMAPPort:      port,
-		UseTLS:        useTLS,
-		AuthType:      authType,
-		Password:      p.Password,
-		Mailbox:       mailbox,
-		SendIMAPID:    sendID,
-		ProxyURL:      proxyURL,
-		OAuthClientID: oauthCID,
-		Enabled:       enabled,
+		ID:                config.NewAccountID(),
+		Version:           1,
+		Name:              strings.TrimSpace(p.Name),
+		Provider:          strings.TrimSpace(p.Provider),
+		Email:             strings.TrimSpace(p.Email),
+		IMAPHost:          imapHost,
+		IMAPPort:          port,
+		UseTLS:            useTLS,
+		AuthType:          authType,
+		Password:          p.Password,
+		Mailbox:           mailbox,
+		SendIMAPID:        sendID,
+		ProxyURL:          proxyURL,
+		OAuthClientID:     oauthCID,
+		OAuthClientSecret: oauthSecret,
+		MarkReadMode:      markRead,
+		Enabled:           enabled,
 	}
 	if acc.Name == "" {
 		acc.Name = acc.Email
@@ -895,14 +922,17 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 				found = true
 				a := &cfg.Accounts[i]
 				a.Version++
+				identityChanged := false
+				clientChanged := false
 				if strings.TrimSpace(p.Name) != "" {
 					a.Name = strings.TrimSpace(p.Name)
 				}
 				if strings.TrimSpace(p.Provider) != "" {
 					a.Provider = strings.TrimSpace(p.Provider)
 				}
-				if strings.TrimSpace(p.Email) != "" {
-					a.Email = strings.TrimSpace(p.Email)
+				if em := strings.TrimSpace(p.Email); em != "" && !strings.EqualFold(em, a.Email) {
+					a.Email = em
+					identityChanged = true
 				}
 				if strings.TrimSpace(p.IMAPHost) != "" {
 					a.IMAPHost = strings.TrimSpace(p.IMAPHost)
@@ -913,12 +943,24 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 				if p.UseTLS != nil {
 					a.UseTLS = *p.UseTLS
 				}
-				if p.AuthType != "" {
+				if p.AuthType != "" && p.AuthType != a.AuthType {
 					a.AuthType = p.AuthType
+					identityChanged = true
+					// Never carry over OAuth credentials across incompatible auth types.
+					if p.OAuthClientID == nil {
+						a.OAuthClientID = ""
+					}
+					if a.AuthType != config.AuthOAuthGoogle || p.OAuthClientSecret == nil {
+						a.OAuthClientSecret = ""
+					}
+				}
+				if a.AuthType == config.AuthOAuthGoogle && strings.TrimSpace(a.IMAPHost) == "" {
+					a.IMAPHost = "gmail.googleapis.com"
 				}
 				if p.Password != "" {
 					a.Password = p.Password
 				}
+				// Preserve configured mailbox/label on partial updates for all transports (including Gmail labels).
 				if strings.TrimSpace(p.Mailbox) != "" {
 					a.Mailbox = strings.TrimSpace(p.Mailbox)
 				}
@@ -928,11 +970,52 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 				if p.ProxyURL != nil {
 					a.ProxyURL = strings.TrimSpace(*p.ProxyURL)
 				}
-				if p.OAuthClientID != nil {
-					a.OAuthClientID = strings.TrimSpace(*p.OAuthClientID)
+				if a.AuthType == config.AuthPassword {
+					a.OAuthClientID = ""
+					a.OAuthClientSecret = ""
+				} else {
+					if p.OAuthClientID != nil {
+						newCID := strings.TrimSpace(*p.OAuthClientID)
+						if newCID != a.OAuthClientID {
+							a.OAuthClientID = newCID
+							clientChanged = true
+							identityChanged = true
+						}
+					}
+					if a.AuthType != config.AuthOAuthGoogle {
+						a.OAuthClientSecret = ""
+					} else if p.ClearOAuthClientSecret {
+						a.OAuthClientSecret = ""
+						identityChanged = true
+					} else if p.OAuthClientSecret != nil && strings.TrimSpace(*p.OAuthClientSecret) != "" {
+						newSec := strings.TrimSpace(*p.OAuthClientSecret)
+						if newSec != a.OAuthClientSecret {
+							a.OAuthClientSecret = newSec
+							identityChanged = true
+						}
+					} else if clientChanged {
+						// Never retain a previous client's secret when OAuthClientID changed.
+						a.OAuthClientSecret = ""
+					}
+				}
+				if p.MarkReadMode != nil {
+					a.MarkReadMode = config.NormalizeMarkReadMode(*p.MarkReadMode)
+				}
+				if identityChanged {
+					a.AccessToken = ""
+					a.RefreshToken = ""
+					a.TokenExpiry = 0
+					if a.AuthType != config.AuthPassword {
+						a.Enabled = false
+					}
 				}
 				if p.Enabled != nil {
-					a.Enabled = *p.Enabled
+					if identityChanged && a.AuthType != config.AuthPassword {
+						// Require fresh OAuth before enabling after identity/client change.
+						a.Enabled = false
+					} else {
+						a.Enabled = *p.Enabled
+					}
 				}
 				updated = *a
 				return nil
@@ -1148,7 +1231,30 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 		for _, a := range cfg.Accounts {
 			if a.ID == req.AccountID {
 				found = true
+				expectedProvider := ""
+				switch a.AuthType {
+				case config.AuthOAuthGoogle:
+					expectedProvider = oauth.ProviderGoogle
+				case config.AuthOAuthMicrosoft:
+					expectedProvider = oauth.ProviderMicrosoft
+				}
+				if expectedProvider == "" || !strings.EqualFold(strings.TrimSpace(req.Provider), expectedProvider) {
+					writeError(w, http.StatusBadRequest, "账号认证方式与请求的 OAuth 提供商不匹配")
+					return
+				}
 				req.AccountVersion = a.Version
+				if strings.TrimSpace(req.ClientID) == "" && a.OAuthClientID != "" {
+					req.ClientID = a.OAuthClientID
+				}
+				if expectedProvider == oauth.ProviderGoogle {
+					if strings.TrimSpace(req.ClientSecret) == "" &&
+						a.OAuthClientSecret != "" &&
+						strings.TrimSpace(req.ClientID) == strings.TrimSpace(a.OAuthClientID) {
+						req.ClientSecret = a.OAuthClientSecret
+					}
+				} else {
+					req.ClientSecret = ""
+				}
 				if req.ProxyURL == "" && a.ProxyURL != "" {
 					req.ProxyURL = a.ProxyURL
 				}

@@ -21,7 +21,7 @@ type Manager struct {
 	otpStore *otp.Store
 	oauthMgr *oauth.Manager
 
-	onOTP    func(otp.IngestRequest)
+	onOTP    func(otp.IngestRequest) otp.AddResult
 	onStatus func(AccountStatus)
 
 	dialSem  chan struct{}
@@ -35,7 +35,7 @@ func NewManager(
 	cfgStore *config.Store,
 	otpStore *otp.Store,
 	oauthMgr *oauth.Manager,
-	onOTP func(otp.IngestRequest),
+	onOTP func(otp.IngestRequest) otp.AddResult,
 	onStatus func(AccountStatus),
 ) *Manager {
 	return &Manager{
@@ -124,6 +124,34 @@ func (m *Manager) CheckNow(accountID string) bool {
 	}
 	w.triggerCheck()
 	return true
+}
+
+// EnqueueMarkRead schedules a generation-checked, non-blocking mark-read for an OTP email
+// when the account is configured for MarkReadOnUsed. Never blocks HTTP/Hub callers.
+func (m *Manager) EnqueueMarkRead(ref otp.MailRef) bool {
+	if ref.AccountID == "" {
+		return false
+	}
+	m.mu.Lock()
+	w, ok := m.workers[ref.AccountID]
+	m.mu.Unlock()
+	if !ok {
+		return false
+	}
+	if w.account.Version != ref.AccountVersion {
+		return false
+	}
+	if config.NormalizeMarkReadMode(w.account.MarkReadMode) != config.MarkReadOnUsed {
+		return false
+	}
+	expectedTransport := "imap"
+	if w.account.AuthType == config.AuthOAuthGoogle {
+		expectedTransport = "gmail_rest"
+	}
+	if ref.Transport != expectedTransport {
+		return false
+	}
+	return w.enqueueMarkRead(ref)
 }
 
 // Statuses returns a snapshot of all account statuses.
@@ -223,8 +251,9 @@ func (m *Manager) markSynced(accountID string) {
 	}
 }
 
-func (m *Manager) onOTPIngested(req otp.IngestRequest) {
+func (m *Manager) onOTPIngested(req otp.IngestRequest) otp.AddResult {
 	if m.onOTP != nil {
-		m.onOTP(req)
+		return m.onOTP(req)
 	}
+	return otp.AddResult{}
 }
