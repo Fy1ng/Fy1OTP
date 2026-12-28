@@ -12,7 +12,7 @@
         <img src="icons/icon128.png" alt="" width="36" height="36" class="logo" />
         <div>
           <h1>Fy1OTP 浏览器扩展设置</h1>
-          <p class="subtitle">连接本机桌面端或局域网 / Tailscale 私有化服务, 配置 1Password 风格下拉与自动填入策略.</p>
+          <p class="subtitle">连接本机桌面端或局域网 / Tailscale 私有化服务, 配置 1Password 风格下拉与自动填入策略, 所有修改自动保存.</p>
         </div>
       </header>
 
@@ -21,7 +21,7 @@
         <div class="field">
           <label for="server-url">Fy1OTP 服务地址</label>
           <input id="server-url" type="url" placeholder="http://127.0.0.1:18492" translate="no" />
-          <span class="hint">默认连接本机桌面端 (127.0.0.1:18492). 若填写远程域名, 必须使用 https:// 加密连接并在保存时授予访问权限.</span>
+          <span class="hint">默认连接本机桌面端 (127.0.0.1:18492). 若填写远程域名, 必须使用 https:// 加密连接并授予访问权限.</span>
         </div>
 
         <div class="field">
@@ -132,10 +132,6 @@
         </div>
 
         <div id="form-banner" class="banner" role="alert" hidden></div>
-
-        <div class="footer-actions">
-          <button id="btn-save" type="submit" class="btn btn-primary">保存设置</button>
-        </div>
       </form>
     </main>
 

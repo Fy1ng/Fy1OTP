@@ -111,7 +111,7 @@ describe('wireSpamAutofillConfirmation modal interaction', () => {
     cleanup = null;
   });
 
-  function setup(onConfirmed = vi.fn()) {
+  function setup(onConfirmed = vi.fn(), onDisabled = vi.fn()) {
     const checkbox = document.getElementById('allow-spam-autofill') as HTMLInputElement;
     const dialog = document.getElementById('spam-confirm-dialog') as HTMLDialogElement;
     const cancelBtn = document.getElementById('btn-spam-cancel') as HTMLButtonElement;
@@ -122,8 +122,9 @@ describe('wireSpamAutofillConfirmation modal interaction', () => {
       cancelBtn,
       confirmBtn,
       onConfirmed,
+      onDisabled,
     });
-    return { checkbox, dialog, cancelBtn, confirmBtn, onConfirmed };
+    return { checkbox, dialog, cancelBtn, confirmBtn, onConfirmed, onDisabled };
   }
 
   function triggerUserCheck(checkbox: HTMLInputElement) {
@@ -175,7 +176,7 @@ describe('wireSpamAutofillConfirmation modal interaction', () => {
   });
 
   it('enables checkbox after explicit confirmation and disables immediately without prompting', () => {
-    const { checkbox, dialog, confirmBtn, onConfirmed } = setup();
+    const { checkbox, dialog, confirmBtn, onConfirmed, onDisabled } = setup();
 
     triggerUserCheck(checkbox);
     confirmBtn.click();
@@ -184,12 +185,14 @@ describe('wireSpamAutofillConfirmation modal interaction', () => {
     expect(dialog.open || dialog.hasAttribute('open')).toBe(false);
     expect(document.activeElement).toBe(checkbox);
     expect(onConfirmed).toHaveBeenCalledTimes(1);
+    expect(onDisabled).not.toHaveBeenCalled();
 
-    // Disabling does NOT open confirmation dialog.
+    // Disabling does NOT open confirmation dialog and invokes onDisabled for auto-save.
     triggerUserUncheck(checkbox);
     expect(checkbox.checked).toBe(false);
     expect(dialog.open || dialog.hasAttribute('open')).toBe(false);
     expect(onConfirmed).toHaveBeenCalledTimes(1);
+    expect(onDisabled).toHaveBeenCalledTimes(1);
   });
 
   it('does not open dialog on programmatic state hydration', () => {

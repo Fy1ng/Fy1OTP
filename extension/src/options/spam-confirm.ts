@@ -4,6 +4,7 @@ export interface SpamConfirmElements {
   cancelBtn: HTMLButtonElement;
   confirmBtn: HTMLButtonElement;
   onConfirmed?: () => void;
+  onDisabled?: () => void;
 }
 
 /**
@@ -14,7 +15,7 @@ export interface SpamConfirmElements {
  * and returns focus cleanly to the checkbox.
  */
 export function wireSpamAutofillConfirmation(els: SpamConfirmElements): () => void {
-  const { checkbox, dialog, cancelBtn, confirmBtn, onConfirmed } = els;
+  const { checkbox, dialog, cancelBtn, confirmBtn, onConfirmed, onDisabled } = els;
   let pendingConfirm = false;
 
   const isOpen = (): boolean => dialog.open || dialog.hasAttribute('open');
@@ -48,6 +49,7 @@ export function wireSpamAutofillConfirmation(els: SpamConfirmElements): () => vo
   const onCheckboxChange = (): void => {
     if (!checkbox.checked) {
       // Turning OFF requires no confirmation.
+      onDisabled?.();
       return;
     }
     // Revert immediately until user explicitly confirms inside the dialog.

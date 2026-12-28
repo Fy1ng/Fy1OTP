@@ -230,11 +230,6 @@ async function switchMode(mode: AutofillMode): Promise<void> {
     type: 'UI_SAVE_SETTINGS',
     settings: { ...currentState.settings, autofillMode: mode },
   });
-  const modeLabel: Record<AutofillMode, string> = {
-    dropdown: '下拉确认填入',
-    auto: '零确认自动填入',
-  };
-  showToast(`已切换为「${modeLabel[mode]}」`);
   await refresh();
 }
 
@@ -249,7 +244,6 @@ btnToggleSite.addEventListener('click', async () => {
     host: currentState.activeTabHost,
     disabled: nextDisabled,
   });
-  showToast(nextDisabled ? `已暂停在 ${currentState.activeTabHost} 弹出` : `已恢复 ${currentState.activeTabHost}`);
   await refresh();
 });
 

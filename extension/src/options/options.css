@@ -166,17 +166,15 @@ h2 {
   padding: 9px 12px;
   border-radius: 8px;
   font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .banner[hidden] { display: none; }
 .banner.ok { background: var(--success-bg); color: var(--success); }
 .banner.err { background: var(--danger-bg); color: var(--danger); }
-
-.footer-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  padding-top: 4px;
-}
 
 .btn {
   border: 1px solid var(--border-strong);
@@ -189,8 +187,6 @@ h2 {
   transition: background-color 120ms, border-color 120ms;
 }
 .btn:hover { background: var(--surface-subtle); }
-.btn-primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
-.btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 .btn-warn { background: #b45309; border-color: #b45309; color: #ffffff; }
 .btn-warn:hover { background: #92400e; border-color: #92400e; }
 

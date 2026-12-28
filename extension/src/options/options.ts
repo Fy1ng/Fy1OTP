@@ -1,11 +1,12 @@
 import { parseAndValidateServerUrl } from '../shared/domain';
-import type {
-  AutofillMode,
-  ExtensionSettings,
-  PopupStateResponse,
-  TestConnectionResponse,
-  TriggerPosition,
-  TrustedUIToSWMessage,
+import {
+  DEFAULT_SETTINGS,
+  type AutofillMode,
+  type ExtensionSettings,
+  type PopupStateResponse,
+  type TestConnectionResponse,
+  type TriggerPosition,
+  type TrustedUIToSWMessage,
 } from '../shared/types';
 import { wireSpamAutofillConfirmation } from './spam-confirm';
 
@@ -28,6 +29,11 @@ const disabledHostsText = document.getElementById('disabled-hosts') as HTMLTextA
 const trustedOriginsText = document.getElementById('trusted-origins') as HTMLTextAreaElement;
 const formBanner = document.getElementById('form-banner') as HTMLDivElement;
 
+let initialized = false;
+let lastSavedSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
+let saveChain: Promise<void> = Promise.resolve();
+let textDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
 function getSelectedMode(): AutofillMode {
   const checked = form.querySelector<HTMLInputElement>('input[name="autofillMode"]:checked');
   return checked?.value === 'auto' ? 'auto' : 'dropdown';
@@ -48,9 +54,25 @@ function updateModeVisibility(): void {
       : '当前为「下拉确认填入」模式, 该开关在切换为「零确认自动填入」后生效; 下拉列表中始终可手动选用标有「垃圾箱」的验证码.';
 }
 
-function showBanner(msg: string, ok: boolean): void {
-  formBanner.textContent = msg;
-  formBanner.className = ok ? 'banner ok' : 'banner err';
+function hideBanner(): void {
+  formBanner.hidden = true;
+  formBanner.replaceChildren();
+}
+
+function showErrorBanner(msg: string, action?: { label: string; onClick: () => void }): void {
+  formBanner.className = 'banner err';
+  formBanner.replaceChildren();
+  const text = document.createElement('span');
+  text.textContent = msg;
+  formBanner.appendChild(text);
+  if (action) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn';
+    btn.textContent = action.label;
+    btn.addEventListener('click', action.onClick);
+    formBanner.appendChild(btn);
+  }
   formBanner.hidden = false;
 }
 
@@ -77,28 +99,186 @@ function validateTrustedOrigins(lines: string[]): { ok: true; origins: string[] 
   return { ok: true, origins: out };
 }
 
-async function ensureHostPermissionIfNeeded(rawUrl: string): Promise<{ ok: true } | { ok: false; error: string }> {
+async function hasHostPermission(rawUrl: string): Promise<{ ok: true; origin: string } | { ok: false; needsGrant: boolean; origin?: string; error: string }> {
+  const parsed = parseAndValidateServerUrl(rawUrl);
+  if (!parsed.ok) return { ok: false, needsGrant: false, error: parsed.error };
+  if (parsed.isLoopback || !chrome.permissions?.contains) {
+    return { ok: true, origin: parsed.origin };
+  }
+  const already = await chrome.permissions.contains({ origins: [`${parsed.origin}/*`] });
+  if (already) return { ok: true, origin: parsed.origin };
+  return {
+    ok: false,
+    needsGrant: true,
+    origin: parsed.origin,
+    error: `连接远程地址 ${parsed.origin} 需要授予网络访问权限`,
+  };
+}
+
+async function requestHostPermission(rawUrl: string): Promise<{ ok: true } | { ok: false; error: string }> {
   const parsed = parseAndValidateServerUrl(rawUrl);
   if (!parsed.ok) return { ok: false, error: parsed.error };
-  if (parsed.isLoopback) return { ok: true };
-  if (!chrome.permissions?.request) return { ok: true };
-
+  if (parsed.isLoopback || !chrome.permissions?.request) return { ok: true };
   const pattern = `${parsed.origin}/*`;
-  const already = await chrome.permissions.contains({ origins: [pattern] });
-  if (already) return { ok: true };
-  const granted = await chrome.permissions.request({ origins: [pattern] });
-  if (!granted) {
-    return { ok: false, error: `未获得访问 ${parsed.origin} 的网络权限, 无法连接该远程服务` };
+  if (chrome.permissions?.contains && (await chrome.permissions.contains({ origins: [pattern] }))) {
+    return { ok: true };
   }
-  return { ok: true };
+  try {
+    const granted = await chrome.permissions.request({ origins: [pattern] });
+    if (!granted) {
+      return { ok: false, error: `未获得访问 ${parsed.origin} 的网络权限, 无法连接该远程服务` };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: `连接远程地址 ${parsed.origin} 需要点击按钮授予网络访问权限` };
+  }
 }
 
 async function sendToSW<T>(msg: TrustedUIToSWMessage): Promise<T> {
   return (await chrome.runtime.sendMessage(msg)) as T;
 }
 
+function updateSecretHint(hasSecret: boolean): void {
+  if (hasSecret) {
+    secretInput.placeholder = '当前浏览器会话已保存密钥 (留空保持不变)';
+    secretStatus.textContent = '当前会话已载入访问密钥 (仅内存保存, 更换服务地址时自动清空).';
+  } else {
+    secretInput.placeholder = '未开启保护请留空';
+    secretStatus.textContent = '仅保存在当前浏览器会话内存中, 不落盘; 更换服务地址时自动清空旧密钥.';
+  }
+}
+
+interface AutoSaveOptions {
+  includeSecret?: boolean;
+  strictUrl?: boolean;
+  allowPermissionPrompt?: boolean;
+}
+
+function queueAutoSave(opts: AutoSaveOptions = {}): Promise<void> {
+  if (!initialized) return Promise.resolve();
+  const run = saveChain.then(() => performAutoSave(opts));
+  saveChain = run.catch(() => undefined);
+  return run;
+}
+
+async function performAutoSave(opts: AutoSaveOptions): Promise<void> {
+  let effectiveServerUrl = lastSavedSettings.serverUrl;
+  let bannerError: { msg: string; action?: { label: string; onClick: () => void } } | null = null;
+
+  const urlCheck = parseAndValidateServerUrl(serverUrlInput.value);
+  if (urlCheck.ok) {
+    const permCheck = await hasHostPermission(urlCheck.normalizedUrl);
+    if (permCheck.ok) {
+      effectiveServerUrl = urlCheck.normalizedUrl;
+    } else if (permCheck.needsGrant) {
+      if (opts.allowPermissionPrompt) {
+        const granted = await requestHostPermission(urlCheck.normalizedUrl);
+        if (granted.ok) {
+          effectiveServerUrl = urlCheck.normalizedUrl;
+        } else {
+          bannerError = {
+            msg: granted.error,
+            action: {
+              label: '授予权限并连接',
+              onClick: () => {
+                void queueAutoSave({ strictUrl: true, allowPermissionPrompt: true, includeSecret: true });
+              },
+            },
+          };
+        }
+      } else {
+        bannerError = {
+          msg: permCheck.error,
+          action: {
+            label: '授予权限并连接',
+            onClick: () => {
+              void queueAutoSave({ strictUrl: true, allowPermissionPrompt: true, includeSecret: true });
+            },
+          },
+        };
+      }
+    } else {
+      bannerError = { msg: permCheck.error };
+    }
+  } else if (opts.strictUrl) {
+    bannerError = { msg: urlCheck.error };
+  }
+
+  let effectiveOrigins = lastSavedSettings.trustedAnyOtpOrigins;
+  const originCheck = validateTrustedOrigins(parseLines(trustedOriginsText.value));
+  if (originCheck.ok) {
+    effectiveOrigins = originCheck.origins;
+  } else if (!bannerError) {
+    bannerError = { msg: originCheck.error };
+  }
+
+  const nextSettings: ExtensionSettings = {
+    serverUrl: effectiveServerUrl,
+    autofillMode: getSelectedMode(),
+    autoSubmit: autoSubmitCheck.checked,
+    triggerPosition: getSelectedTriggerPosition(),
+    allowSpamAutofill: allowSpamAutofillCheck.checked,
+    autoCopyNewOtp: autoCopyCheck.checked,
+    disabledHosts: parseLines(disabledHostsText.value),
+    trustedAnyOtpOrigins: effectiveOrigins,
+  };
+
+  const pendingSecret = opts.includeSecret ? secretInput.value.trim() : '';
+
+  const res = await sendToSW<{ ok: boolean; settings?: ExtensionSettings; error?: string }>({
+    type: 'UI_SAVE_SETTINGS',
+    settings: nextSettings,
+    sessionSecret: pendingSecret || undefined,
+  });
+
+  if (!res.ok) {
+    showErrorBanner(res.error || '自动保存失败');
+    return;
+  }
+
+  const prevOrigin = (() => {
+    const p = parseAndValidateServerUrl(lastSavedSettings.serverUrl);
+    return p.ok ? p.origin : '';
+  })();
+  const nextOrigin = (() => {
+    const p = parseAndValidateServerUrl(effectiveServerUrl);
+    return p.ok ? p.origin : '';
+  })();
+  lastSavedSettings = res.settings ?? nextSettings;
+
+  if (pendingSecret) {
+    secretInput.value = '';
+    updateSecretHint(true);
+  } else if (prevOrigin && nextOrigin && prevOrigin !== nextOrigin) {
+    updateSecretHint(false);
+  }
+
+  if (bannerError) {
+    showErrorBanner(bannerError.msg, bannerError.action);
+  } else {
+    hideBanner();
+  }
+}
+
+function scheduleTextareaSave(): void {
+  if (textDebounceTimer !== null) clearTimeout(textDebounceTimer);
+  textDebounceTimer = setTimeout(() => {
+    textDebounceTimer = null;
+    void queueAutoSave();
+  }, 450);
+}
+
+function flushTextareaSave(): void {
+  if (textDebounceTimer !== null) {
+    clearTimeout(textDebounceTimer);
+    textDebounceTimer = null;
+  }
+  void queueAutoSave();
+}
+
 async function loadInitial(): Promise<void> {
   const st = await sendToSW<PopupStateResponse>({ type: 'UI_GET_STATE' });
+  lastSavedSettings = { ...st.settings };
   serverUrlInput.value = st.settings.serverUrl;
   const radio = form.querySelector<HTMLInputElement>(
     `input[name="autofillMode"][value="${st.settings.autofillMode}"]`
@@ -114,15 +294,31 @@ async function loadInitial(): Promise<void> {
   disabledHostsText.value = st.settings.disabledHosts.join('\n');
   trustedOriginsText.value = st.settings.trustedAnyOtpOrigins.join('\n');
 
-  if (st.status.hasSessionSecret) {
-    secretInput.placeholder = '当前浏览器会话已保存密钥 (留空保持不变)';
-    secretStatus.textContent = '当前会话已载入访问密钥 (仅内存保存, 更换服务地址时自动清空).';
-  }
+  updateSecretHint(st.status.hasSessionSecret);
   updateModeVisibility();
+  initialized = true;
 }
 
+// Instant auto-save controls
 form.querySelectorAll<HTMLInputElement>('input[name="autofillMode"]').forEach((r) => {
-  r.addEventListener('change', updateModeVisibility);
+  r.addEventListener('change', () => {
+    updateModeVisibility();
+    void queueAutoSave();
+  });
+});
+
+form.querySelectorAll<HTMLInputElement>('input[name="triggerPosition"]').forEach((r) => {
+  r.addEventListener('change', () => {
+    void queueAutoSave();
+  });
+});
+
+autoSubmitCheck.addEventListener('change', () => {
+  void queueAutoSave();
+});
+
+autoCopyCheck.addEventListener('change', () => {
+  void queueAutoSave();
 });
 
 wireSpamAutofillConfirmation({
@@ -131,33 +327,77 @@ wireSpamAutofillConfirmation({
   cancelBtn: btnSpamCancel,
   confirmBtn: btnSpamConfirm,
   onConfirmed: () => {
-    showBanner('已勾选「允许垃圾箱验证码自动填入」, 请点击下方「保存设置」生效', true);
+    void queueAutoSave();
+  },
+  onDisabled: () => {
+    void queueAutoSave();
   },
 });
 
-btnClearSecret.addEventListener('click', async () => {
-  const st = await sendToSW<PopupStateResponse>({ type: 'UI_GET_STATE' });
-  await sendToSW({
-    type: 'UI_SAVE_SETTINGS',
-    settings: st.settings,
-    clearSecret: true,
+// Connection inputs: auto-save on change (blur / Enter) so half-typed URLs/secrets never reset sessions
+serverUrlInput.addEventListener('change', () => {
+  void queueAutoSave({ strictUrl: true, includeSecret: true });
+});
+
+secretInput.addEventListener('change', () => {
+  if (secretInput.value.trim() !== '') {
+    void queueAutoSave({ includeSecret: true });
+  }
+});
+
+// Rule textareas: debounced auto-save while typing + immediate flush on blur/pagehide
+disabledHostsText.addEventListener('input', scheduleTextareaSave);
+disabledHostsText.addEventListener('change', flushTextareaSave);
+trustedOriginsText.addEventListener('input', scheduleTextareaSave);
+trustedOriginsText.addEventListener('change', flushTextareaSave);
+
+window.addEventListener('pagehide', () => {
+  if (textDebounceTimer !== null) {
+    flushTextareaSave();
+  }
+});
+
+// Pressing Enter inside any single-line input triggers immediate save without page reload
+form.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (textDebounceTimer !== null) {
+    clearTimeout(textDebounceTimer);
+    textDebounceTimer = null;
+  }
+  void queueAutoSave({ strictUrl: true, includeSecret: true, allowPermissionPrompt: true });
+});
+
+btnClearSecret.addEventListener('click', () => {
+  const run = saveChain.then(async () => {
+    const res = await sendToSW<{ ok: boolean; settings?: ExtensionSettings; error?: string }>({
+      type: 'UI_SAVE_SETTINGS',
+      settings: lastSavedSettings,
+      clearSecret: true,
+    });
+    if (!res.ok) {
+      showErrorBanner(res.error || '清除会话密钥失败');
+      return;
+    }
+    secretInput.value = '';
+    updateSecretHint(false);
+    hideBanner();
   });
-  secretInput.value = '';
-  secretInput.placeholder = '未开启保护请留空';
-  secretStatus.textContent = '已清除当前会话访问密钥.';
-  showBanner('已清除会话访问密钥', true);
+  saveChain = run.catch(() => undefined);
 });
 
 btnTest.addEventListener('click', async () => {
   testResult.className = 'test-result';
   testResult.textContent = '正在测试连接与实时通道…';
 
-  const perm = await ensureHostPermissionIfNeeded(serverUrlInput.value);
+  const perm = await requestHostPermission(serverUrlInput.value);
   if (!perm.ok) {
     testResult.className = 'test-result err';
     testResult.textContent = perm.error;
     return;
   }
+
+  // Permission is now granted; persist valid serverUrl/secret if it was waiting on grant.
+  void queueAutoSave({ strictUrl: true, includeSecret: true });
 
   const res = await sendToSW<TestConnectionResponse>({
     type: 'UI_TEST_CONNECTION',
@@ -166,56 +406,6 @@ btnTest.addEventListener('click', async () => {
   });
   testResult.className = res.ok ? 'test-result ok' : 'test-result err';
   testResult.textContent = res.message;
-});
-
-form.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  formBanner.hidden = true;
-
-  const urlCheck = parseAndValidateServerUrl(serverUrlInput.value);
-  if (!urlCheck.ok) {
-    showBanner(urlCheck.error, false);
-    serverUrlInput.focus();
-    return;
-  }
-
-  const originCheck = validateTrustedOrigins(parseLines(trustedOriginsText.value));
-  if (!originCheck.ok) {
-    showBanner(originCheck.error, false);
-    trustedOriginsText.focus();
-    return;
-  }
-
-  const perm = await ensureHostPermissionIfNeeded(urlCheck.normalizedUrl);
-  if (!perm.ok) {
-    showBanner(perm.error, false);
-    return;
-  }
-
-  const settings: ExtensionSettings = {
-    serverUrl: urlCheck.normalizedUrl,
-    autofillMode: getSelectedMode(),
-    autoSubmit: autoSubmitCheck.checked,
-    triggerPosition: getSelectedTriggerPosition(),
-    allowSpamAutofill: allowSpamAutofillCheck.checked,
-    autoCopyNewOtp: autoCopyCheck.checked,
-    disabledHosts: parseLines(disabledHostsText.value),
-    trustedAnyOtpOrigins: originCheck.origins,
-  };
-
-  const res = await sendToSW<{ ok: boolean; error?: string }>({
-    type: 'UI_SAVE_SETTINGS',
-    settings,
-    sessionSecret: secretInput.value.trim() || undefined,
-  });
-
-  if (!res.ok) {
-    showBanner(res.error || '保存失败', false);
-    return;
-  }
-  secretInput.value = '';
-  showBanner('设置已保存并重新同步实时连接', true);
-  await loadInitial();
 });
 
 void loadInitial();
