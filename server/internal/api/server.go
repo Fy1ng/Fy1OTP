@@ -1222,6 +1222,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		AllowedHosts:  cfg.AllowedHosts,
 		OTPTTLSeconds: cfg.OTPTTLSeconds,
 		GlobalProxy:   cfg.GlobalProxy,
+		MonitorSpam:   cfg.EffectiveMonitorSpam(),
 		AuthEnabled:   cfg.AuthEnabled,
 		HasSecret:     cfg.SharedSecret != "",
 	})
@@ -1234,6 +1235,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		AllowedHosts    []string `json:"allowedHosts"`
 		OTPTTLSeconds   *int     `json:"otpTtlSeconds"`
 		GlobalProxy     *string  `json:"globalProxy"`
+		MonitorSpam     *bool    `json:"monitorSpam"`
 		AuthEnabled     *bool    `json:"authEnabled"`
 		NewSharedSecret *string  `json:"newSharedSecret"`
 		ClearSecret     bool     `json:"clearSecret"`
@@ -1244,7 +1246,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	secretChanged := false
-	proxyChanged := false
+	mailConfigChanged := false
 	updated, err := s.cfgStore.Update(func(cfg *config.ServerConfig) error {
 		if p.LANEnabled != nil {
 			cfg.LANEnabled = *p.LANEnabled
@@ -1275,8 +1277,16 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if p.GlobalProxy != nil {
 			if cfg.GlobalProxy != strings.TrimSpace(*p.GlobalProxy) {
-				proxyChanged = true
+				mailConfigChanged = true
 				cfg.GlobalProxy = strings.TrimSpace(*p.GlobalProxy)
+			}
+		}
+		if p.MonitorSpam != nil {
+			prev := cfg.EffectiveMonitorSpam()
+			v := *p.MonitorSpam
+			cfg.MonitorSpam = &v
+			if prev != v {
+				mailConfigChanged = true
 			}
 		}
 		if p.ClearSecret {
@@ -1308,8 +1318,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if secretChanged {
 		s.invalidateAllSessions()
 	}
-	if proxyChanged {
-		// Bump versions so workers reconnect through updated global proxy.
+	if mailConfigChanged {
+		// Bump versions so active workers immediately pick up updated global proxy or spam monitoring toggle.
 		_, _ = s.cfgStore.Update(func(c *config.ServerConfig) error {
 			for i := range c.Accounts {
 				c.Accounts[i].Version++
@@ -1325,6 +1335,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		AllowedHosts:  updated.AllowedHosts,
 		OTPTTLSeconds: updated.OTPTTLSeconds,
 		GlobalProxy:   updated.GlobalProxy,
+		MonitorSpam:   updated.EffectiveMonitorSpam(),
 		AuthEnabled:   updated.AuthEnabled,
 		HasSecret:     updated.SharedSecret != "",
 	})

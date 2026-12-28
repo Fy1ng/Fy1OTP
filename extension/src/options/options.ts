@@ -1,8 +1,11 @@
 import { parseAndValidateServerUrl } from '../shared/domain';
 import type {
+  AutofillMode,
   ExtensionSettings,
   PopupStateResponse,
+  SpamAutofillPolicy,
   TestConnectionResponse,
+  TriggerPosition,
   TrustedUIToSWMessage,
 } from '../shared/types';
 
@@ -13,19 +16,35 @@ const secretStatus = document.getElementById('secret-status') as HTMLSpanElement
 const btnClearSecret = document.getElementById('btn-clear-secret') as HTMLButtonElement;
 const btnTest = document.getElementById('btn-test') as HTMLButtonElement;
 const testResult = document.getElementById('test-result') as HTMLSpanElement;
+const spamPolicyBox = document.getElementById('spam-policy-box') as HTMLDivElement;
 const autoSubOptions = document.getElementById('auto-sub-options') as HTMLDivElement;
 const autoSubmitCheck = document.getElementById('auto-submit') as HTMLInputElement;
+const autoCopyCheck = document.getElementById('auto-copy-new-otp') as HTMLInputElement;
 const disabledHostsText = document.getElementById('disabled-hosts') as HTMLTextAreaElement;
 const trustedOriginsText = document.getElementById('trusted-origins') as HTMLTextAreaElement;
 const formBanner = document.getElementById('form-banner') as HTMLDivElement;
 
-function getSelectedMode(): 'dropdown' | 'auto' {
+function getSelectedMode(): AutofillMode {
   const checked = form.querySelector<HTMLInputElement>('input[name="autofillMode"]:checked');
-  return checked?.value === 'auto' ? 'auto' : 'dropdown';
+  if (checked?.value === 'auto' || checked?.value === 'confirm') return checked.value;
+  return 'dropdown';
+}
+
+function getSelectedTriggerPosition(): TriggerPosition {
+  const checked = form.querySelector<HTMLInputElement>('input[name="triggerPosition"]:checked');
+  if (checked?.value === 'outside_right' || checked?.value === 'outside_left') return checked.value;
+  return 'auto';
+}
+
+function getSelectedSpamPolicy(): SpamAutofillPolicy {
+  const checked = form.querySelector<HTMLInputElement>('input[name="spamAutofillPolicy"]:checked');
+  return checked?.value === 'manual' ? 'manual' : 'confirm';
 }
 
 function updateModeVisibility(): void {
-  autoSubOptions.hidden = getSelectedMode() !== 'auto';
+  const mode = getSelectedMode();
+  autoSubOptions.hidden = mode !== 'auto';
+  spamPolicyBox.hidden = mode === 'dropdown';
 }
 
 function showBanner(msg: string, ok: boolean): void {
@@ -84,7 +103,16 @@ async function loadInitial(): Promise<void> {
     `input[name="autofillMode"][value="${st.settings.autofillMode}"]`
   );
   if (radio) radio.checked = true;
+  const posRadio = form.querySelector<HTMLInputElement>(
+    `input[name="triggerPosition"][value="${st.settings.triggerPosition || 'auto'}"]`
+  );
+  if (posRadio) posRadio.checked = true;
+  const spamRadio = form.querySelector<HTMLInputElement>(
+    `input[name="spamAutofillPolicy"][value="${st.settings.spamAutofillPolicy || 'confirm'}"]`
+  );
+  if (spamRadio) spamRadio.checked = true;
   autoSubmitCheck.checked = st.settings.autoSubmit;
+  autoCopyCheck.checked = Boolean(st.settings.autoCopyNewOtp);
   disabledHostsText.value = st.settings.disabledHosts.join('\n');
   trustedOriginsText.value = st.settings.trustedAnyOtpOrigins.join('\n');
 
@@ -160,6 +188,9 @@ form.addEventListener('submit', async (e) => {
     serverUrl: urlCheck.normalizedUrl,
     autofillMode: getSelectedMode(),
     autoSubmit: autoSubmitCheck.checked,
+    triggerPosition: getSelectedTriggerPosition(),
+    spamAutofillPolicy: getSelectedSpamPolicy(),
+    autoCopyNewOtp: autoCopyCheck.checked,
     disabledHosts: parseLines(disabledHostsText.value),
     trustedAnyOtpOrigins: originCheck.origins,
   };

@@ -41,21 +41,43 @@
         <hr class="divider" />
 
         <h2>验证码填入方式</h2>
-        <div class="mode-grid" role="radiogroup" aria-label="验证码填入方式">
+        <div class="mode-grid three-col" role="radiogroup" aria-label="验证码填入方式">
           <label class="mode-card">
             <input type="radio" name="autofillMode" value="dropdown" checked />
             <div class="mode-copy">
               <strong>下拉确认填入 (推荐)</strong>
-              <span>聚焦验证码框时显示 1Password 风格脱敏下拉卡片, 点击或回车后再领取并填入对应验证码.</span>
+              <span>聚焦验证码框时显示脱敏下拉列表, 点击或回车后再领取并填入.</span>
+            </div>
+          </label>
+          <label class="mode-card">
+            <input type="radio" name="autofillMode" value="confirm" />
+            <div class="mode-copy">
+              <strong>二次确认自动填入</strong>
+              <span>收到匹配验证码时在输入框旁弹出确认条, 点击「确认填入」后立即写入.</span>
             </div>
           </label>
           <label class="mode-card">
             <input type="radio" name="autofillMode" value="auto" />
             <div class="mode-copy">
               <strong>零确认自动填入</strong>
-              <span>仅在顶层活动标签页且存在唯一高可信域名匹配的真实验证码时自动领取并填入; 跨源 iframe 或多条候选自动降级为手动选择.</span>
+              <span>仅在顶层活动页且存在唯一高可信非垃圾箱匹配码时静默填入; 其余场景自动降级.</span>
             </div>
           </label>
+        </div>
+
+        <div id="spam-policy-box" class="sub-box">
+          <div class="sub-title">垃圾邮件验证码安全策略</div>
+          <div class="inline-radio-row" role="radiogroup" aria-label="垃圾邮件验证码策略">
+            <label class="inline-radio">
+              <input type="radio" name="spamAutofillPolicy" value="confirm" checked />
+              <span>弹窗二次确认填入 (推荐 · 永不静默填入)</span>
+            </label>
+            <label class="inline-radio">
+              <input type="radio" name="spamAutofillPolicy" value="manual" />
+              <span>仅手动下拉填入</span>
+            </label>
+          </div>
+          <span class="hint">服务端识别到垃圾箱邮件中的验证码时, 会强制标出「垃圾箱」提示, 绝不执行零确认静默填入或自动提交.</span>
         </div>
 
         <div id="auto-sub-options" class="sub-box">
@@ -64,6 +86,43 @@
             <span>
               <strong>自动填入后尝试自动提交 (默认关闭)</strong>
               <small>仅在表单非 GET 提交、其他必填项已完成、存在唯一明确确认按钮且页面未自行提交时触发点击.</small>
+            </span>
+          </label>
+        </div>
+
+        <hr class="divider" />
+
+        <h2>输入框图标位置 (避让 1Password 等扩展)</h2>
+        <div class="mode-grid three-col" role="radiogroup" aria-label="输入框图标位置">
+          <label class="mode-card">
+            <input type="radio" name="triggerPosition" value="auto" checked />
+            <div class="mode-copy">
+              <strong>自动避让 (默认)</strong>
+              <span>检测到 1Password 等右侧图标时向左并排避让, 空间不足则停靠在输入框右外侧.</span>
+            </div>
+          </label>
+          <label class="mode-card">
+            <input type="radio" name="triggerPosition" value="outside_right" />
+            <div class="mode-copy">
+              <strong>始终右外侧</strong>
+              <span>始终停靠在输入框外部右侧, 不占用输入框内部空间.</span>
+            </div>
+          </label>
+          <label class="mode-card">
+            <input type="radio" name="triggerPosition" value="outside_left" />
+            <div class="mode-copy">
+              <strong>始终左外侧</strong>
+              <span>始终停靠在输入框外部左侧, 彻底避开右侧密码管理扩展与显隐按钮.</span>
+            </div>
+          </label>
+        </div>
+
+        <div class="sub-box">
+          <label class="checkbox-row">
+            <input id="auto-copy-new-otp" type="checkbox" />
+            <span>
+              <strong>收到新验证码时自动复制到剪贴板 (默认关闭)</strong>
+              <small>后台收到新的真实验证码时自动写入系统剪贴板; 遇到特殊自绘输入框可直接 Ctrl+V 粘贴, 也可右键选择「填入最新 Fy1OTP 验证码」或按 Alt+Shift+O.</small>
             </span>
           </label>
         </div>

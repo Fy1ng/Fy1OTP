@@ -113,6 +113,7 @@ export function App() {
     listenAddr: '127.0.0.1:18492',
     otpTtlSeconds: 300,
     globalProxy: '',
+    monitorSpam: true,
     allowedHostsText: '',
     authEnabled: false,
     newSharedSecret: '',
@@ -161,6 +162,7 @@ export function App() {
       listenAddr: '',
       otpTtlSeconds: 300,
       globalProxy: '',
+      monitorSpam: true,
       allowedHostsText: '',
       authEnabled: false,
       newSharedSecret: '',
@@ -253,6 +255,7 @@ export function App() {
         listenAddr: setRes.listenAddr,
         otpTtlSeconds: setRes.otpTtlSeconds,
         globalProxy: setRes.globalProxy,
+        monitorSpam: setRes.monitorSpam ?? true,
         allowedHostsText: (setRes.allowedHosts ?? []).join(', '),
         authEnabled: setRes.authEnabled,
         newSharedSecret: '',
@@ -723,6 +726,7 @@ export function App() {
         listenAddr: settingsForm.listenAddr.trim(),
         otpTtlSeconds: Number(settingsForm.otpTtlSeconds) || 300,
         globalProxy: settingsForm.globalProxy.trim(),
+        monitorSpam: settingsForm.monitorSpam,
         allowedHosts: hosts,
         authEnabled: settingsForm.authEnabled,
         newSharedSecret: settingsForm.newSharedSecret.trim() || undefined,
@@ -1007,6 +1011,7 @@ export function App() {
                           <span className={`pill ${item.channel === 'sms' ? 'blue' : ''}`}>
                             {item.channel === 'sms' ? '短信' : '邮箱'} · {item.sourceLabel}
                           </span>
+                          {item.fromSpam && <span className="pill warn">垃圾箱</span>}
                           {item.simulated && <span className="pill warn">模拟测试</span>}
                           {item.redacted && <span className="pill">脱敏模式</span>}
                           {item.usedAt && <span className="pill ok">已使用</span>}
@@ -1409,6 +1414,16 @@ export function App() {
                       onChange={(e) => setSettingsForm((p) => ({ ...p, allowedHostsText: e.target.value }))}
                     />
                     <span className="field-hint">用于 Tailscale 或反向代理域名访问</span>
+                  </div>
+                  <div className="field full">
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={settingsForm.monitorSpam}
+                        onChange={(e) => setSettingsForm((p) => ({ ...p, monitorSpam: e.target.checked }))}
+                      />
+                      <span>同时监测各邮箱垃圾邮件文件夹 (自动识别各平台垃圾箱, 遵循各邮箱已读策略)</span>
+                    </label>
                   </div>
                   <div className="field full">
                     <label className="checkbox-row">

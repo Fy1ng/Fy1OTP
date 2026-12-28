@@ -41,6 +41,7 @@ type Entry struct {
 	Snippet         string     `json:"snippet"`
 	Redacted        bool       `json:"redacted"`
 	Simulated       bool       `json:"simulated"`
+	FromSpam        bool       `json:"fromSpam,omitempty"`
 	SourceTimestamp *time.Time `json:"sourceTimestamp,omitempty"`
 	ReceivedAt      time.Time  `json:"receivedAt"`
 	ExpiresAt       time.Time  `json:"expiresAt"`
@@ -62,6 +63,7 @@ type IngestRequest struct {
 	Snippet         string
 	Redacted        bool
 	Simulated       bool
+	FromSpam        bool
 	SourceTimestamp *time.Time
 	AgeSeconds      int // monotonic age reported by device or mail server date delta
 	MailRef         *MailRef
@@ -265,6 +267,7 @@ func (s *Store) Add(req IngestRequest) AddResult {
 		Snippet:         snippet,
 		Redacted:        req.Redacted,
 		Simulated:       req.Simulated,
+		FromSpam:        req.FromSpam,
 		SourceTimestamp: req.SourceTimestamp,
 		ReceivedAt:      now,
 		ExpiresAt:       expiresAt,

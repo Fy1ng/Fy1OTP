@@ -10,6 +10,7 @@ export interface OTPEntry {
   snippet: string;
   redacted: boolean;
   simulated: boolean;
+  fromSpam?: boolean;
   sourceTimestamp?: string;
   receivedAt: string;
   expiresAt: string;
@@ -66,6 +67,7 @@ export interface ServerSettings {
   allowedHosts: string[];
   otpTtlSeconds: number;
   globalProxy: string;
+  monitorSpam: boolean;
   authEnabled: boolean;
   hasSecret: boolean;
 }

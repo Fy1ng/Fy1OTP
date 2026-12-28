@@ -1,13 +1,17 @@
 import type {
+  AutofillMode,
   ClaimOTPResponse,
   ConnectionState,
   ContentStateResponse,
   ContentToSWMessage,
   DesensitizedCandidate,
   SWToContentMessage,
+  SpamAutofillPolicy,
+  TriggerPosition,
 } from '../shared/types';
 import {
   detectOTPTargetForElement,
+  findDeepActiveEditable,
   findOTPTargetsInDocument,
   isTargetEmpty,
   isTargetStillValid,
@@ -17,19 +21,23 @@ import {
   attemptSafeAutoSubmit,
   canTargetFitCodeLength,
   createFormSubmitWatcher,
-  fillOTPTarget,
+  fillActiveEditableFallback,
+  fillOTPTargetAsync,
 } from './filler';
 import { OTPOverlay } from './overlay';
 
 interface LocalContentState {
   connectionState: ConnectionState;
   lastError: string;
-  autofillMode: 'dropdown' | 'auto';
+  autofillMode: AutofillMode;
   autoSubmit: boolean;
+  triggerPosition: TriggerPosition;
+  spamAutofillPolicy: SpamAutofillPolicy;
   siteDisabled: boolean;
   canAutoFillFrame: boolean;
   candidates: DesensitizedCandidate[];
   autoFillCandidateId: string | null;
+  confirmCandidateId: string | null;
 }
 
 let state: LocalContentState = {
@@ -37,16 +45,20 @@ let state: LocalContentState = {
   lastError: '',
   autofillMode: 'dropdown',
   autoSubmit: false,
+  triggerPosition: 'auto',
+  spamAutofillPolicy: 'confirm',
   siteDisabled: false,
   canAutoFillFrame: false,
   candidates: [],
   autoFillCandidateId: null,
+  confirmCandidateId: null,
 };
 
 let activeTarget: OTPTarget | null = null;
 let claimInFlight = false;
 let suppressFocusDropdownUntil = 0;
 const attemptedAutoFillIds = new Set<string>();
+const dismissedConfirmIds = new Set<string>();
 let scanDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function copyTextFallback(text: string): Promise<boolean> {
@@ -75,6 +87,13 @@ const overlay = new OTPOverlay({
   onSelectCandidate: (otpId) => {
     void claimAndFill(otpId, 'manual');
   },
+  onConfirmCandidate: (otpId) => {
+    dismissedConfirmIds.add(otpId);
+    void claimAndFill(otpId, 'confirm');
+  },
+  onDismissConfirm: (otpId) => {
+    dismissedConfirmIds.add(otpId);
+  },
   onOpenOptions: () => {
     try {
       chrome.runtime.sendMessage({ type: 'CONTENT_OPEN_OPTIONS' } satisfies ContentToSWMessage);
@@ -87,6 +106,22 @@ const overlay = new OTPOverlay({
   },
 });
 
+function resolveConfirmCandidate(liveCandidates: DesensitizedCandidate[]): DesensitizedCandidate | null {
+  if (claimInFlight || state.siteDisabled || !state.canAutoFillFrame) return null;
+  if (document.visibilityState !== 'visible') return null;
+  const id = state.confirmCandidateId;
+  if (!id || dismissedConfirmIds.has(id)) return null;
+  const cand = liveCandidates.find((c) => c.id === id);
+  if (!cand) return null;
+
+  const uniqueTarget = findUniqueAutoFillTarget();
+  if (!uniqueTarget) return null;
+  if (!canTargetFitCodeLength(uniqueTarget, cand.compactLength)) return null;
+
+  activeTarget = uniqueTarget;
+  return cand;
+}
+
 function syncOverlay(openDropdown?: boolean): void {
   if (state.siteDisabled || !activeTarget || !isTargetStillValid(activeTarget)) {
     overlay.hideAll();
@@ -94,12 +129,16 @@ function syncOverlay(openDropdown?: boolean): void {
   }
   const now = Date.now();
   const liveCandidates = state.candidates.filter((c) => now < Date.parse(c.expiresAt));
+  const confirmCandidate = resolveConfirmCandidate(liveCandidates);
+
   overlay.update({
     connectionState: state.connectionState,
     lastError: state.lastError,
     candidates: liveCandidates,
     target: activeTarget,
+    triggerPosition: state.triggerPosition,
     dropdownOpen: openDropdown !== undefined ? openDropdown : overlay.isDropdownOpen,
+    confirmCandidate,
   });
 }
 
@@ -122,10 +161,13 @@ function applyStateUpdate(next: Omit<ContentStateResponse, 'ok'>): void {
     lastError: next.lastError,
     autofillMode: next.autofillMode,
     autoSubmit: next.autoSubmit,
+    triggerPosition: next.triggerPosition || 'auto',
+    spamAutofillPolicy: next.spamAutofillPolicy || 'confirm',
     siteDisabled: next.siteDisabled,
     canAutoFillFrame: next.canAutoFillFrame,
     candidates: next.candidates || [],
     autoFillCandidateId: next.autoFillCandidateId || null,
+    confirmCandidateId: next.confirmCandidateId || null,
   };
 
   if (state.siteDisabled) {
@@ -159,8 +201,8 @@ function sameInputs(a: HTMLInputElement[], b: HTMLInputElement[]): boolean {
 }
 
 /**
- * Zero-confirm target uniqueness invariant:
- * Auto-fill requires strictly ONE unique, empty, explicitly OTP-semantic target in the document.
+ * Zero-confirm / proactive double-confirm target uniqueness invariant:
+ * Requires strictly ONE unique, empty, explicitly OTP-semantic target in the document.
  * Multiple OTP targets or ambiguous numeric inputs always downgrade cleanly to manual selection.
  */
 function findUniqueAutoFillTarget(): OTPTarget | null {
@@ -179,7 +221,7 @@ async function maybeTriggerZeroConfirmAutoFill(): Promise<void> {
   if (!candId || attemptedAutoFillIds.has(candId)) return;
 
   const cand = state.candidates.find((c) => c.id === candId);
-  if (!cand) return;
+  if (!cand || cand.fromSpam) return;
 
   const target = findUniqueAutoFillTarget();
   if (!target) return;
@@ -194,9 +236,52 @@ async function maybeTriggerZeroConfirmAutoFill(): Promise<void> {
   await claimAndFill(candId, 'auto', target);
 }
 
+async function claimAndFillFocusedFallback(otpId: string, focusedEl: HTMLElement): Promise<boolean> {
+  if (claimInFlight) return false;
+  claimInFlight = true;
+  suppressFocusDropdownUntil = Date.now() + 1000;
+  try {
+    const resp = (await chrome.runtime.sendMessage({
+      type: 'CONTENT_CLAIM_OTP',
+      otpId,
+      mode: 'manual',
+    } satisfies ContentToSWMessage)) as ClaimOTPResponse | undefined;
+
+    if (!resp || !resp.ok || !resp.code) {
+      const reasonText =
+        resp?.reason === 'already_used'
+          ? '该验证码已在其他页面使用, 可从扩展弹窗复制'
+          : resp?.reason === 'expired' || resp?.reason === 'not_found_or_expired'
+            ? '该验证码已过期'
+            : '领取验证码失败, 请检查与 Fy1OTP 的连接';
+      overlay.showToast(reasonText);
+      void requestStateFromSW(Boolean(activeTarget));
+      return false;
+    }
+
+    const issuerLabel = resp.issuer || '验证码';
+    const fillRes = fillActiveEditableFallback(focusedEl, resp.code);
+    overlay.update({ dropdownOpen: false, confirmCandidate: null });
+    if (!fillRes.ok) {
+      overlay.showToast(`已领取 ${issuerLabel} 验证码, 但当前输入框拒绝写入, 请手动粘贴`, {
+        actionLabel: '复制验证码',
+        onAction: () => {
+          void copyTextFallback(resp.code!);
+        },
+        persistMs: 12_000,
+      });
+      return false;
+    }
+    overlay.showToast(`已填入 ${issuerLabel} 验证码`, { persistMs: 2500 });
+    return true;
+  } finally {
+    claimInFlight = false;
+  }
+}
+
 async function claimAndFill(
   otpId: string,
-  mode: 'manual' | 'auto',
+  mode: 'manual' | 'confirm' | 'auto',
   explicitTarget?: OTPTarget
 ): Promise<boolean> {
   if (claimInFlight) return false;
@@ -204,7 +289,7 @@ async function claimAndFill(
   // Pre-flight check BEFORE irreversible server-side /used consumption!
   const target = explicitTarget || getBestActiveTarget();
   if (!target || !isTargetStillValid(target)) {
-    if (mode === 'manual') {
+    if (mode !== 'auto') {
       overlay.showToast('当前页面未检测到可用的验证码输入框');
     }
     return false;
@@ -216,14 +301,13 @@ async function claimAndFill(
   }
 
   // Pre-claim capacity check against known desensitized candidate length.
-  // If local candidate cache has not synced yet in manual mode, refresh once before consuming `/used`.
   let knownCand = state.candidates.find((c) => c.id === otpId);
-  if (!knownCand && mode === 'manual') {
+  if (!knownCand && mode !== 'auto') {
     await requestStateFromSW(true);
     knownCand = state.candidates.find((c) => c.id === otpId);
   }
   if (knownCand && !canTargetFitCodeLength(target, knownCand.compactLength)) {
-    if (mode === 'manual') {
+    if (mode !== 'auto') {
       overlay.showToast('当前输入框格数与验证码长度不匹配, 请从扩展弹窗复制');
     }
     return false;
@@ -255,7 +339,7 @@ async function claimAndFill(
     }
 
     if (!resp || !resp.ok || !resp.code) {
-      if (mode === 'manual') {
+      if (mode !== 'auto') {
         const reasonText =
           resp?.reason === 'already_used'
             ? '该验证码已在其他页面使用, 可从扩展弹窗复制'
@@ -271,16 +355,19 @@ async function claimAndFill(
     const claimedCode = resp.code;
     const issuerLabel = resp.issuer || '验证码';
 
-    // Re-verify ALL post-claim preconditions: policy, visibility, user non-interference,
-    // target re-detection semantics, form ownership, exact input node identity, AND
-    // in auto mode, re-verify global uniqueness via findUniqueAutoFillTarget() (guards against
-    // a second OTP input appearing while `/used` was in flight!).
-    const reDetected = isTargetStillValid(target) ? detectOTPTargetForElement(target.primary) : null;
+    const reDetected =
+      target.isManualFallback && mode === 'manual'
+        ? null
+        : isTargetStillValid(target)
+          ? detectOTPTargetForElement(target.primary)
+          : null;
     const targetIdentityIntact =
-      reDetected !== null &&
-      reDetected.kind === expectedKind &&
-      reDetected.form === expectedForm &&
-      sameInputs(reDetected.inputs, expectedInputs);
+      target.isManualFallback && mode === 'manual'
+        ? isTargetStillValid(target) && target.primary === expectedInputs[0]
+        : reDetected !== null &&
+          reDetected.kind === expectedKind &&
+          reDetected.form === expectedForm &&
+          sameInputs(reDetected.inputs, expectedInputs);
 
     let uniqueAutoTargetStillIntact = true;
     if (mode === 'auto') {
@@ -295,22 +382,25 @@ async function claimAndFill(
     const policyStillAllowed =
       !state.siteDisabled &&
       (mode === 'manual' ||
+        mode === 'confirm' ||
         (state.autofillMode === 'auto' &&
           state.canAutoFillFrame &&
           document.visibilityState === 'visible' &&
           Boolean(reDetected?.autoFillEligible) &&
           uniqueAutoTargetStillIntact));
 
-    const inputUntouched = !userTypedDuringClaim && (mode === 'manual' || isTargetEmpty(target));
+    const inputUntouched = !userTypedDuringClaim && (mode !== 'auto' || isTargetEmpty(target));
 
-    // Attach submit watcher BEFORE filling so if the page's own SPA handler auto-submits on the last digit,
-    // we detect it immediately and never double-submit!
     const submitWatcher = createFormSubmitWatcher(expectedForm);
     try {
       const canFillNow = targetIdentityIntact && policyStillAllowed && inputUntouched;
-      const fillRes = canFillNow ? fillOTPTarget(target, claimedCode) : { ok: false, readback: '' };
+      const fillRes = canFillNow
+        ? target.isManualFallback
+          ? fillActiveEditableFallback(target.primary, claimedCode)
+          : await fillOTPTargetAsync(target, claimedCode)
+        : { ok: false, readback: '' };
 
-      overlay.update({ dropdownOpen: false });
+      overlay.update({ dropdownOpen: false, confirmCandidate: null });
       suppressFocusDropdownUntil = Date.now() + 1000;
 
       if (!fillRes.ok) {
@@ -324,8 +414,8 @@ async function claimAndFill(
         return false;
       }
 
-      // Optional guarded POST-only auto-submit (re-verifies live policy, exact node identity, OTP semantics & watcher).
-      if (mode === 'auto' && state.autoSubmit) {
+      // Optional guarded POST-only auto-submit: ONLY in `auto` mode (NEVER on `confirm` or spam OTPs!).
+      if (mode === 'auto' && state.autoSubmit && !knownCand?.fromSpam) {
         const submitted = await attemptSafeAutoSubmit(
           target,
           claimedCode,
@@ -395,6 +485,13 @@ function handleFocusIn(ev: FocusEvent): void {
 }
 
 function handleKeyDown(ev: KeyboardEvent): void {
+  if (ev.key === 'Escape' && overlay.isConfirmBarOpen) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    overlay.dismissConfirmBar();
+    activeTarget?.primary.focus();
+    return;
+  }
   if (!overlay.isDropdownOpen) return;
   if (ev.key === 'ArrowDown') {
     ev.preventDefault();
@@ -444,6 +541,70 @@ function scheduleDocumentScan(): void {
   }, 150);
 }
 
+async function handleManualTrigger(
+  msg: Extract<SWToContentMessage, { type: 'SW_TRIGGER_MANUAL_FILL' }>
+): Promise<{ ok: boolean; error?: string }> {
+  const heuristicTarget = getBestActiveTarget();
+  const deepFocused = msg.preferFocused ? findDeepActiveEditable(document) : null;
+
+  // Refresh latest candidates before attempting direct fill or dropdown.
+  await requestStateFromSW(Boolean(heuristicTarget || deepFocused));
+
+  const liveCandidates = state.candidates.filter((c) => Date.now() < Date.parse(c.expiresAt));
+  const chosenOtpId = msg.otpId || (msg.directFillLatest ? liveCandidates[0]?.id : undefined);
+
+  if (heuristicTarget) {
+    if (chosenOtpId) {
+      const ok = await claimAndFill(chosenOtpId, 'manual', heuristicTarget);
+      return { ok, error: ok ? undefined : '填入未完成, 请查看页面提示' };
+    }
+    if (msg.directFillLatest) {
+      overlay.showToast('当前暂无可用的新验证码');
+      return { ok: false, error: '当前暂无可用的新验证码' };
+    }
+    syncOverlay(true);
+    return { ok: true };
+  }
+
+  // Universal Active-Focus Fallback (1Password/Bitwarden style): works even on unrecognized custom DOM!
+  if (deepFocused) {
+    if (chosenOtpId) {
+      const ok = await claimAndFillFocusedFallback(chosenOtpId, deepFocused);
+      return { ok, error: ok ? undefined : '填入未完成, 请查看页面提示' };
+    }
+    if (msg.directFillLatest) {
+      overlay.showToast('当前暂无可用的新验证码');
+      return { ok: false, error: '当前暂无可用的新验证码' };
+    }
+    // Alt+Shift+O on an unrecognized focused input: wrap it temporarily as an ad-hoc manual target so dropdown opens!
+    if (deepFocused instanceof HTMLInputElement) {
+      const anchor = deepFocused.getBoundingClientRect().width >= 12 ? deepFocused : deepFocused.parentElement || deepFocused;
+      activeTarget = {
+        kind: 'single',
+        primary: deepFocused,
+        inputs: [deepFocused],
+        anchorElement: anchor,
+        isOverlayInput: anchor !== deepFocused,
+        isManualFallback: true,
+        form: deepFocused.form || null,
+        score: 50,
+        autoFillEligible: false,
+      };
+      syncOverlay(true);
+      return { ok: true };
+    }
+    if (liveCandidates[0]) {
+      const ok = await claimAndFillFocusedFallback(liveCandidates[0].id, deepFocused);
+      return { ok, error: ok ? undefined : '填入未完成, 请查看页面提示' };
+    }
+    overlay.showToast('当前暂无可用的新验证码');
+    return { ok: false, error: '当前暂无可用的新验证码' };
+  }
+
+  overlay.showToast('当前页面未找到可填入的验证码框 (请先点击输入框再试)');
+  return { ok: false, error: '当前页面未找到可填入的验证码框 (请先点击输入框再试)' };
+}
+
 // Listen for SW push updates and manual fill commands (strictly frame-targeted).
 chrome.runtime.onMessage.addListener((msg: SWToContentMessage, _sender, sendResponse) => {
   if (msg.type === 'SW_STATE_UPDATE') {
@@ -452,22 +613,7 @@ chrome.runtime.onMessage.addListener((msg: SWToContentMessage, _sender, sendResp
     return;
   }
   if (msg.type === 'SW_TRIGGER_MANUAL_FILL') {
-    const target = getBestActiveTarget();
-    if (!target) {
-      overlay.showToast('当前页面未找到可填入的验证码框');
-      sendResponse({ ok: false, error: '当前页面未找到可填入的验证码框' });
-      return;
-    }
-    if (msg.otpId) {
-      void claimAndFill(msg.otpId, 'manual', target).then((ok) => {
-        sendResponse({ ok, error: ok ? undefined : '填入未完成, 请查看页面提示' });
-      });
-      return true;
-    }
-    void requestStateFromSW(true).then(() => {
-      syncOverlay(true);
-      sendResponse({ ok: true });
-    });
+    void handleManualTrigger(msg).then((res) => sendResponse(res));
     return true;
   }
 });
@@ -493,6 +639,9 @@ document.addEventListener('visibilitychange', () => {
 });
 
 const mo = new MutationObserver(() => {
+  if (activeTarget) {
+    overlay.scheduleReposition();
+  }
   scheduleDocumentScan();
 });
 if (document.documentElement) {

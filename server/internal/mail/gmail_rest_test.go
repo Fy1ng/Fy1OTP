@@ -914,10 +914,13 @@ func TestGmailRESTCustomLabelAndStartupScopeWarnPreserved(t *testing.T) {
 	}
 
 	// 2. Worker resolves "OTP" -> "Label_99", catches up startup OTP, hits 403 on modify, and PRESERVES scope warning!
+	// Explicitly disable global MonitorSpam here to verify single-custom-label history labelId filtering.
 	dir := t.TempDir()
 	t.Setenv("FY1OTP_MASTER_KEY", "gmail-label-key")
 	cfgStore, _ := config.OpenStore(dir)
 	_, _ = cfgStore.Update(func(c *config.ServerConfig) error {
+		off := false
+		c.MonitorSpam = &off
 		c.Accounts = []config.EmailAccount{acc}
 		return nil
 	})
@@ -973,4 +976,378 @@ func TestGmailRESTCustomLabelAndStartupScopeWarnPreserved(t *testing.T) {
 	if !sawListLabel99 || !sawHistLabel99 {
 		t.Fatalf("expected custom Label_99 used in messages & history queries: list=%v hist=%v", sawListLabel99, sawHistLabel99)
 	}
+}
+
+func TestGmailRESTGlobalSpamMonitoringAndMarkRead(t *testing.T) {
+	var (
+		mu                  sync.Mutex
+		sawSpamListInclude  = false
+		sawHistoryNoLabelID = false
+		modifiedIDs         []string
+		histSentSpam        = false
+	)
+	nowMS := fmt.Sprintf("%d", time.Now().UnixMilli())
+	spamMsg := gmailMessageResp{
+		ID:           "m_spam_otp",
+		LabelIDs:     []string{"SPAM", "UNREAD"},
+		InternalDate: nowMS,
+		Payload: &gmailMessagePart{
+			MimeType: "text/plain",
+			Headers: []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+			}{
+				{Name: "From", Value: "Gitee <noreply@gitee.com>"},
+				{Name: "Subject", Value: "帐号登录验证码"},
+			},
+			Body: struct {
+				AttachmentID string `json:"attachmentId"`
+				Size         int    `json:"size"`
+				Data         string `json:"data"`
+			}{Data: b64url("您的登录验证码是 604918，请在5分钟内输入。")},
+		},
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/users/me/profile":
+			_ = json.NewEncoder(w).Encode(gmailProfileResp{
+				EmailAddress:  "spam@gmail.com",
+				MessagesTotal: 20,
+				HistoryID:     "70",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/users/me/messages":
+			if r.URL.Query().Get("labelIds") == "SPAM" && r.URL.Query().Get("includeSpamTrash") == "true" {
+				sawSpamListInclude = true
+			}
+			_ = json.NewEncoder(w).Encode(gmailListMessagesResp{})
+		case r.Method == http.MethodGet && r.URL.Path == "/users/me/history":
+			if r.URL.Query().Get("labelId") == "" {
+				sawHistoryNoLabelID = true
+			}
+			if !histSentSpam {
+				histSentSpam = true
+				_ = json.NewEncoder(w).Encode(gmailHistoryResp{
+					HistoryID: "71",
+					History: []gmailHistoryRecord{{
+						ID: "71",
+						MessagesAdded: []struct {
+							Message struct {
+								ID       string   `json:"id"`
+								LabelIDs []string `json:"labelIds"`
+							} `json:"message"`
+						}{{
+							Message: struct {
+								ID       string   `json:"id"`
+								LabelIDs []string `json:"labelIds"`
+							}{ID: "m_spam_otp", LabelIDs: []string{"SPAM", "UNREAD"}},
+						}},
+					}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(gmailHistoryResp{HistoryID: "71"})
+		case r.Method == http.MethodGet && r.URL.Path == "/users/me/messages/m_spam_otp":
+			_ = json.NewEncoder(w).Encode(spamMsg)
+		case r.Method == http.MethodPost && r.URL.Path == "/users/me/messages/m_spam_otp/modify":
+			modifiedIDs = append(modifiedIDs, "m_spam_otp")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "m_spam_otp"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	origBase := gmailAPIBaseURL
+	origPoll := gmailPollInterval
+	gmailAPIBaseURL = ts.URL
+	gmailPollInterval = 40 * time.Millisecond
+	t.Cleanup(func() {
+		gmailAPIBaseURL = origBase
+		gmailPollInterval = origPoll
+	})
+
+	dir := t.TempDir()
+	t.Setenv("FY1OTP_MASTER_KEY", "gmail-spam-key")
+	cfgStore, _ := config.OpenStore(dir)
+	_, _ = cfgStore.Update(func(c *config.ServerConfig) error {
+		// MonitorSpam defaults to true when nil.
+		c.Accounts = []config.EmailAccount{{
+			ID:           "acc_gmail_spam",
+			Version:      1,
+			Name:         "My Gmail",
+			Provider:     "gmail",
+			Email:        "spam@gmail.com",
+			AuthType:     config.AuthOAuthGoogle,
+			AccessToken:  "tok",
+			TokenExpiry:  time.Now().Add(time.Hour).Unix(),
+			MarkReadMode: config.MarkReadOnExtract,
+			Enabled:      true,
+		}}
+		return nil
+	})
+
+	otpStore := otp.NewStore(300, nil)
+	defer otpStore.Close()
+	gotCh := make(chan otp.Entry, 2)
+	mgr := NewManager(cfgStore, otpStore, nil, func(req otp.IngestRequest) otp.AddResult {
+		res := otpStore.Add(req)
+		if res.Accepted && !res.Duplicate {
+			gotCh <- res.Entry
+		}
+		return res
+	}, nil)
+	mgr.SyncFromConfig()
+	defer mgr.Stop()
+
+	var entry otp.Entry
+	select {
+	case entry = <-gotCh:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for Gmail SPAM OTP")
+	}
+	if entry.Code != "604918" || !entry.FromSpam || !strings.Contains(entry.SourceLabel, "垃圾箱") {
+		t.Fatalf("unexpected Gmail spam OTP entry: %+v", entry)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		ok := sawSpamListInclude && sawHistoryNoLabelID && hasString(modifiedIDs, "m_spam_otp")
+		mu.Unlock()
+		if ok {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Fatalf("Gmail spam check incomplete: listInclude=%v histNoLabel=%v modified=%v", sawSpamListInclude, sawHistoryNoLabelID, modifiedIDs)
+}
+
+func TestGmailRESTSpamSourceClassificationForOverlapAndDirectSpamTarget(t *testing.T) {
+	nowMS := fmt.Sprintf("%d", time.Now().UnixMilli())
+
+	// Subtest 1: Message carries BOTH custom target Label_99 AND SPAM -> MUST set FromSpam=true!
+	t.Run("custom label overlapping with SPAM is still marked FromSpam", func(t *testing.T) {
+		overlapMsg := gmailMessageResp{
+			ID:           "m_overlap_spam",
+			LabelIDs:     []string{"Label_99", "SPAM", "UNREAD"},
+			InternalDate: nowMS,
+			Payload: &gmailMessagePart{
+				MimeType: "text/plain",
+				Headers: []struct {
+					Name  string `json:"name"`
+					Value string `json:"value"`
+				}{
+					{Name: "From", Value: "Gitee <noreply@gitee.com>"},
+					{Name: "Subject", Value: "登录验证码"},
+				},
+				Body: struct {
+					AttachmentID string `json:"attachmentId"`
+					Size         int    `json:"size"`
+					Data         string `json:"data"`
+				}{Data: b64url("您的登录验证码是 441122。")},
+			},
+		}
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/users/me/profile":
+				_ = json.NewEncoder(w).Encode(gmailProfileResp{EmailAddress: "ov@gmail.com", HistoryID: "100"})
+			case r.URL.Path == "/users/me/labels":
+				_ = json.NewEncoder(w).Encode(gmailLabelsListResp{
+					Labels: []struct {
+						ID   string `json:"id"`
+						Name string `json:"name"`
+						Type string `json:"type"`
+					}{{ID: "Label_99", Name: "OTP", Type: "user"}},
+				})
+			case r.URL.Path == "/users/me/messages":
+				if r.URL.Query().Get("labelIds") == "SPAM" && r.URL.Query().Get("includeSpamTrash") == "true" {
+					_ = json.NewEncoder(w).Encode(gmailListMessagesResp{
+						Messages: []struct {
+							ID string `json:"id"`
+						}{{ID: "m_overlap_spam"}},
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(gmailListMessagesResp{})
+			case r.URL.Path == "/users/me/messages/m_overlap_spam":
+				_ = json.NewEncoder(w).Encode(overlapMsg)
+			case r.URL.Path == "/users/me/history":
+				_ = json.NewEncoder(w).Encode(gmailHistoryResp{HistoryID: "100"})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer ts.Close()
+
+		origBase := gmailAPIBaseURL
+		origPoll := gmailPollInterval
+		gmailAPIBaseURL = ts.URL
+		gmailPollInterval = 40 * time.Millisecond
+		t.Cleanup(func() {
+			gmailAPIBaseURL = origBase
+			gmailPollInterval = origPoll
+		})
+
+		dir := t.TempDir()
+		t.Setenv("FY1OTP_MASTER_KEY", "gmail-overlap-key")
+		cfgStore, _ := config.OpenStore(dir)
+		_, _ = cfgStore.Update(func(c *config.ServerConfig) error {
+			c.Accounts = []config.EmailAccount{{
+				ID:          "acc_overlap",
+				Version:     1,
+				Name:        "Overlap Gmail",
+				Provider:    "gmail",
+				Email:       "ov@gmail.com",
+				AuthType:    config.AuthOAuthGoogle,
+				AccessToken: "tok",
+				TokenExpiry: time.Now().Add(time.Hour).Unix(),
+				Mailbox:     "OTP",
+				Enabled:     true,
+			}}
+			return nil
+		})
+		otpStore := otp.NewStore(300, nil)
+		defer otpStore.Close()
+		gotCh := make(chan otp.Entry, 2)
+		mgr := NewManager(cfgStore, otpStore, nil, func(req otp.IngestRequest) otp.AddResult {
+			res := otpStore.Add(req)
+			if res.Accepted && !res.Duplicate {
+				gotCh <- res.Entry
+			}
+			return res
+		}, nil)
+		mgr.SyncFromConfig()
+		defer mgr.Stop()
+
+		select {
+		case e := <-gotCh:
+			if e.Code != "441122" || !e.FromSpam || !strings.Contains(e.SourceLabel, "垃圾箱") {
+				t.Fatalf("expected overlapping custom+SPAM message to be classified FromSpam=true, got %+v", e)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for overlapping SPAM OTP")
+		}
+	})
+
+	// Subtest 2: Account directly targets Mailbox="SPAM" -> startup catchup MUST pass includeSpamTrash=true AND mark FromSpam=true!
+	t.Run("direct SPAM target includes includeSpamTrash and marks FromSpam", func(t *testing.T) {
+		var sawIncludeSpamTrash bool
+		var mu sync.Mutex
+		directSpamMsg := gmailMessageResp{
+			ID:           "m_direct_spam",
+			LabelIDs:     []string{"SPAM", "UNREAD"},
+			InternalDate: nowMS,
+			Payload: &gmailMessagePart{
+				MimeType: "text/plain",
+				Headers: []struct {
+					Name  string `json:"name"`
+					Value string `json:"value"`
+				}{
+					{Name: "From", Value: "Gitee <noreply@gitee.com>"},
+					{Name: "Subject", Value: "登录验证码"},
+				},
+				Body: struct {
+					AttachmentID string `json:"attachmentId"`
+					Size         int    `json:"size"`
+					Data         string `json:"data"`
+				}{Data: b64url("您的登录验证码是 559900。")},
+			},
+		}
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/users/me/profile":
+				_ = json.NewEncoder(w).Encode(gmailProfileResp{EmailAddress: "direct@gmail.com", HistoryID: "120"})
+			case r.URL.Path == "/users/me/labels":
+				_ = json.NewEncoder(w).Encode(gmailLabelsListResp{
+					Labels: []struct {
+						ID   string `json:"id"`
+						Name string `json:"name"`
+						Type string `json:"type"`
+					}{{ID: "SPAM", Name: "SPAM", Type: "system"}},
+				})
+			case r.URL.Path == "/users/me/messages":
+				if r.URL.Query().Get("labelIds") == "SPAM" && r.URL.Query().Get("includeSpamTrash") == "true" {
+					mu.Lock()
+					sawIncludeSpamTrash = true
+					mu.Unlock()
+					_ = json.NewEncoder(w).Encode(gmailListMessagesResp{
+						Messages: []struct {
+							ID string `json:"id"`
+						}{{ID: "m_direct_spam"}},
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(gmailListMessagesResp{})
+			case r.URL.Path == "/users/me/messages/m_direct_spam":
+				_ = json.NewEncoder(w).Encode(directSpamMsg)
+			case r.URL.Path == "/users/me/history":
+				_ = json.NewEncoder(w).Encode(gmailHistoryResp{HistoryID: "120"})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer ts.Close()
+
+		origBase := gmailAPIBaseURL
+		origPoll := gmailPollInterval
+		gmailAPIBaseURL = ts.URL
+		gmailPollInterval = 40 * time.Millisecond
+		t.Cleanup(func() {
+			gmailAPIBaseURL = origBase
+			gmailPollInterval = origPoll
+		})
+
+		dir := t.TempDir()
+		t.Setenv("FY1OTP_MASTER_KEY", "gmail-direct-spam-key")
+		cfgStore, _ := config.OpenStore(dir)
+		_, _ = cfgStore.Update(func(c *config.ServerConfig) error {
+			c.Accounts = []config.EmailAccount{{
+				ID:          "acc_direct_spam",
+				Version:     1,
+				Name:        "Direct Spam Gmail",
+				Provider:    "gmail",
+				Email:       "direct@gmail.com",
+				AuthType:    config.AuthOAuthGoogle,
+				AccessToken: "tok",
+				TokenExpiry: time.Now().Add(time.Hour).Unix(),
+				Mailbox:     "SPAM",
+				Enabled:     true,
+			}}
+			return nil
+		})
+		otpStore := otp.NewStore(300, nil)
+		defer otpStore.Close()
+		gotCh := make(chan otp.Entry, 2)
+		mgr := NewManager(cfgStore, otpStore, nil, func(req otp.IngestRequest) otp.AddResult {
+			res := otpStore.Add(req)
+			if res.Accepted && !res.Duplicate {
+				gotCh <- res.Entry
+			}
+			return res
+		}, nil)
+		mgr.SyncFromConfig()
+		defer mgr.Stop()
+
+		select {
+		case e := <-gotCh:
+			if e.Code != "559900" || !e.FromSpam || !strings.Contains(e.SourceLabel, "垃圾箱") {
+				t.Fatalf("expected direct SPAM target message to have FromSpam=true, got %+v", e)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for direct SPAM OTP")
+		}
+		mu.Lock()
+		inc := sawIncludeSpamTrash
+		mu.Unlock()
+		if !inc {
+			t.Fatalf("expected includeSpamTrash=true when directly targeting SPAM")
+		}
+	})
 }

@@ -1,5 +1,11 @@
 import { parse as parseDomainPSL } from 'tldts';
-import type { DesensitizedCandidate, MatchLevel, OTPEntry } from './types';
+import type {
+  AutofillMode,
+  DesensitizedCandidate,
+  MatchLevel,
+  OTPEntry,
+  SpamAutofillPolicy,
+} from './types';
 
 export function normalizeHostname(raw: string): string {
   let h = (raw || '').trim().toLowerCase();
@@ -142,7 +148,8 @@ export interface DomainMatchResult {
 /**
  * Evaluates domain binding between an OTP entry and the actual frame hostname.
  * Strict security invariant: ONLY exact host or verified registrable root-domain match
- * on a non-simulated OTP qualifies as `autoFillTrusted`. Brand-only matches are NEVER autoFillTrusted.
+ * on a non-simulated, non-spam OTP qualifies as `autoFillTrusted`.
+ * Spam and brand-only matches are NEVER silently autoFillTrusted.
  */
 export function evaluateDomainMatch(entry: OTPEntry, rawFrameHost: string): DomainMatchResult {
   const frameHost = normalizeHostname(rawFrameHost);
@@ -151,6 +158,7 @@ export function evaluateDomainMatch(entry: OTPEntry, rawFrameHost: string): Doma
   }
   const frameRoot = getRegistrableDomain(frameHost);
   const hints = Array.isArray(entry.domainHints) ? entry.domainHints : [];
+  const trustedEligible = !entry.simulated && !entry.fromSpam;
 
   for (const rawHint of hints) {
     const hint = normalizeHostname(rawHint);
@@ -159,7 +167,7 @@ export function evaluateDomainMatch(entry: OTPEntry, rawFrameHost: string): Doma
       return {
         level: 'exact_domain',
         score: 100,
-        autoFillTrusted: !entry.simulated,
+        autoFillTrusted: trustedEligible,
       };
     }
   }
@@ -173,7 +181,7 @@ export function evaluateDomainMatch(entry: OTPEntry, rawFrameHost: string): Doma
         return {
           level: 'root_domain',
           score: 90,
-          autoFillTrusted: !entry.simulated,
+          autoFillTrusted: trustedEligible,
         };
       }
     }
@@ -224,17 +232,18 @@ export function toDesensitizedCandidate(entry: OTPEntry, match: DomainMatchResul
     matchLevel: match.level,
     autoFillTrusted: match.autoFillTrusted,
     simulated: Boolean(entry.simulated),
+    fromSpam: Boolean(entry.fromSpam),
   };
 }
 
 /**
  * Selects an unambiguous candidate ID eligible for zero-confirm autofill, or null (downgrades to manual dropdown).
  * Enforces:
- * - Only non-simulated, unused, unexpired entries.
+ * - Only non-simulated, non-spam, unused, unexpired entries (spam OTPs NEVER zero-confirm silently!).
  * - Strictly 1 unambiguous trusted domain match -> eligible.
  * - Multiple domain matches -> null (user must choose).
- * - Explicit per-origin allowlist (user-added exact origin) permits a single fresh (<60s) non-simulated OTP
- *   when no domain-matched OTP exists.
+ * - Explicit per-origin allowlist (user-added exact origin) permits a single fresh (<60s) non-simulated,
+ *   non-spam OTP when no domain-matched OTP exists.
  */
 export function selectZeroConfirmCandidate(
   unusedActiveEntries: OTPEntry[],
@@ -244,7 +253,7 @@ export function selectZeroConfirmCandidate(
   nowMs: number = Date.now()
 ): string | null {
   const validEntries = unusedActiveEntries.filter(
-    (e) => !e.simulated && e.usedAt === null && nowMs < Date.parse(e.expiresAt)
+    (e) => !e.simulated && !e.fromSpam && e.usedAt === null && nowMs < Date.parse(e.expiresAt)
   );
   if (validEntries.length === 0) {
     return null;
@@ -270,6 +279,110 @@ export function selectZeroConfirmCandidate(
     const rec = Date.parse(e.receivedAt);
     return Number.isFinite(rec) && nowMs - rec <= 60_000;
   });
+  return fresh.length === 1 ? fresh[0].id : null;
+}
+
+/**
+ * Selects a candidate ID for the floating Shadow-DOM double-confirm bar (`[确认填入] / [忽略]`).
+ * - Never triggers in `dropdown` mode.
+ * - In `confirm` mode: proposes a single unambiguous domain-matched (or non-spam brand-matched /
+ *   explicitly origin-allowlisted fresh) OTP, honoring `spamAutofillPolicy` (`manual` excludes spam).
+ * - In `auto` mode: when zero-confirm does NOT handle it (e.g. spam OTP blocked from silent autofill)
+ *   and `spamAutofillPolicy === 'confirm'`, proposes a single domain-matched or origin-allowlisted
+ *   fresh spam OTP for explicit user confirmation.
+ */
+export function selectDoubleConfirmCandidate(
+  unusedActiveEntries: OTPEntry[],
+  frameHost: string,
+  frameOrigin: string,
+  trustedAnyOtpOrigins: string[],
+  autofillMode: AutofillMode,
+  spamAutofillPolicy: SpamAutofillPolicy,
+  nowMs: number = Date.now()
+): string | null {
+  if (autofillMode === 'dropdown') {
+    return null;
+  }
+
+  const activeReal = unusedActiveEntries.filter(
+    (e) => !e.simulated && e.usedAt === null && nowMs < Date.parse(e.expiresAt)
+  );
+  if (activeReal.length === 0) {
+    return null;
+  }
+
+  const normOrigin = (frameOrigin || '').trim().toLowerCase();
+  const isOriginAllowed = trustedAnyOtpOrigins.some((o) => o.trim().toLowerCase() === normOrigin);
+  const isFresh = (e: OTPEntry) => {
+    const rec = Date.parse(e.receivedAt);
+    return Number.isFinite(rec) && nowMs - rec <= 60_000;
+  };
+  const isDomainMatched = (e: OTPEntry) => {
+    const lvl = evaluateDomainMatch(e, frameHost).level;
+    return lvl === 'exact_domain' || lvl === 'root_domain';
+  };
+
+  if (autofillMode === 'auto') {
+    if (spamAutofillPolicy !== 'confirm') {
+      return null;
+    }
+    // If zero-confirm already picked a non-spam candidate, do not double-prompt.
+    if (selectZeroConfirmCandidate(activeReal, frameHost, frameOrigin, trustedAnyOtpOrigins, nowMs)) {
+      return null;
+    }
+    // Do not propose a spam OTP if non-spam domain-matched OTPs already exist (ambiguous or handled).
+    const nonSpamDomainMatches = activeReal.filter((e) => !e.fromSpam && isDomainMatched(e));
+    if (nonSpamDomainMatches.length > 0) {
+      return null;
+    }
+    const spamEntries = activeReal.filter((e) => Boolean(e.fromSpam));
+    if (spamEntries.length === 0) {
+      return null;
+    }
+    const spamDomainMatches = spamEntries.filter(isDomainMatched);
+    if (spamDomainMatches.length === 1) {
+      return spamDomainMatches[0].id;
+    }
+    if (spamDomainMatches.length > 1) {
+      return null;
+    }
+    if (!isOriginAllowed) {
+      return null;
+    }
+    const freshSpam = spamEntries.filter(isFresh);
+    return freshSpam.length === 1 ? freshSpam[0].id : null;
+  }
+
+  // autofillMode === 'confirm'
+  const pool =
+    spamAutofillPolicy === 'manual' ? activeReal.filter((e) => !e.fromSpam) : activeReal;
+  if (pool.length === 0) {
+    return null;
+  }
+
+  const domainMatches = pool.filter(isDomainMatched);
+  if (domainMatches.length === 1) {
+    return domainMatches[0].id;
+  }
+  if (domainMatches.length > 1) {
+    return null;
+  }
+
+  // Non-spam brand-only matches (e.g. SMS "【GitHub】" on github.com) can show explicit confirm bar.
+  const brandMatches = pool.filter(
+    (e) => !e.fromSpam && evaluateDomainMatch(e, frameHost).level === 'brand_only'
+  );
+  if (brandMatches.length === 1) {
+    return brandMatches[0].id;
+  }
+  if (brandMatches.length > 1) {
+    return null;
+  }
+
+  if (!isOriginAllowed) {
+    return null;
+  }
+  const fresh = pool.filter(isFresh);
   return fresh.length === 1 ? fresh[0].id : null;
 }
 

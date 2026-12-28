@@ -45,6 +45,13 @@ await Promise.all([
     outfile: path.join(dist, 'options.js'),
     format: 'esm',
   }),
+  // Trusted Offscreen Document (MV3 background clipboard writer — classic sync IIFE so listener binds before createDocument resolves)
+  esbuild.build({
+    ...common,
+    entryPoints: [path.join(root, 'src/offscreen/offscreen.ts')],
+    outfile: path.join(dist, 'offscreen.js'),
+    format: 'iife',
+  }),
 ]);
 
 // Copy static assets
@@ -53,6 +60,7 @@ fs.copyFileSync(path.join(root, 'src/popup/popup.html'), path.join(dist, 'popup.
 fs.copyFileSync(path.join(root, 'src/popup/popup.css'), path.join(dist, 'popup.css'));
 fs.copyFileSync(path.join(root, 'src/options/options.html'), path.join(dist, 'options.html'));
 fs.copyFileSync(path.join(root, 'src/options/options.css'), path.join(dist, 'options.css'));
+fs.copyFileSync(path.join(root, 'src/offscreen/offscreen.html'), path.join(dist, 'offscreen.html'));
 
 for (const name of fs.readdirSync(path.join(root, 'icons'))) {
   if (name.endsWith('.png')) {

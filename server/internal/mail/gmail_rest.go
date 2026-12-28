@@ -392,8 +392,25 @@ func (w *Worker) runGmailSession(ctx context.Context) (bool, error) {
 
 func (w *Worker) gmailCatchupInbox(ctx context.Context, httpClient *http.Client, isStartup bool) (bool, error) {
 	targetLabel := w.gmailTargetLabelID()
+	targetIncludeSpamTrash := strings.EqualFold(targetLabel, "SPAM") || strings.EqualFold(targetLabel, "TRASH")
+	if isAuth, err := w.gmailCatchupLabel(ctx, httpClient, targetLabel, targetIncludeSpamTrash, isStartup); err != nil {
+		return isAuth, err
+	}
+	// When global spam monitoring is enabled, also catch up recent SPAM messages (requires includeSpamTrash=true).
+	if w.mgr.monitorSpam() && !strings.EqualFold(targetLabel, "SPAM") {
+		if isAuth, err := w.gmailCatchupLabel(ctx, httpClient, "SPAM", true, isStartup); err != nil {
+			return isAuth, err
+		}
+	}
+	return false, nil
+}
+
+func (w *Worker) gmailCatchupLabel(ctx context.Context, httpClient *http.Client, labelID string, includeSpamTrash bool, isStartup bool) (bool, error) {
 	var listResp gmailListMessagesResp
-	q := fmt.Sprintf("/users/me/messages?labelIds=%s&maxResults=%d", url.QueryEscape(targetLabel), maxStartupCatchupMsgs)
+	q := fmt.Sprintf("/users/me/messages?labelIds=%s&maxResults=%d", url.QueryEscape(labelID), maxStartupCatchupMsgs)
+	if includeSpamTrash {
+		q += "&includeSpamTrash=true"
+	}
 	if isAuth, err := w.gmailDoJSON(ctx, httpClient, http.MethodGet, q, nil, &listResp); err != nil {
 		return isAuth, err
 	}
@@ -415,6 +432,7 @@ func (w *Worker) gmailCatchupInbox(ctx context.Context, httpClient *http.Client,
 
 func (w *Worker) syncGmailHistory(ctx context.Context, httpClient *http.Client) (bool, error) {
 	targetLabel := w.gmailTargetLabelID()
+	monitorSpam := w.mgr.monitorSpam()
 
 	startID := w.gmailCursor.lastHistoryID
 	pageToken := ""
@@ -444,15 +462,25 @@ func (w *Worker) syncGmailHistory(ctx context.Context, httpClient *http.Client) 
 		candidateOrder = append(candidateOrder, id)
 	}
 
+	matchesMonitoredLabel := func(labels []string) bool {
+		if hasString(labels, targetLabel) {
+			return true
+		}
+		return monitorSpam && hasString(labels, "SPAM")
+	}
+
 	nextPageToken := ""
 	completedAllPages := false
 
 	// Paginate up to gmailMaxHistoryPages using the SAME original startHistoryId.
 	// Never advance lastHistoryID until nextPageToken is exhausted AND all candidates succeed.
+	// When monitorSpam is enabled, omit labelId so a single history.list call captures BOTH targetLabel and SPAM.
 	for page := 0; page < gmailMaxHistoryPages; page++ {
 		params := url.Values{}
 		params.Set("startHistoryId", startID)
-		params.Set("labelId", targetLabel)
+		if !monitorSpam || strings.EqualFold(targetLabel, "SPAM") {
+			params.Set("labelId", targetLabel)
+		}
 		params.Add("historyTypes", "messageAdded")
 		params.Add("historyTypes", "labelAdded")
 		params.Set("maxResults", "100")
@@ -478,12 +506,12 @@ func (w *Worker) syncGmailHistory(ctx context.Context, httpClient *http.Client) 
 
 		for _, rec := range hResp.History {
 			for _, ma := range rec.MessagesAdded {
-				if len(ma.Message.LabelIDs) == 0 || hasString(ma.Message.LabelIDs, targetLabel) {
+				if len(ma.Message.LabelIDs) == 0 || matchesMonitoredLabel(ma.Message.LabelIDs) {
 					addCandidate(ma.Message.ID)
 				}
 			}
 			for _, la := range rec.LabelsAdded {
-				if hasString(la.LabelIDs, targetLabel) {
+				if matchesMonitoredLabel(la.LabelIDs) {
 					addCandidate(la.Message.ID)
 				}
 			}
@@ -560,15 +588,24 @@ func (w *Worker) fetchAndProcessGmailMsg(ctx context.Context, httpClient *http.C
 	}
 
 	targetLabel := w.gmailTargetLabelID()
-	// Only process messages currently in targetLabel and not drafts/trash/spam (unless explicitly targeted).
-	// Intentionally do NOT markProcessed here so if targetLabel is later added to this message via labelsAdded,
-	// it can still be fetched and extracted cleanly.
-	if !hasString(msg.LabelIDs, targetLabel) ||
+	monitorSpam := w.mgr.monitorSpam()
+	inTarget := hasString(msg.LabelIDs, targetLabel)
+	hasSpamLabel := hasString(msg.LabelIDs, "SPAM")
+	monitoredViaSpam := monitorSpam && hasSpamLabel
+
+	// Only process messages currently in targetLabel (or SPAM when global monitorSpam is enabled)
+	// and never drafts/trash (unless explicitly targeted).
+	// Intentionally do NOT markProcessed here so if a monitored label is later added via labelsAdded,
+	// the message can still be fetched and extracted cleanly.
+	if (!inTarget && !monitoredViaSpam) ||
 		(!strings.EqualFold(targetLabel, "DRAFT") && hasString(msg.LabelIDs, "DRAFT")) ||
 		(!strings.EqualFold(targetLabel, "TRASH") && hasString(msg.LabelIDs, "TRASH")) ||
-		(!strings.EqualFold(targetLabel, "SPAM") && hasString(msg.LabelIDs, "SPAM")) {
+		(!monitorSpam && !strings.EqualFold(targetLabel, "SPAM") && hasSpamLabel) {
 		return false, nil
 	}
+	// Source classification is strictly based on whether the message carries Gmail's SPAM label,
+	// even if it also carries a custom target label or the user directly targeted SPAM.
+	isSpam := hasSpamLabel
 
 	now := time.Now()
 	ttl := w.mgr.otpStore.TTL()
@@ -614,14 +651,21 @@ func (w *Worker) fetchAndProcessGmailMsg(ctx context.Context, httpClient *http.C
 	if label == "" {
 		label = w.account.Email
 	}
+	if isSpam {
+		label = label + " · 垃圾箱"
+	}
 	dedupeKey := fmt.Sprintf("gmail:%s:%s", w.account.ID, msgID)
 	var mailRef *otp.MailRef
 	if res.AutoMarkEligible {
+		mbName := w.effectiveMailbox()
+		if isSpam {
+			mbName = "SPAM"
+		}
 		mailRef = &otp.MailRef{
 			AccountID:      w.account.ID,
 			AccountVersion: w.account.Version,
 			Transport:      "gmail_rest",
-			Mailbox:        w.effectiveMailbox(),
+			Mailbox:        mbName,
 			GmailMsgID:     msgID,
 		}
 	}
@@ -636,6 +680,7 @@ func (w *Worker) fetchAndProcessGmailMsg(ctx context.Context, httpClient *http.C
 		Sender:          fromAddr,
 		Snippet:         res.Snippet,
 		Redacted:        false,
+		FromSpam:        isSpam,
 		SourceTimestamp: srcTime,
 		AgeSeconds:      ageSec,
 		MailRef:         mailRef,

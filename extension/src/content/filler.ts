@@ -11,6 +11,11 @@ const nativeValueSetter = Object.getOwnPropertyDescriptor(
   'value'
 )?.set;
 
+const nativeTextAreaSetter = Object.getOwnPropertyDescriptor(
+  window.HTMLTextAreaElement.prototype,
+  'value'
+)?.set;
+
 const BLOCKED_SUBMIT_KEYWORDS = [
   '重新发送',
   '重发',
@@ -48,8 +53,37 @@ const POSITIVE_SUBMIT_KEYWORDS = [
   'next',
 ];
 
-function setInputValueNative(input: HTMLInputElement, value: string): boolean {
-  if (!isInputVisibleAndEditable(input)) return false;
+function dispatchSyntheticPaste(el: HTMLElement, text: string): boolean {
+  try {
+    if (typeof ClipboardEvent === 'undefined') return false;
+    let dt: DataTransfer | undefined;
+    if (typeof DataTransfer !== 'undefined') {
+      dt = new DataTransfer();
+      dt.setData('text/plain', text);
+    }
+    const ev = new ClipboardEvent('paste', {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      clipboardData: dt,
+    });
+    if (dt && !ev.clipboardData) {
+      try {
+        Object.defineProperty(ev, 'clipboardData', { value: dt, configurable: true });
+      } catch {
+        // ignore readonly clipboardData in strict environments
+      }
+    }
+    el.dispatchEvent(ev);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function setInputValueNative(input: HTMLInputElement, value: string, allowOverlay = false): boolean {
+  if (!allowOverlay && !isInputVisibleAndEditable(input)) return false;
+  if (allowOverlay && (!input.isConnected || input.disabled || input.readOnly)) return false;
 
   input.focus();
 
@@ -95,6 +129,18 @@ function setInputValueNative(input: HTMLInputElement, value: string): boolean {
   return true;
 }
 
+function dispatchKeyChar(input: HTMLInputElement, type: 'keydown' | 'keyup', ch: string): void {
+  if (typeof KeyboardEvent === 'undefined') return;
+  input.dispatchEvent(
+    new KeyboardEvent(type, {
+      key: ch,
+      bubbles: true,
+      cancelable: type === 'keydown',
+      composed: true,
+    })
+  );
+}
+
 function normalizeForComparison(s: string): string {
   return s.replace(/[\s-]+/g, '').toLowerCase();
 }
@@ -138,16 +184,23 @@ export function fillOTPTarget(target: OTPTarget, rawCode: string): FillResult {
     if (inp.maxLength > 0 && valueToFill.length > inp.maxLength) {
       valueToFill = compact;
     }
-    if (!setInputValueNative(inp, valueToFill)) {
+    const allowOverlay = Boolean(target.isOverlayInput);
+    if (!setInputValueNative(inp, valueToFill, allowOverlay)) {
       return { ok: false, readback: inp.value, reason: 'beforeinput_canceled' };
     }
     inp.dispatchEvent(new Event('change', { bubbles: true }));
+    let readback = inp.value;
+    if (normalizeForComparison(readback) !== normalizeForComparison(code)) {
+      // Fallback for custom single-input OTP components that only react to paste events.
+      dispatchSyntheticPaste(inp, valueToFill);
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      readback = inp.value;
+    }
     try {
       inp.setSelectionRange(inp.value.length, inp.value.length);
     } catch {
       // type="number" inputs do not support setSelectionRange
     }
-    const readback = inp.value;
     const ok = normalizeForComparison(readback) === normalizeForComparison(code);
     return { ok, readback, reason: ok ? undefined : 'readback_mismatch' };
   }
@@ -156,6 +209,17 @@ export function fillOTPTarget(target: OTPTarget, rawCode: string): FillResult {
   const chars = Array.from(compact);
   if (chars.length !== target.inputs.length) {
     return { ok: false, readback: '', reason: 'length_mismatch' };
+  }
+
+  // Paste-first attempt on box 0: many React/Vue/Ant/Gitee 6-box components natively distribute
+  // a pasted code across all boxes with full framework state sync.
+  target.inputs[0].focus();
+  dispatchSyntheticPaste(target.inputs[0], compact);
+  if (normalizeForComparison(readSegmented(target)) === normalizeForComparison(code)) {
+    const lastBox = target.inputs[chars.length - 1];
+    lastBox.dispatchEvent(new Event('change', { bubbles: true }));
+    lastBox.focus();
+    return { ok: true, readback: readSegmented(target) };
   }
 
   for (let i = 0; i < chars.length; i++) {
@@ -167,9 +231,11 @@ export function fillOTPTarget(target: OTPTarget, rawCode: string): FillResult {
     if (i > 0 && box.value === chars[i]) {
       continue;
     }
+    dispatchKeyChar(box, 'keydown', chars[i]);
     if (!setInputValueNative(box, chars[i])) {
       return { ok: false, readback: readSegmented(target), reason: 'beforeinput_canceled' };
     }
+    dispatchKeyChar(box, 'keyup', chars[i]);
   }
   const lastBox = target.inputs[chars.length - 1];
   lastBox.dispatchEvent(new Event('change', { bubbles: true }));
@@ -178,6 +244,141 @@ export function fillOTPTarget(target: OTPTarget, rawCode: string): FillResult {
   const readback = readSegmented(target);
   const ok = normalizeForComparison(readback) === normalizeForComparison(code);
   return { ok, readback, reason: ok ? undefined : 'readback_mismatch' };
+}
+
+/**
+ * Async variant of `fillOTPTarget` that also supports sequential-unlock segmented boxes where
+ * box `i+1` becomes enabled on a microtask / next render tick after box `i` receives a digit.
+ */
+export async function fillOTPTargetAsync(target: OTPTarget, rawCode: string): Promise<FillResult> {
+  if (!target.sequentialUnlock) {
+    return fillOTPTarget(target, rawCode);
+  }
+  const code = (rawCode || '').trim();
+  if (!code) return { ok: false, readback: '', reason: 'empty_code' };
+  if (!isTargetStillValid(target)) {
+    return { ok: false, readback: '', reason: 'target_invalid' };
+  }
+  const compact = code.replace(/[\s-]+/g, '');
+  if (!canTargetFitCodeLength(target, compact.length)) {
+    return { ok: false, readback: '', reason: 'length_mismatch' };
+  }
+
+  const chars = Array.from(compact);
+  target.inputs[0].focus();
+  dispatchSyntheticPaste(target.inputs[0], compact);
+  await Promise.resolve();
+  if (normalizeForComparison(readSegmented(target)) === normalizeForComparison(code)) {
+    const lastBox = target.inputs[chars.length - 1];
+    lastBox.dispatchEvent(new Event('change', { bubbles: true }));
+    lastBox.focus();
+    return { ok: true, readback: readSegmented(target) };
+  }
+
+  for (let i = 0; i < chars.length; i++) {
+    const box = target.inputs[i];
+    if (i > 0 && (box.disabled || box.readOnly)) {
+      for (let wait = 0; wait < 3 && (box.disabled || box.readOnly); wait++) {
+        await new Promise((r) => setTimeout(r, 16));
+      }
+    }
+    if (!isInputVisibleAndEditable(box)) {
+      return { ok: false, readback: readSegmented(target), reason: 'box_disconnected' };
+    }
+    if (i > 0 && box.value === chars[i]) {
+      continue;
+    }
+    dispatchKeyChar(box, 'keydown', chars[i]);
+    if (!setInputValueNative(box, chars[i])) {
+      return { ok: false, readback: readSegmented(target), reason: 'beforeinput_canceled' };
+    }
+    dispatchKeyChar(box, 'keyup', chars[i]);
+    await Promise.resolve();
+  }
+
+  const lastBox = target.inputs[chars.length - 1];
+  lastBox.dispatchEvent(new Event('change', { bubbles: true }));
+  lastBox.focus();
+  const readback = readSegmented(target);
+  const ok = normalizeForComparison(readback) === normalizeForComparison(code);
+  return { ok, readback, reason: ok ? undefined : 'readback_mismatch' };
+}
+
+/**
+ * Universal manual fallback: fills ANY explicitly user-focused editable element
+ * (`<input>`, `<textarea>`, or `[contenteditable]`, including transparent/custom widgets)
+ * when heuristic detection did not recognize the site's custom OTP DOM.
+ */
+export function fillActiveEditableFallback(el: HTMLElement, rawCode: string): FillResult {
+  const code = (rawCode || '').trim();
+  if (!code) return { ok: false, readback: '', reason: 'empty_code' };
+  if (!el || !el.isConnected) return { ok: false, readback: '', reason: 'target_invalid' };
+
+  const compact = code.replace(/[\s-]+/g, '');
+
+  if (el instanceof HTMLInputElement) {
+    if (el.disabled || el.readOnly) return { ok: false, readback: '', reason: 'target_invalid' };
+    let val = code;
+    if (el.maxLength > 0 && val.length > el.maxLength) {
+      val = compact;
+    }
+    if (el.maxLength > 0 && val.length > el.maxLength) {
+      return { ok: false, readback: el.value, reason: 'length_mismatch' };
+    }
+    el.focus();
+    dispatchSyntheticPaste(el, val);
+    if (normalizeForComparison(el.value) === normalizeForComparison(code)) {
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return { ok: true, readback: el.value };
+    }
+    if (!setInputValueNative(el, val, true)) {
+      return { ok: false, readback: el.value, reason: 'beforeinput_canceled' };
+    }
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    const ok = normalizeForComparison(el.value) === normalizeForComparison(code);
+    return { ok, readback: el.value, reason: ok ? undefined : 'readback_mismatch' };
+  }
+
+  if (el instanceof HTMLTextAreaElement) {
+    if (el.disabled || el.readOnly) return { ok: false, readback: '', reason: 'target_invalid' };
+    el.focus();
+    dispatchSyntheticPaste(el, code);
+    if (normalizeForComparison(el.value) === normalizeForComparison(code)) {
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return { ok: true, readback: el.value };
+    }
+    if (nativeTextAreaSetter) {
+      nativeTextAreaSetter.call(el, code);
+    } else {
+      el.value = code;
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    const ok = normalizeForComparison(el.value) === normalizeForComparison(code);
+    return { ok, readback: el.value, reason: ok ? undefined : 'readback_mismatch' };
+  }
+
+  if (el.isContentEditable) {
+    el.focus();
+    dispatchSyntheticPaste(el, code);
+    if (normalizeForComparison(el.textContent || '') === normalizeForComparison(code)) {
+      return { ok: true, readback: el.textContent || '' };
+    }
+    try {
+      document.execCommand('insertText', false, code);
+    } catch {
+      el.textContent = code;
+    }
+    if (normalizeForComparison(el.textContent || '') !== normalizeForComparison(code)) {
+      el.textContent = code;
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    const readback = el.textContent || '';
+    const ok = normalizeForComparison(readback) === normalizeForComparison(code);
+    return { ok, readback, reason: ok ? undefined : 'readback_mismatch' };
+  }
+
+  return { ok: false, readback: '', reason: 'unsupported_element' };
 }
 
 function readSegmented(target: OTPTarget): string {

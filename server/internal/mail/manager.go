@@ -198,6 +198,10 @@ func (m *Manager) globalProxy() string {
 	return m.cfgStore.Get().GlobalProxy
 }
 
+func (m *Manager) monitorSpam() bool {
+	return m.cfgStore.Get().EffectiveMonitorSpam()
+}
+
 func (m *Manager) acquireDial(ctx context.Context) error {
 	select {
 	case m.dialSem <- struct{}{}:

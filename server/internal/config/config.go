@@ -140,10 +140,19 @@ type ServerConfig struct {
 	AllowedHosts    []string       `json:"allowedHosts"`
 	OTPTTLSeconds   int            `json:"otpTtlSeconds"`
 	GlobalProxy     string         `json:"globalProxy"`
+	MonitorSpam     *bool          `json:"monitorSpam,omitempty"`
 	AuthEnabled     bool           `json:"authEnabled"`
 	SharedSecret    string         `json:"-"`
 	EncSharedSecret string         `json:"encSharedSecret,omitempty"`
 	Accounts        []EmailAccount `json:"accounts"`
+}
+
+// EffectiveMonitorSpam returns true by default when MonitorSpam has not been explicitly configured.
+func (c ServerConfig) EffectiveMonitorSpam() bool {
+	if c.MonitorSpam == nil {
+		return true
+	}
+	return *c.MonitorSpam
 }
 
 // PublicSettings is the safe API projection of ServerConfig.
@@ -153,6 +162,7 @@ type PublicSettings struct {
 	AllowedHosts  []string `json:"allowedHosts"`
 	OTPTTLSeconds int      `json:"otpTtlSeconds"`
 	GlobalProxy   string   `json:"globalProxy"`
+	MonitorSpam   bool     `json:"monitorSpam"`
 	AuthEnabled   bool     `json:"authEnabled"`
 	HasSecret     bool     `json:"hasSecret"`
 }

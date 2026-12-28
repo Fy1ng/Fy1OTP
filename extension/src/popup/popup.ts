@@ -1,4 +1,4 @@
-import type { PopupStateResponse, TrustedUIToSWMessage } from '../shared/types';
+import type { AutofillMode, PopupStateResponse, TrustedUIToSWMessage } from '../shared/types';
 
 const connDot = document.getElementById('conn-dot') as HTMLSpanElement;
 const connLabel = document.getElementById('conn-label') as HTMLSpanElement;
@@ -10,6 +10,7 @@ const btnReconnect = document.getElementById('btn-reconnect') as HTMLButtonEleme
 const btnDashboard = document.getElementById('btn-dashboard') as HTMLButtonElement;
 const btnOptions = document.getElementById('btn-options') as HTMLButtonElement;
 const modeDropdown = document.getElementById('mode-dropdown') as HTMLButtonElement;
+const modeConfirm = document.getElementById('mode-confirm') as HTMLButtonElement;
 const modeAuto = document.getElementById('mode-auto') as HTMLButtonElement;
 const btnToggleSite = document.getElementById('btn-toggle-site') as HTMLButtonElement;
 const otpList = document.getElementById('otp-list') as HTMLElement;
@@ -79,12 +80,13 @@ function render(st: PopupStateResponse): void {
 
   // Mode buttons
   modeDropdown.setAttribute('aria-pressed', String(st.settings.autofillMode === 'dropdown'));
+  modeConfirm.setAttribute('aria-pressed', String(st.settings.autofillMode === 'confirm'));
   modeAuto.setAttribute('aria-pressed', String(st.settings.autofillMode === 'auto'));
 
   // Site pause button
   if (st.activeTabHost) {
     btnToggleSite.hidden = false;
-    btnToggleSite.textContent = st.activeTabDisabled ? '恢复当前网站' : '暂停当前网站';
+    btnToggleSite.textContent = st.activeTabDisabled ? '恢复本站' : '暂停本站';
     btnToggleSite.title = st.activeTabHost;
   } else {
     btnToggleSite.hidden = true;
@@ -126,6 +128,13 @@ function render(st: PopupStateResponse): void {
     codeSpan.setAttribute('translate', 'no');
     codeSpan.textContent = item.code;
     codeGroup.appendChild(codeSpan);
+
+    if (item.fromSpam) {
+      const sp = document.createElement('span');
+      sp.className = 'pill spam';
+      sp.textContent = '垃圾箱';
+      codeGroup.appendChild(sp);
+    }
 
     if (item.simulated) {
       const p = document.createElement('span');
@@ -202,17 +211,23 @@ function render(st: PopupStateResponse): void {
   }
 }
 
-async function switchMode(mode: 'dropdown' | 'auto'): Promise<void> {
+async function switchMode(mode: AutofillMode): Promise<void> {
   if (!currentState || currentState.settings.autofillMode === mode) return;
   await sendToSW({
     type: 'UI_SAVE_SETTINGS',
     settings: { ...currentState.settings, autofillMode: mode },
   });
-  showToast(mode === 'auto' ? '已切换为「零确认自动填入」' : '已切换为「下拉确认填入」');
+  const modeLabel: Record<AutofillMode, string> = {
+    dropdown: '下拉确认填入',
+    confirm: '二次确认自动填入',
+    auto: '零确认自动填入',
+  };
+  showToast(`已切换为「${modeLabel[mode]}」`);
   await refresh();
 }
 
 modeDropdown.addEventListener('click', () => void switchMode('dropdown'));
+modeConfirm.addEventListener('click', () => void switchMode('confirm'));
 modeAuto.addEventListener('click', () => void switchMode('auto'));
 
 btnToggleSite.addEventListener('click', async () => {

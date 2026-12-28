@@ -2,20 +2,25 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   containsKeywordSafe,
   detectOTPTargetForElement,
+  findDeepActiveEditable,
   findOTPTargetsInDocument,
+  getTargetBoundingRect,
 } from '../src/content/detector';
 import {
   attemptSafeAutoSubmit,
   canTargetFitCodeLength,
   createFormSubmitWatcher,
+  fillActiveEditableFallback,
   fillOTPTarget,
+  fillOTPTargetAsync,
   findSafeSubmitButton,
 } from '../src/content/filler';
+import { detectRightEdgeObstacleLeft } from '../src/content/overlay';
 
-function mockRect(el: HTMLElement, width = 220, height = 38): void {
+function mockRect(el: HTMLElement, width = 220, height = 38, left = 20, top = 20): void {
   Object.defineProperty(el, 'getBoundingClientRect', {
     configurable: true,
-    value: () => new DOMRect(20, 20, width, height),
+    value: () => new DOMRect(left, top, width, height),
   });
 }
 
@@ -370,5 +375,195 @@ describe('OTP detector & filler', () => {
     } finally {
       watcher.dispose();
     }
+  });
+
+  it('detects and fills Gitee/Shadcn transparent single-input over 6 visual div boxes with below-box text even when heading mentions 账号/手机号', () => {
+    document.body.innerHTML = `
+      <div class="verify-card">
+        <h2>账号登录验证</h2>
+        <div id="visual-wrap" style="position:relative">
+          <input id="overlay-input" type="text" style="opacity:0; position:absolute; inset:0;" />
+          <div class="slot"></div>
+          <div class="slot"></div>
+          <div class="slot"></div>
+          <div class="slot"></div>
+          <div class="slot"></div>
+          <div class="slot"></div>
+        </div>
+        <div class="tip">一条包含验证码的信息已发送至你的手机号或邮箱 hbxt***@outlook.com</div>
+        <div class="tip">请核对识别码后输入验证码以继续</div>
+      </div>
+    `;
+    const wrap = document.getElementById('visual-wrap') as HTMLElement;
+    const inp = document.getElementById('overlay-input') as HTMLInputElement;
+    mockRect(wrap, 360, 56, 100, 120);
+    mockRect(inp, 360, 56, 100, 120);
+    Array.from(document.querySelectorAll<HTMLElement>('.slot')).forEach((slot, i) => {
+      mockRect(slot, 52, 52, 100 + i * 60, 120);
+    });
+
+    const targets = findOTPTargetsInDocument(document);
+    expect(targets.length).toBe(1);
+    expect(targets[0].kind).toBe('single');
+    expect(targets[0].isOverlayInput).toBe(true);
+    expect(targets[0].anchorElement).toBe(wrap);
+    expect(getTargetBoundingRect(targets[0]).width).toBe(360);
+
+    const res = fillOTPTarget(targets[0], '654321');
+    expect(res.ok).toBe(true);
+    expect(inp.value).toBe('654321');
+  });
+
+  it('detects plain 6 square <input type="text"> boxes without maxlength/inputmode using below-box context, and rejects non-OTP square boxes', () => {
+    // 1. Gitee-style plain 6 square <input type="text"> without maxlength=1 / inputmode=numeric, text below
+    document.body.innerHTML = `
+      <div class="gitee-card">
+        <h2>账号登录验证</h2>
+        <div class="six-boxes">
+          <input type="text" />
+          <input type="text" />
+          <input type="text" />
+          <input type="text" />
+          <input type="text" />
+          <input type="text" />
+        </div>
+        <p>一条包含验证码的信息已发送至你的邮箱</p>
+        <p>请核对识别码后输入验证码以继续</p>
+      </div>
+    `;
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('.six-boxes input'));
+    boxes.forEach((b, i) => mockRect(b, 56, 56, 100 + i * 68, 120));
+
+    const target = detectOTPTargetForElement(boxes[0]);
+    expect(target).not.toBeNull();
+    expect(target?.kind).toBe('segmented');
+    expect(target?.inputs.length).toBe(6);
+    expect(target?.autoFillEligible).toBe(true);
+
+    const res = fillOTPTarget(target!, '319842');
+    expect(res.ok).toBe(true);
+    expect(boxes.map((b) => b.value).join('')).toBe('319842');
+
+    // 2. Negative guard: 6 plain square text inputs with NO OTP context must NOT be detected!
+    document.body.innerHTML = `
+      <div class="matrix-card">
+        <h2>矩阵参数配置</h2>
+        <div class="six-boxes">
+          <input type="text" />
+          <input type="text" />
+          <input type="text" />
+          <input type="text" />
+          <input type="text" />
+          <input type="text" />
+        </div>
+        <p>请输入坐标权重</p>
+      </div>
+    `;
+    const matrix = Array.from(document.querySelectorAll<HTMLInputElement>('.six-boxes input'));
+    matrix.forEach((b, i) => mockRect(b, 56, 56, 100 + i * 68, 120));
+    expect(detectOTPTargetForElement(matrix[0])).toBeNull();
+  });
+
+  it('detects and fills sequential-unlock segmented boxes where boxes 2..6 unlock asynchronously', async () => {
+    document.body.innerHTML = `
+      <div class="card">
+        <div class="boxes">
+          <input type="text" />
+          <input type="text" disabled />
+          <input type="text" disabled />
+          <input type="text" disabled />
+        </div>
+        <p>请输入收到的 4 位邮箱验证码</p>
+      </div>
+    `;
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('.boxes input'));
+    boxes.forEach((b, i) => {
+      mockRect(b, 50, 50, 80 + i * 60, 100);
+      b.addEventListener('input', () => {
+        if (b.value && i + 1 < boxes.length) {
+          queueMicrotask(() => {
+            boxes[i + 1].disabled = false;
+          });
+        }
+      });
+    });
+
+    const target = detectOTPTargetForElement(boxes[0]);
+    expect(target).not.toBeNull();
+    expect(target?.sequentialUnlock).toBe(true);
+    expect(target?.inputs.length).toBe(4);
+
+    const res = await fillOTPTargetAsync(target!, '8426');
+    expect(res.ok).toBe(true);
+    expect(boxes.map((b) => b.value).join('')).toBe('8426');
+  });
+
+  it('supports paste-first 6-box framework components and universal deep-focus fallback', () => {
+    // 1. Paste-first handler on box 0 distributes all 6 chars cleanly
+    document.body.innerHTML = `
+      <form method="post">
+        <p>Verification code</p>
+        <div class="paste-boxes">
+          <input type="text" maxlength="1" />
+          <input type="text" maxlength="1" />
+          <input type="text" maxlength="1" />
+          <input type="text" maxlength="1" />
+        </div>
+      </form>
+    `;
+    const pBoxes = Array.from(document.querySelectorAll<HTMLInputElement>('.paste-boxes input'));
+    pBoxes.forEach((b, i) => mockRect(b, 46, 46, 40 + i * 56, 80));
+    let pasteHandled = false;
+    pBoxes[0].addEventListener('paste', (e) => {
+      const txt = e.clipboardData?.getData('text/plain') || '';
+      if (txt.length === 4) {
+        pasteHandled = true;
+        Array.from(txt).forEach((ch, idx) => {
+          pBoxes[idx].value = ch;
+        });
+      }
+    });
+    const pTarget = detectOTPTargetForElement(pBoxes[0])!;
+    const pRes = fillOTPTarget(pTarget, '7731');
+    expect(pRes.ok).toBe(true);
+    expect(pBoxes.map((b) => b.value).join('')).toBe('7731');
+    // Note: in environments with DataTransfer, pasteHandled is true; otherwise per-box fallback succeeds.
+    if (typeof DataTransfer !== 'undefined') {
+      expect(pasteHandled).toBe(true);
+    }
+
+    // 2. Universal active-focus fallback piercing open Shadow DOM
+    document.body.innerHTML = `<div id="shadow-host"></div>`;
+    const host = document.getElementById('shadow-host') as HTMLDivElement;
+    const sr = host.attachShadow({ mode: 'open' });
+    const customInp = document.createElement('input');
+    customInp.type = 'text';
+    customInp.id = 'unrecognized-field';
+    sr.appendChild(customInp);
+    customInp.focus();
+
+    const deep = findDeepActiveEditable(document);
+    expect(deep).toBe(customInp);
+    const fallbackRes = fillActiveEditableFallback(deep!, '918273');
+    expect(fallbackRes.ok).toBe(true);
+    expect(customInp.value).toBe('918273');
+  });
+
+  it('detects 1Password right-edge button overlap inside single OTP inputs', () => {
+    document.body.innerHTML = `
+      <div class="input-wrap" style="position:relative">
+        <input id="otp-1p" type="text" autocomplete="one-time-code" style="padding-right: 44px;" />
+        <com-1password-button id="op-btn"></com-1password-button>
+      </div>
+    `;
+    const inp = document.getElementById('otp-1p') as HTMLInputElement;
+    const opBtn = document.getElementById('op-btn') as HTMLElement;
+    mockRect(inp, 320, 42, 40, 100);
+    mockRect(opBtn, 36, 26, 316, 108);
+
+    const target = detectOTPTargetForElement(inp)!;
+    const obstacleLeft = detectRightEdgeObstacleLeft(target, inp.getBoundingClientRect());
+    expect(obstacleLeft).not.toBeNull();
+    expect(obstacleLeft).toBeLessThanOrEqual(316);
   });
 });

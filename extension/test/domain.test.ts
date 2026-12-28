@@ -4,6 +4,7 @@ import {
   getRegistrableDomain,
   maskOTPCode,
   parseAndValidateServerUrl,
+  selectDoubleConfirmCandidate,
   selectZeroConfirmCandidate,
   toDesensitizedCandidate,
 } from '../src/shared/domain';
@@ -157,5 +158,74 @@ describe('selectZeroConfirmCandidate & candidate desensitization', () => {
     expect(serialized).not.toContain('Secret body');
     expect(cand.maskedCode).toBe('••••10');
     expect(cand.codeLength).toBe(6);
+    expect(cand.fromSpam).toBe(false);
+  });
+
+  it('strictly blocks spam OTPs from zero-confirm autofill and routes them via configurable double-confirm', () => {
+    const now = Date.now();
+    const spamOtp = makeOTP({
+      id: 'otp_spam',
+      fromSpam: true,
+      sourceLabel: 'Gmail · 垃圾箱',
+      issuer: 'Gitee',
+      domainHints: ['gitee.com'],
+      receivedAt: new Date(now - 5_000).toISOString(),
+    });
+
+    // Hard security invariant: spam OTP NEVER gets autoFillTrusted or zero-confirm!
+    const match = evaluateDomainMatch(spamOtp, 'gitee.com');
+    expect(match.level).toBe('exact_domain');
+    expect(match.autoFillTrusted).toBe(false);
+    expect(
+      selectZeroConfirmCandidate([spamOtp], 'gitee.com', 'https://gitee.com', ['https://gitee.com'], now)
+    ).toBeNull();
+
+    // Desensitized candidate preserves fromSpam marker without leaking raw code.
+    const cand = toDesensitizedCandidate(spamOtp, match);
+    expect(cand.fromSpam).toBe(true);
+
+    // In `auto` mode + spamAutofillPolicy='confirm' -> proposes floating double-confirm bar!
+    expect(
+      selectDoubleConfirmCandidate([spamOtp], 'gitee.com', 'https://gitee.com', [], 'auto', 'confirm', now)
+    ).toBe('otp_spam');
+
+    // In `auto` mode + spamAutofillPolicy='manual' -> never pops confirm bar!
+    expect(
+      selectDoubleConfirmCandidate([spamOtp], 'gitee.com', 'https://gitee.com', [], 'auto', 'manual', now)
+    ).toBeNull();
+
+    // In `dropdown` mode -> never pops confirm bar!
+    expect(
+      selectDoubleConfirmCandidate([spamOtp], 'gitee.com', 'https://gitee.com', [], 'dropdown', 'confirm', now)
+    ).toBeNull();
+
+    // In `confirm` mode -> normal domain/brand OTPs pop confirm bar; spam respects spamAutofillPolicy.
+    const smsBrand = makeOTP({
+      id: 'otp_sms_brand',
+      channel: 'sms',
+      issuer: 'GitHub',
+      domainHints: [],
+      receivedAt: new Date(now - 4_000).toISOString(),
+    });
+    expect(
+      selectDoubleConfirmCandidate([smsBrand], 'github.com', 'https://github.com', [], 'confirm', 'confirm', now)
+    ).toBe('otp_sms_brand');
+    expect(
+      selectDoubleConfirmCandidate([spamOtp], 'gitee.com', 'https://gitee.com', [], 'confirm', 'confirm', now)
+    ).toBe('otp_spam');
+    expect(
+      selectDoubleConfirmCandidate([spamOtp], 'gitee.com', 'https://gitee.com', [], 'confirm', 'manual', now)
+    ).toBeNull();
+
+    // Brand-only spam MUST NOT trigger double-confirm (spam requires domain match or explicit origin allowlist).
+    const spamBrandOnly = makeOTP({
+      id: 'otp_spam_brand',
+      fromSpam: true,
+      issuer: 'Gitee',
+      domainHints: [],
+    });
+    expect(
+      selectDoubleConfirmCandidate([spamBrandOnly], 'gitee.com', 'https://gitee.com', [], 'confirm', 'confirm', now)
+    ).toBeNull();
   });
 });

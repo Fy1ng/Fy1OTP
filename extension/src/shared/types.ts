@@ -1,4 +1,8 @@
-export type AutofillMode = 'dropdown' | 'auto';
+export type AutofillMode = 'dropdown' | 'confirm' | 'auto';
+
+export type TriggerPosition = 'auto' | 'outside_right' | 'outside_left';
+
+export type SpamAutofillPolicy = 'manual' | 'confirm';
 
 export type MatchLevel = 'exact_domain' | 'root_domain' | 'brand_only' | 'none';
 
@@ -21,6 +25,7 @@ export interface OTPEntry {
   snippet: string;
   redacted: boolean;
   simulated: boolean;
+  fromSpam?: boolean;
   sourceTimestamp?: string;
   receivedAt: string;
   expiresAt: string;
@@ -46,6 +51,7 @@ export interface DesensitizedCandidate {
   matchLevel: MatchLevel;
   autoFillTrusted: boolean;
   simulated: boolean;
+  fromSpam: boolean;
 }
 
 /**
@@ -56,6 +62,9 @@ export interface ExtensionSettings {
   serverUrl: string;
   autofillMode: AutofillMode;
   autoSubmit: boolean;
+  triggerPosition: TriggerPosition;
+  spamAutofillPolicy: SpamAutofillPolicy;
+  autoCopyNewOtp: boolean;
   disabledHosts: string[];
   /**
    * Explicit per-origin allowlist where the user intentionally permits zero-confirm autofill
@@ -69,6 +78,9 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   serverUrl: 'http://127.0.0.1:18492',
   autofillMode: 'dropdown',
   autoSubmit: false,
+  triggerPosition: 'auto',
+  spamAutofillPolicy: 'confirm',
+  autoCopyNewOtp: false,
   disabledHosts: [],
   trustedAnyOtpOrigins: [],
 };
@@ -87,7 +99,7 @@ export interface StatusSnapshot {
 
 export type ContentToSWMessage =
   | { type: 'CONTENT_GET_STATE'; hasDetectedField: boolean }
-  | { type: 'CONTENT_CLAIM_OTP'; otpId: string; mode: 'manual' | 'auto' }
+  | { type: 'CONTENT_CLAIM_OTP'; otpId: string; mode: 'manual' | 'confirm' | 'auto' }
   | { type: 'CONTENT_OPEN_OPTIONS' };
 
 export type SWToContentMessage =
@@ -97,14 +109,19 @@ export type SWToContentMessage =
       lastError: string;
       autofillMode: AutofillMode;
       autoSubmit: boolean;
+      triggerPosition: TriggerPosition;
+      spamAutofillPolicy: SpamAutofillPolicy;
       siteDisabled: boolean;
       canAutoFillFrame: boolean;
       candidates: DesensitizedCandidate[];
       autoFillCandidateId: string | null;
+      confirmCandidateId: string | null;
     }
   | {
       type: 'SW_TRIGGER_MANUAL_FILL';
       otpId?: string;
+      preferFocused?: boolean;
+      directFillLatest?: boolean;
     };
 
 export type TrustedUIToSWMessage =
@@ -123,10 +140,13 @@ export interface ContentStateResponse {
   lastError: string;
   autofillMode: AutofillMode;
   autoSubmit: boolean;
+  triggerPosition: TriggerPosition;
+  spamAutofillPolicy: SpamAutofillPolicy;
   siteDisabled: boolean;
   canAutoFillFrame: boolean;
   candidates: DesensitizedCandidate[];
   autoFillCandidateId: string | null;
+  confirmCandidateId: string | null;
 }
 
 export interface ClaimOTPResponse {

@@ -112,8 +112,34 @@ h2 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
-@media (max-width: 600px) {
-  .mode-grid, .two-col { grid-template-columns: 1fr; }
+.mode-grid.three-col {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (max-width: 680px) {
+  .mode-grid, .mode-grid.three-col, .two-col { grid-template-columns: 1fr; }
+}
+
+.sub-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 6px;
+}
+.inline-radio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  margin-bottom: 6px;
+}
+.inline-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.inline-radio input {
+  accent-color: var(--accent);
 }
 
 .mode-card {

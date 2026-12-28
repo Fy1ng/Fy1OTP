@@ -3,6 +3,7 @@ import {
   isHostDisabled,
   normalizeHostname,
   parseAndValidateServerUrl,
+  selectDoubleConfirmCandidate,
   selectZeroConfirmCandidate,
   toDesensitizedCandidate,
 } from '../shared/domain';
@@ -29,10 +30,123 @@ import type {
 import { Fy1WSClient } from './ws-client';
 
 const KEEPALIVE_ALARM = 'fy1otp-sw-keepalive';
+const CONTEXT_MENU_FILL_ID = 'fy1otp-fill-focused';
+const OFFSCREEN_PATH = 'offscreen.html';
 
 const syncState = new OTPSyncState();
 let cachedSettings: ExtensionSettings | null = null;
 let restSnapshotAbort: AbortController | null = null;
+let creatingOffscreen: Promise<void> | null = null;
+let offscreenIdleTimer: ReturnType<typeof setTimeout> | null = null;
+let offscreenOpQueue: Promise<void> = Promise.resolve();
+
+async function ensureOffscreenDocument(): Promise<boolean> {
+  if (!chrome.offscreen?.createDocument) return false;
+  const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_PATH);
+  try {
+    if (typeof chrome.runtime.getContexts === 'function') {
+      const existing = await chrome.runtime.getContexts({
+        contextTypes: ['OFFSCREEN_DOCUMENT' as chrome.runtime.ContextType],
+        documentUrls: [offscreenUrl],
+      });
+      if (existing.length > 0) return true;
+    }
+  } catch {
+    // Fall through to guarded creation
+  }
+  if (creatingOffscreen) {
+    await creatingOffscreen;
+    return true;
+  }
+  creatingOffscreen = (async () => {
+    try {
+      await chrome.offscreen.createDocument({
+        url: OFFSCREEN_PATH,
+        reasons: [chrome.offscreen.Reason.CLIPBOARD],
+        justification: 'Write newly received Fy1OTP verification code to system clipboard when user enabled auto-copy.',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('single offscreen document')) {
+        throw err;
+      }
+    }
+  })();
+  try {
+    await creatingOffscreen;
+    return true;
+  } catch {
+    return false;
+  } finally {
+    creatingOffscreen = null;
+  }
+}
+
+function copyTextViaOffscreen(text: string): Promise<boolean> {
+  if (!text) return Promise.resolve(false);
+  const run = offscreenOpQueue.then(async (): Promise<boolean> => {
+    if (offscreenIdleTimer !== null) {
+      clearTimeout(offscreenIdleTimer);
+      offscreenIdleTimer = null;
+    }
+    const ready = await ensureOffscreenDocument();
+    if (!ready) return false;
+    try {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          const res = (await chrome.runtime.sendMessage({
+            target: 'offscreen',
+            type: 'OFFSCREEN_COPY',
+            text,
+          })) as { ok?: boolean } | undefined;
+          if (res?.ok) return true;
+        } catch {
+          // Offscreen document listener may still be finishing startup
+        }
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      return false;
+    } finally {
+      offscreenIdleTimer = setTimeout(() => {
+        offscreenIdleTimer = null;
+        offscreenOpQueue = offscreenOpQueue.then(async () => {
+          if (offscreenIdleTimer !== null) return;
+          try {
+            await chrome.offscreen?.closeDocument?.();
+          } catch {
+            // ignore
+          }
+        });
+      }, 15_000);
+    }
+  });
+  offscreenOpQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+function ensureContextMenus(): void {
+  try {
+    if (!chrome.contextMenus?.create) return;
+    chrome.contextMenus.removeAll(() => {
+      void chrome.runtime.lastError;
+      chrome.contextMenus.create(
+        {
+          id: CONTEXT_MENU_FILL_ID,
+          title: '填入最新 Fy1OTP 验证码',
+          contexts: ['editable', 'page'],
+        },
+        () => {
+          void chrome.runtime.lastError;
+        }
+      );
+    });
+  } catch {
+    // ignore in restricted environments
+  }
+}
 
 function notifyOpenPopups(): void {
   try {
@@ -86,6 +200,23 @@ const wsClient = new Fy1WSClient({
       return;
     }
     if (res.changed) {
+      if (
+        res.newOtp &&
+        !res.newOtp.simulated &&
+        !res.newOtp.usedAt &&
+        Date.now() < Date.parse(res.newOtp.expiresAt)
+      ) {
+        const freshCode = res.newOtp.code;
+        void getSettingsCached().then((settings) => {
+          if (settings.autoCopyNewOtp && freshCode) {
+            void copyTextViaOffscreen(freshCode).then((ok) => {
+              if (!ok) {
+                console.warn('[Fy1OTP] Background auto-copy via offscreen document did not succeed');
+              }
+            });
+          }
+        });
+      }
       void refreshBadge();
       void pushUpdatesToTrackedFrames();
       notifyOpenPopups();
@@ -97,6 +228,7 @@ async function initServiceWorker(): Promise<void> {
   await hardenSessionStorageAccess();
   cachedSettings = await loadSettings();
   ensureKeepaliveAlarm();
+  ensureContextMenus();
   wsClient.ensureConnected();
   await refreshBadge();
 }
@@ -137,21 +269,70 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   }
 });
 
+async function sendManualFillToTab(
+  tabId: number,
+  msg: Extract<SWToContentMessage, { type: 'SW_TRIGGER_MANUAL_FILL' }>,
+  preferredFrameId?: number
+): Promise<{ ok: boolean; error?: string }> {
+  const candidateFrameIds: number[] = [];
+  if (typeof preferredFrameId === 'number') {
+    candidateFrameIds.push(preferredFrameId);
+  }
+  if (!candidateFrameIds.includes(0)) {
+    candidateFrameIds.push(0);
+  }
+  for (const frame of trackedFrames.values()) {
+    if (frame.tabId === tabId && !candidateFrameIds.includes(frame.frameId)) {
+      candidateFrameIds.push(frame.frameId);
+    }
+  }
+
+  let lastError = '当前页面未检测到可填入的验证码框 (或不支持扩展注入)';
+  for (const fid of candidateFrameIds) {
+    try {
+      const res = (await chrome.tabs.sendMessage(tabId, msg, { frameId: fid })) as
+        | { ok?: boolean; error?: string }
+        | undefined;
+      if (res?.ok) {
+        return { ok: true };
+      }
+      if (res?.error) {
+        lastError = res.error;
+      }
+    } catch {
+      // Frame may not have content script injected
+    }
+  }
+  return { ok: false, error: lastError };
+}
+
+chrome.contextMenus?.onClicked.addListener((info, tab) => {
+  if (info.menuItemId !== CONTEXT_MENU_FILL_ID || tab?.id === undefined) return;
+  void (async () => {
+    wsClient.ensureConnected();
+    await fetchRestSnapshotIfDisconnected(false);
+    await sendManualFillToTab(
+      tab.id!,
+      {
+        type: 'SW_TRIGGER_MANUAL_FILL',
+        preferFocused: true,
+        directFillLatest: true,
+      },
+      info.frameId
+    );
+  })();
+});
+
 chrome.commands.onCommand.addListener((command) => {
   if (command !== 'fill-latest-otp') return;
   void (async () => {
     wsClient.ensureConnected();
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) return;
-    try {
-      await chrome.tabs.sendMessage(
-        tab.id,
-        { type: 'SW_TRIGGER_MANUAL_FILL' } satisfies SWToContentMessage,
-        { frameId: 0 }
-      );
-    } catch {
-      // Tab may not have content script (e.g. chrome:// page)
-    }
+    await sendManualFillToTab(tab.id, {
+      type: 'SW_TRIGGER_MANUAL_FILL',
+      preferFocused: true,
+    });
   })();
 });
 
@@ -231,13 +412,23 @@ function buildDesensitizedForFrame(
     toDesensitizedCandidate(entry, match)
   );
 
-  // Strict security invariant: zero-confirm autofill ONLY allowed in top-level active trusted document!
-  // Cross-origin or nested iframes ALWAYS require manual user confirmation.
+  // Strict security invariant: zero-confirm autofill & proactive confirm bar ONLY allowed in
+  // top-level active trusted document! Cross-origin or nested iframes ALWAYS require manual selection.
   const canAutoFillFrame = frame.isTopFrame && tabIsActive && !siteDisabled;
   const autoFillCandidateId =
     canAutoFillFrame && settings.autofillMode === 'auto'
       ? selectZeroConfirmCandidate(unused, frame.host, frame.origin, settings.trustedAnyOtpOrigins)
       : null;
+  const confirmCandidateId = canAutoFillFrame
+    ? selectDoubleConfirmCandidate(
+        unused,
+        frame.host,
+        frame.origin,
+        settings.trustedAnyOtpOrigins,
+        settings.autofillMode,
+        settings.spamAutofillPolicy
+      )
+    : null;
 
   return {
     ok: true,
@@ -245,10 +436,13 @@ function buildDesensitizedForFrame(
     lastError: wsClient.error,
     autofillMode: settings.autofillMode,
     autoSubmit: settings.autoSubmit,
+    triggerPosition: settings.triggerPosition,
+    spamAutofillPolicy: settings.spamAutofillPolicy,
     siteDisabled,
     canAutoFillFrame,
     candidates,
     autoFillCandidateId,
+    confirmCandidateId,
   };
 }
 
@@ -271,10 +465,13 @@ async function pushUpdatesToTrackedFrames(): Promise<void> {
       lastError: payload.lastError,
       autofillMode: payload.autofillMode,
       autoSubmit: payload.autoSubmit,
+      triggerPosition: payload.triggerPosition,
+      spamAutofillPolicy: payload.spamAutofillPolicy,
       siteDisabled: payload.siteDisabled,
       canAutoFillFrame: payload.canAutoFillFrame,
       candidates: payload.candidates,
       autoFillCandidateId: payload.autoFillCandidateId,
+      confirmCandidateId: payload.confirmCandidateId,
     };
     try {
       const target: chrome.tabs.MessageSendOptions = { frameId: frame.frameId };
@@ -337,7 +534,7 @@ async function fetchRestSnapshotIfDisconnected(notifyPopups = false): Promise<vo
 async function handleContentClaimOTP(
   frame: TrackedFrame,
   otpId: string,
-  mode: 'manual' | 'auto'
+  mode: 'manual' | 'confirm' | 'auto'
 ): Promise<ClaimOTPResponse> {
   const settings = await getSettingsCached();
   if (isHostDisabled(frame.host, settings.disabledHosts)) {
@@ -362,6 +559,22 @@ async function handleContentClaimOTP(
     );
     if (!eligibleId || eligibleId !== otpId) {
       return { ok: false, reason: 'not_eligible_for_autofill' };
+    }
+  } else if (mode === 'confirm') {
+    if (!frame.isTopFrame) {
+      return { ok: false, reason: 'iframe_autofill_forbidden' };
+    }
+    if (settings.autofillMode === 'dropdown') {
+      return { ok: false, reason: 'autofill_mode_changed' };
+    }
+    if (cached?.simulated) {
+      return { ok: false, reason: 'not_eligible_for_autofill' };
+    }
+    if (cached?.fromSpam && settings.spamAutofillPolicy !== 'confirm') {
+      return { ok: false, reason: 'spam_manual_only' };
+    }
+    if (cached && Date.now() >= Date.parse(cached.expiresAt)) {
+      return { ok: false, reason: 'expired' };
     }
   } else if (cached && Date.now() >= Date.parse(cached.expiresAt)) {
     return { ok: false, reason: 'expired' };
@@ -660,15 +873,24 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
           return;
         }
         case 'UI_SAVE_SETTINGS': {
-          const { settings } = await saveSettingsWithSecretHygiene(rawMsg.settings, {
+          const prevUrl = cachedSettings?.serverUrl;
+          const { settings, originChanged } = await saveSettingsWithSecretHygiene(rawMsg.settings, {
             sessionSecret: rawMsg.sessionSecret,
             clearSecret: rawMsg.clearSecret,
           });
           cachedSettings = settings;
-          restSnapshotAbort?.abort();
-          restSnapshotAbort = null;
-          syncState.reset();
-          wsClient.reconnectNow();
+          const connectionConfigChanged =
+            originChanged ||
+            prevUrl !== settings.serverUrl ||
+            Boolean(rawMsg.sessionSecret && rawMsg.sessionSecret.trim() !== '') ||
+            Boolean(rawMsg.clearSecret) ||
+            !wsClient.isOpen;
+          if (connectionConfigChanged) {
+            restSnapshotAbort?.abort();
+            restSnapshotAbort = null;
+            syncState.reset();
+            wsClient.reconnectNow();
+          }
           await pushUpdatesToTrackedFrames();
           notifyOpenPopups();
           sendResponse({ ok: true, settings });
@@ -704,20 +926,12 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
             sendResponse({ ok: false, error: '未找到当前活动标签页' });
             return;
           }
-          try {
-            const tabRes = (await chrome.tabs.sendMessage(
-              tab.id,
-              { type: 'SW_TRIGGER_MANUAL_FILL', otpId: rawMsg.otpId } satisfies SWToContentMessage,
-              { frameId: 0 }
-            )) as { ok?: boolean; error?: string } | undefined;
-            if (tabRes?.ok) {
-              sendResponse({ ok: true });
-            } else {
-              sendResponse({ ok: false, error: tabRes?.error || '当前页面未检测到可填入的验证码框' });
-            }
-          } catch {
-            sendResponse({ ok: false, error: '当前页面未检测到可填入的验证码框 (或不支持扩展注入)' });
-          }
+          const tabRes = await sendManualFillToTab(tab.id, {
+            type: 'SW_TRIGGER_MANUAL_FILL',
+            otpId: rawMsg.otpId,
+            preferFocused: true,
+          });
+          sendResponse(tabRes);
           return;
         }
         case 'UI_TOGGLE_SITE_DISABLED': {

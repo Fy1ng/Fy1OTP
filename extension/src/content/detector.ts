@@ -6,6 +6,14 @@ export interface OTPTarget {
   score: number;
   /** True ONLY when explicit OTP semantics (autocomplete="one-time-code" or strong OTP keyword) are confirmed. */
   autoFillEligible: boolean;
+  /** Visible wrapper element to anchor trigger pill & dropdown (e.g. 6 visual div slots for transparent single input). */
+  anchorElement?: HTMLElement;
+  /** True when `primary` is an overlaid/transparent single `<input>` backed by visual boxes. */
+  isOverlayInput?: boolean;
+  /** True when segmented boxes `1..N-1` start disabled/readOnly and unlock sequentially as earlier digits are filled. */
+  sequentialUnlock?: boolean;
+  /** True only for explicit user-triggered active-focus fallback targets (never eligible for auto/confirm). */
+  isManualFallback?: boolean;
 }
 
 const EXCLUDED_INPUT_TYPES = new Set([
@@ -91,7 +99,7 @@ const STRONG_OTP_KEYWORDS = [
   'mfa',
 ];
 
-const NEGATIVE_KEYWORDS = [
+const CONTEXT_NEGATIVE_KEYWORDS = [
   '图形验证码',
   '图片验证码',
   '人机验证',
@@ -99,14 +107,6 @@ const NEGATIVE_KEYWORDS = [
   'captcha',
   'recaptcha',
   'turnstile',
-  'username',
-  '用户名',
-  '账号',
-  '邮箱地址',
-  '手机号',
-  '电话号码',
-  'phone number',
-  'mobile number',
   'credit card',
   'card number',
   '银行卡',
@@ -115,6 +115,24 @@ const NEGATIVE_KEYWORDS = [
   'postal',
   'zip code',
   '邮编',
+  'coupon',
+  'promo',
+  '优惠码',
+  '折扣码',
+  '邀请码',
+  'referral',
+];
+
+const NEGATIVE_KEYWORDS = [
+  ...CONTEXT_NEGATIVE_KEYWORDS,
+  'username',
+  '用户名',
+  '账号',
+  '邮箱地址',
+  '手机号',
+  '电话号码',
+  'phone number',
+  'mobile number',
   'search',
   '搜索',
   'price',
@@ -122,12 +140,6 @@ const NEGATIVE_KEYWORDS = [
   '金额',
   '数量',
   'quantity',
-  'coupon',
-  'promo',
-  '优惠码',
-  '折扣码',
-  '邀请码',
-  'referral',
 ];
 
 function isASCIIWordChar(code: number): boolean {
@@ -158,12 +170,8 @@ export function containsKeywordSafe(haystack: string, keyword: string): boolean 
   return false;
 }
 
-export function isInputVisibleAndEditable(el: HTMLInputElement): boolean {
+export function isElementRectVisible(el: HTMLElement): boolean {
   if (!el || !el.isConnected) return false;
-  if (el.disabled || el.readOnly) return false;
-  const type = (el.getAttribute('type') || 'text').toLowerCase();
-  if (EXCLUDED_INPUT_TYPES.has(type)) return false;
-
   const style = window.getComputedStyle(el);
   if (
     style.display === 'none' ||
@@ -173,7 +181,31 @@ export function isInputVisibleAndEditable(el: HTMLInputElement): boolean {
     return false;
   }
   const rect = el.getBoundingClientRect();
-  if (rect.width < 12 || rect.height < 12) return false;
+  return rect.width >= 12 && rect.height >= 12;
+}
+
+export function isInputVisibleAndEditable(el: HTMLInputElement): boolean {
+  if (!el || !el.isConnected) return false;
+  if (el.disabled || el.readOnly) return false;
+  const type = (el.getAttribute('type') || 'text').toLowerCase();
+  if (EXCLUDED_INPUT_TYPES.has(type)) return false;
+  return isElementRectVisible(el);
+}
+
+function isInputVisibleBoxIgnoringReadonly(el: HTMLInputElement): boolean {
+  if (!el || !el.isConnected) return false;
+  const type = (el.getAttribute('type') || 'text').toLowerCase();
+  if (EXCLUDED_INPUT_TYPES.has(type)) return false;
+  return isElementRectVisible(el);
+}
+
+function isOverlayInputEditable(el: HTMLInputElement): boolean {
+  if (!el || !el.isConnected) return false;
+  if (el.disabled || el.readOnly) return false;
+  const type = (el.getAttribute('type') || 'text').toLowerCase();
+  if (type !== 'text' && type !== 'tel' && type !== 'number' && type !== 'password') return false;
+  const style = window.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden') return false;
   return true;
 }
 
@@ -213,43 +245,100 @@ function getFieldSignalsText(el: HTMLInputElement): string {
     el.placeholder || '',
     el.getAttribute('aria-label') || '',
     el.getAttribute('data-testid') || '',
+    el.className && typeof el.className === 'string' ? el.className : '',
     getAssociatedLabelText(el),
   ]
     .filter(Boolean)
     .join(' ');
 }
 
-function getNearbyContextText(el: HTMLInputElement): string {
-  const container = el.closest('form, fieldset, [role="dialog"], section, main') || el.parentElement;
-  if (!container) return '';
-  const headings = Array.from(container.querySelectorAll('h1, h2, h3, legend, p, label'))
-    .slice(0, 6)
-    .map((n) => n.textContent?.trim() || '')
-    .filter((t) => t.length > 0 && t.length <= 140);
+function collectShortTextBlocks(root: HTMLElement, limit = 12): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const nodes = Array.from(root.querySelectorAll<HTMLElement>('h1, h2, h3, legend, p, label, small, span, div'));
+  for (const n of nodes) {
+    if (out.length >= limit) break;
+    if (n.tagName === 'DIV' || n.tagName === 'SPAN') {
+      if (n.querySelector('form, input')) continue;
+      // Only take leaf or near-leaf blocks so large wrappers don't swallow whole sections.
+      if (n.children.length > 3) continue;
+    }
+    const t = (n.textContent || '').trim().replace(/\s+/g, ' ');
+    if (t.length === 0 || t.length > 140 || seen.has(t)) continue;
+    seen.add(t);
+    out.push(t);
+  }
+  return out;
+}
 
-  // Real-world login cards commonly place heading/instruction text immediately BEFORE <form>.
-  // Walk backwards ONLY over immediately preceding siblings and stop at another <form>
-  // so headings belonging to a later or different form can never contaminate this form's semantics.
-  if (
-    container.tagName === 'FORM' &&
-    container.parentElement &&
-    container.parentElement !== document.body &&
-    container.parentElement !== document.documentElement
-  ) {
-    let prev = container.previousElementSibling;
-    for (let steps = 0; steps < 4 && prev; steps++, prev = prev.previousElementSibling) {
-      if (prev.tagName === 'FORM' || prev.querySelector('form')) {
-        break;
-      }
-      if (/^(H1|H2|H3|P|HEADER|LABEL)$/.test(prev.tagName)) {
-        const t = prev.textContent?.trim() || '';
-        if (t.length > 0 && t.length <= 140) {
-          headings.push(t);
+function getNearbyContextText(el: HTMLElement): string {
+  const form = el.closest('form');
+  const snippets: string[] = [];
+
+  if (form) {
+    snippets.push(...collectShortTextBlocks(form, 12));
+
+    // Real-world login cards commonly place heading/instruction text immediately BEFORE <form>.
+    // Walk backwards ONLY over immediately preceding siblings and stop at another <form>
+    // so headings belonging to a later or different form can never contaminate this form's semantics.
+    if (
+      form.parentElement &&
+      form.parentElement !== document.body &&
+      form.parentElement !== document.documentElement
+    ) {
+      let prev = form.previousElementSibling;
+      for (let steps = 0; steps < 4 && prev; steps++, prev = prev.previousElementSibling) {
+        if (prev.tagName === 'FORM' || prev.querySelector('form')) {
+          break;
+        }
+        if (/^(H1|H2|H3|P|HEADER|LABEL|DIV|SPAN)$/.test(prev.tagName) && !prev.querySelector('input')) {
+          const t = (prev.textContent || '').trim().replace(/\s+/g, ' ');
+          if (t.length > 0 && t.length <= 140) {
+            snippets.push(t);
+          }
         }
       }
     }
+    return snippets.join(' ');
   }
-  return headings.join(' ');
+
+  // Form-less SPA cards (e.g. Gitee / Vue / React verification dialogs):
+  // Climb up to a local card container that does NOT contain any separate <form>.
+  let card: HTMLElement | null =
+    el.closest<HTMLElement>('fieldset, [role="dialog"], section, main') || el.parentElement;
+  if (!card || card.querySelector('form')) {
+    card = el.parentElement;
+    for (let depth = 0; depth < 3 && card?.parentElement; depth++) {
+      const parent = card.parentElement;
+      if (parent === document.body || parent === document.documentElement) break;
+      if (parent.querySelector('form')) break;
+      card = parent;
+    }
+  }
+
+  if (card && !card.querySelector('form')) {
+    snippets.push(...collectShortTextBlocks(card, 12));
+  }
+
+  // Also check up to 4 preceding & following siblings of the immediate input/boxes block
+  // (e.g. Gitee puts "一条包含验证码的信息已发送至你的邮箱... 识别码 BLK" right BELOW the 6 boxes!).
+  let boxBlock: HTMLElement | null = el.parentElement;
+  if (boxBlock && boxBlock !== document.body && boxBlock !== document.documentElement) {
+    let prev = boxBlock.previousElementSibling;
+    for (let steps = 0; steps < 4 && prev; steps++, prev = prev.previousElementSibling) {
+      if (prev.tagName === 'FORM' || prev.querySelector('form, input')) break;
+      const t = (prev.textContent || '').trim().replace(/\s+/g, ' ');
+      if (t.length > 0 && t.length <= 140) snippets.push(t);
+    }
+    let next = boxBlock.nextElementSibling;
+    for (let steps = 0; steps < 4 && next; steps++, next = next.nextElementSibling) {
+      if (next.tagName === 'FORM' || next.querySelector('form, input')) break;
+      const t = (next.textContent || '').trim().replace(/\s+/g, ' ');
+      if (t.length > 0 && t.length <= 140) snippets.push(t);
+    }
+  }
+
+  return snippets.join(' ');
 }
 
 function hasAnyKeyword(text: string, list: string[]): boolean {
@@ -259,41 +348,275 @@ function hasAnyKeyword(text: string, list: string[]): boolean {
   return false;
 }
 
+function isHorizontallyAlignedRow(elements: HTMLElement[]): boolean {
+  if (elements.length < 4) return false;
+  const rects = elements.map((e) => e.getBoundingClientRect());
+  const baseTop = rects[0].top;
+  return rects.every((r) => Math.abs(r.top - baseTop) <= 24);
+}
+
+function isStrictSingleCharOtpCell(el: HTMLInputElement): boolean {
+  const type = (el.getAttribute('type') || 'text').toLowerCase();
+  if (type !== 'text' && type !== 'tel' && type !== 'number' && type !== 'password') {
+    return false;
+  }
+  const ml = el.maxLength;
+  if (ml === 1) return true;
+  if (ml > 1 && ml <= 4) {
+    // Reject 4-digit credit card segments.
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  const inputMode = (el.getAttribute('inputmode') || '').toLowerCase();
+  return (
+    rect.width > 0 &&
+    rect.width <= 64 &&
+    (inputMode === 'numeric' || inputMode === 'decimal' || type === 'tel' || type === 'number')
+  );
+}
+
 /**
- * Detects a segmented multi-box OTP group (4 to 8 adjacent narrow/maxlength=1 inputs)
- * belonging to the SAME form (or all form-less) containing `anchor`.
+ * Matches plain square `<input type="text">` OTP boxes (e.g. Gitee, Ant Design, Vue custom 6-box widgets)
+ * that omit both `maxlength="1"` and `inputmode="numeric"`.
+ * Precision invariant: callers MUST pair this with strong OTP context semantics!
+ */
+function isSquareOtpCell(el: HTMLInputElement): boolean {
+  const type = (el.getAttribute('type') || 'text').toLowerCase();
+  if (type !== 'text' && type !== 'tel' && type !== 'number' && type !== 'password') {
+    return false;
+  }
+  const ml = el.maxLength;
+  if (ml > 1 && ml <= 4) {
+    // Reject 2-4 char date/credit-card segments.
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  if (rect.width < 24 || rect.width > 88 || rect.height < 24 || rect.height > 88) {
+    return false;
+  }
+  const ratio = rect.width / rect.height;
+  return ratio >= 0.55 && ratio <= 1.85;
+}
+
+function findSegmentedContainer(
+  el: HTMLInputElement,
+  anchorForm: HTMLFormElement | null,
+  predicate: (inp: HTMLInputElement) => boolean
+): HTMLElement | null {
+  let cur: HTMLElement | null = el.parentElement;
+  for (let depth = 0; depth < 4 && cur; depth++) {
+    const cells = Array.from(cur.querySelectorAll<HTMLInputElement>('input')).filter(
+      (inp) => predicate(inp) && (inp.form || null) === anchorForm
+    );
+    if (cells.length >= 4 && cells.length <= 8) {
+      return cur;
+    }
+    if (cells.length > 8) {
+      return null;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+/**
+ * Finds a visible wrapper rendering 4..8 square visual slot elements (`<div>`/`<span>`/`<li>`)
+ * around a transparent or overlaid single `<input>` (Shadcn `input-otp`, Gitee, Vue, Alipay pattern).
+ */
+function findVisualSlotContainer(el: HTMLInputElement): HTMLElement | null {
+  let cur: HTMLElement | null = el.parentElement;
+  for (let depth = 0; depth < 3 && cur; depth++) {
+    if (cur === document.body || cur === document.documentElement) break;
+    if (!isElementRectVisible(cur)) {
+      cur = cur.parentElement;
+      continue;
+    }
+    const visualBoxes = Array.from(cur.querySelectorAll<HTMLElement>('div, span, li')).filter((node) => {
+      if (node === el || node.contains(el)) return false;
+      if (node.querySelector('input, form')) return false;
+      // Only take leaf visual cells (or cells containing at most a single cursor/char span).
+      if (node.querySelector('div, li')) return false;
+      if (!isElementRectVisible(node)) return false;
+      const r = node.getBoundingClientRect();
+      if (r.width < 24 || r.width > 96 || r.height < 24 || r.height > 96) return false;
+      const ratio = r.width / r.height;
+      return ratio >= 0.5 && ratio <= 1.9;
+    });
+
+    if (visualBoxes.length >= 4 && visualBoxes.length <= 8 && isHorizontallyAlignedRow(visualBoxes)) {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+/**
+ * Detects a transparent/overlaid single `<input>` paired with 4..8 visual box elements
+ * (Shadcn `input-otp`, Gitee, Vue, Alipay pattern).
+ */
+export function detectOverlaySingleOTP(el: HTMLInputElement): OTPTarget | null {
+  if (!isOverlayInputEditable(el)) return null;
+  const ac = (el.getAttribute('autocomplete') || '').trim().toLowerCase();
+  if (EXCLUDED_AUTOCOMPLETE.has(ac)) return null;
+
+  const slotContainer = findVisualSlotContainer(el);
+  const style = window.getComputedStyle(el);
+  const rect = el.getBoundingClientRect();
+  const isVisuallyHiddenOverlay =
+    (style.opacity !== '' && Number.parseFloat(style.opacity) < 0.05) ||
+    rect.width < 12 ||
+    rect.height < 12 ||
+    style.color === 'transparent';
+
+  let anchorEl: HTMLElement | null = slotContainer;
+  if (!anchorEl) {
+    // Fallback ONLY when the transparent/tiny input is actively focused and explicitly OTP-labeled.
+    if (
+      isVisuallyHiddenOverlay &&
+      document.activeElement === el &&
+      el.parentElement &&
+      isElementRectVisible(el.parentElement)
+    ) {
+      const pr = el.parentElement.getBoundingClientRect();
+      if (pr.height <= 160 && pr.width <= 680) {
+        anchorEl = el.parentElement;
+      }
+    }
+  }
+  if (!anchorEl) return null;
+
+  // If the input is normally visible and NOT an overlay, let standard single-input scoring handle it
+  // UNLESS it sits directly inside a 4..8 visual-slot widget.
+  if (!isVisuallyHiddenOverlay && !slotContainer) return null;
+
+  const type = (el.getAttribute('type') || 'text').toLowerCase();
+  const fieldText = getFieldSignalsText(el);
+  const nearbyText = getNearbyContextText(anchorEl);
+  const combined = `${fieldText} ${nearbyText}`;
+  const hasStrongFieldKw = hasAnyKeyword(fieldText, STRONG_OTP_KEYWORDS);
+  const hasStrongCombinedKw = ac === 'one-time-code' || hasStrongFieldKw || hasAnyKeyword(combined, STRONG_OTP_KEYWORDS);
+
+  if (type === 'password') {
+    const isPasswordLabeled =
+      containsKeywordSafe(fieldText, 'password') ||
+      containsKeywordSafe(fieldText, 'passphrase') ||
+      (fieldText.includes('密码') && !fieldText.includes('动态密码') && !fieldText.includes('一次性密码'));
+    if (ac !== 'one-time-code' && (!hasStrongFieldKw || isPasswordLabeled)) {
+      return null;
+    }
+  }
+
+  if (hasAnyKeyword(fieldText, NEGATIVE_KEYWORDS) && ac !== 'one-time-code') {
+    return null;
+  }
+
+  // Must confirm explicit OTP semantics (either one-time-code or strong OTP keyword in field/nearby).
+  if (!hasStrongCombinedKw) return null;
+  if (hasAnyKeyword(nearbyText, CONTEXT_NEGATIVE_KEYWORDS) && ac !== 'one-time-code' && !hasStrongFieldKw) {
+    return null;
+  }
+
+  return {
+    kind: 'single',
+    primary: el,
+    inputs: [el],
+    anchorElement: anchorEl,
+    isOverlayInput: true,
+    form: el.form || null,
+    score: ac === 'one-time-code' ? 118 : 104,
+    autoFillEligible: true,
+  };
+}
+
+/**
+ * Detects a segmented multi-box OTP group (4 to 8 adjacent narrow/maxlength=1 or plain square inputs,
+ * including sequential-unlock boxes where boxes 2..N start disabled/readOnly) belonging to the SAME form.
  * Rejects credit card 4x4 groups, cross-form groupings, and date triples.
  * Zero-confirm `autoFillEligible` requires explicit OTP semantics.
  */
 export function detectSegmentedGroup(anchor: HTMLInputElement): OTPTarget | null {
-  if (!isInputVisibleAndEditable(anchor)) return null;
-  if (!isSingleCharOtpCell(anchor)) return null;
-
+  if (!isInputVisibleBoxIgnoringReadonly(anchor)) return null;
   const anchorForm = anchor.form || null;
-  const container = findSegmentedContainer(anchor, anchorForm);
-  if (!container) return null;
 
-  const candidates = Array.from(container.querySelectorAll<HTMLInputElement>('input')).filter(
-    (inp) =>
-      isInputVisibleAndEditable(inp) &&
-      isSingleCharOtpCell(inp) &&
-      (inp.form || null) === anchorForm
-  );
-  if (candidates.length < 4 || candidates.length > 8) return null;
-  if (!candidates.includes(anchor)) return null;
+  // Pass 1: Classic strict single-char cells (all editable).
+  if (isInputVisibleAndEditable(anchor) && isStrictSingleCharOtpCell(anchor)) {
+    const container = findSegmentedContainer(
+      anchor,
+      anchorForm,
+      (inp) => isInputVisibleAndEditable(inp) && isStrictSingleCharOtpCell(inp)
+    );
+    if (container) {
+      const candidates = Array.from(container.querySelectorAll<HTMLInputElement>('input')).filter(
+        (inp) =>
+          isInputVisibleAndEditable(inp) &&
+          isStrictSingleCharOtpCell(inp) &&
+          (inp.form || null) === anchorForm
+      );
+      if (candidates.length >= 4 && candidates.length <= 8 && candidates.includes(anchor)) {
+        const res = finalizeSegmentedGroup(candidates, anchor, anchorForm, false, false);
+        if (res) return res;
+      }
+    }
+  }
 
-  // Reject if inputs have conflicting autocomplete like cc-number or explicit negative cues.
-  const combinedSignals =
-    candidates.map((c) => getFieldSignalsText(c)).join(' ') + ' ' + getNearbyContextText(anchor);
+  // Pass 2: Plain square `<input type="text">` boxes (e.g. Gitee / Vue / Ant Design without maxlength=1)
+  // AND sequential-unlock boxes (box 0 editable, boxes 1..N-1 initially disabled/readOnly).
+  if (isStrictSingleCharOtpCell(anchor) || isSquareOtpCell(anchor)) {
+    const container = findSegmentedContainer(
+      anchor,
+      anchorForm,
+      (inp) => isInputVisibleBoxIgnoringReadonly(inp) && (isStrictSingleCharOtpCell(inp) || isSquareOtpCell(inp))
+    );
+    if (container) {
+      const candidates = Array.from(container.querySelectorAll<HTMLInputElement>('input')).filter(
+        (inp) =>
+          isInputVisibleBoxIgnoringReadonly(inp) &&
+          (isStrictSingleCharOtpCell(inp) || isSquareOtpCell(inp)) &&
+          (inp.form || null) === anchorForm
+      );
+      if (
+        candidates.length >= 4 &&
+        candidates.length <= 8 &&
+        candidates.includes(anchor) &&
+        isInputVisibleAndEditable(candidates[0]) &&
+        isHorizontallyAlignedRow(candidates)
+      ) {
+        const sequentialUnlock = candidates.slice(1).some((c) => c.disabled || c.readOnly);
+        return finalizeSegmentedGroup(candidates, anchor, anchorForm, true, sequentialUnlock);
+      }
+    }
+  }
+
+  return null;
+}
+
+function finalizeSegmentedGroup(
+  candidates: HTMLInputElement[],
+  anchor: HTMLInputElement,
+  anchorForm: HTMLFormElement | null,
+  requireStrongSemantics: boolean,
+  sequentialUnlock: boolean
+): OTPTarget | null {
   for (const c of candidates) {
     const ac = (c.getAttribute('autocomplete') || '').trim().toLowerCase();
     if (EXCLUDED_AUTOCOMPLETE.has(ac)) return null;
   }
+
+  const fieldsSignals = candidates.map((c) => getFieldSignalsText(c)).join(' ');
+  const nearbySignals = getNearbyContextText(anchor);
+  const combinedSignals = `${fieldsSignals} ${nearbySignals}`;
   const hasOneTimeAC = candidates.some(
     (c) => (c.getAttribute('autocomplete') || '').trim().toLowerCase() === 'one-time-code'
   );
   const hasStrongSemantics = hasOneTimeAC || hasAnyKeyword(combinedSignals, STRONG_OTP_KEYWORDS);
-  if (hasAnyKeyword(combinedSignals, NEGATIVE_KEYWORDS) && !hasStrongSemantics) {
+  if (requireStrongSemantics && !hasStrongSemantics) {
+    return null;
+  }
+  if (
+    (hasAnyKeyword(fieldsSignals, NEGATIVE_KEYWORDS) || hasAnyKeyword(nearbySignals, CONTEXT_NEGATIVE_KEYWORDS)) &&
+    !hasStrongSemantics
+  ) {
     return null;
   }
 
@@ -311,43 +634,8 @@ export function detectSegmentedGroup(anchor: HTMLInputElement): OTPTarget | null
     form: anchorForm,
     score,
     autoFillEligible: hasStrongSemantics,
+    sequentialUnlock: sequentialUnlock || undefined,
   };
-}
-
-function isSingleCharOtpCell(el: HTMLInputElement): boolean {
-  const type = (el.getAttribute('type') || 'text').toLowerCase();
-  if (type !== 'text' && type !== 'tel' && type !== 'number' && type !== 'password') {
-    return false;
-  }
-  const ml = el.maxLength;
-  if (ml === 1) return true;
-  if (ml > 1 && ml <= 4) {
-    // Reject 4-digit credit card segments; allow maxlength=6 on first box ONLY if siblings are maxlength=1.
-    return false;
-  }
-  const rect = el.getBoundingClientRect();
-  const inputMode = (el.getAttribute('inputmode') || '').toLowerCase();
-  return rect.width > 0 && rect.width <= 64 && (inputMode === 'numeric' || inputMode === 'decimal' || type === 'tel' || type === 'number');
-}
-
-function findSegmentedContainer(el: HTMLInputElement, anchorForm: HTMLFormElement | null): HTMLElement | null {
-  let cur: HTMLElement | null = el.parentElement;
-  for (let depth = 0; depth < 4 && cur; depth++) {
-    const cells = Array.from(cur.querySelectorAll<HTMLInputElement>('input')).filter(
-      (inp) =>
-        isInputVisibleAndEditable(inp) &&
-        isSingleCharOtpCell(inp) &&
-        (inp.form || null) === anchorForm
-    );
-    if (cells.length >= 4 && cells.length <= 8) {
-      return cur;
-    }
-    if (cells.length > 8) {
-      return null;
-    }
-    cur = cur.parentElement;
-  }
-  return null;
 }
 
 /**
@@ -355,11 +643,15 @@ function findSegmentedContainer(el: HTMLInputElement, anchorForm: HTMLFormElemen
  * Returns null if excluded or below precision threshold.
  */
 export function detectOTPTargetForElement(el: HTMLInputElement): OTPTarget | null {
-  if (!isInputVisibleAndEditable(el)) return null;
+  // 1. Check transparent/overlaid single `<input>` over visual boxes first (handles opacity:0 / 1x1 inputs!).
+  const overlayTarget = detectOverlaySingleOTP(el);
+  if (overlayTarget) return overlayTarget;
 
-  // 1. Check segmented multi-box group first.
+  // 2. Check segmented multi-box group (strict single-char, plain square boxes, and sequential-unlock).
   const seg = detectSegmentedGroup(el);
   if (seg) return seg;
+
+  if (!isInputVisibleAndEditable(el)) return null;
 
   const ac = (el.getAttribute('autocomplete') || '').trim().toLowerCase();
   if (EXCLUDED_AUTOCOMPLETE.has(ac)) return null;
@@ -412,7 +704,7 @@ export function detectOTPTargetForElement(el: HTMLInputElement): OTPTarget | nul
       fieldText.includes('口令');
     if (hasGenericCode) {
       const nearby = getNearbyContextText(el);
-      if (hasAnyKeyword(nearby, STRONG_OTP_KEYWORDS) && !hasAnyKeyword(nearby, NEGATIVE_KEYWORDS)) {
+      if (hasAnyKeyword(nearby, STRONG_OTP_KEYWORDS) && !hasAnyKeyword(nearby, CONTEXT_NEGATIVE_KEYWORDS)) {
         score += 55;
         hasNearbyStrongContext = true;
       }
@@ -453,7 +745,39 @@ export function findOTPTargetsInDocument(doc: Document = document): OTPTarget[] 
   return targets;
 }
 
+/**
+ * Walks `document.activeElement` through open Shadow DOMs to locate the truly focused editable element
+ * for universal manual fallback (context menu / Alt+Shift+O / Popup "填入当前页").
+ */
+export function findDeepActiveEditable(doc: Document = document): HTMLElement | null {
+  let cur: Element | null = doc.activeElement;
+  let guard = 0;
+  while (cur && guard++ < 12) {
+    if (cur.shadowRoot && cur.shadowRoot.activeElement) {
+      cur = cur.shadowRoot.activeElement;
+      continue;
+    }
+    break;
+  }
+  if (!cur || !(cur instanceof HTMLElement)) return null;
+  if (cur instanceof HTMLInputElement) {
+    const type = (cur.getAttribute('type') || 'text').toLowerCase();
+    if (EXCLUDED_INPUT_TYPES.has(type) || cur.disabled || cur.readOnly) return null;
+    return cur;
+  }
+  if (cur instanceof HTMLTextAreaElement) {
+    return !cur.disabled && !cur.readOnly ? cur : null;
+  }
+  if (cur.isContentEditable) {
+    return cur;
+  }
+  return null;
+}
+
 export function getTargetBoundingRect(target: OTPTarget): DOMRect {
+  if (target.anchorElement && target.anchorElement.isConnected) {
+    return target.anchorElement.getBoundingClientRect();
+  }
   if (target.kind === 'single' || target.inputs.length <= 1) {
     return target.primary.getBoundingClientRect();
   }
@@ -476,5 +800,18 @@ export function isTargetEmpty(target: OTPTarget): boolean {
 }
 
 export function isTargetStillValid(target: OTPTarget): boolean {
-  return target.inputs.length > 0 && target.inputs.every((inp) => isInputVisibleAndEditable(inp));
+  if (target.inputs.length === 0) return false;
+  if (target.isOverlayInput) {
+    return (
+      isOverlayInputEditable(target.primary) &&
+      Boolean(target.anchorElement && isElementRectVisible(target.anchorElement))
+    );
+  }
+  if (target.sequentialUnlock) {
+    return (
+      isInputVisibleAndEditable(target.inputs[0]) &&
+      target.inputs.slice(1).every((inp) => isInputVisibleBoxIgnoringReadonly(inp))
+    );
+  }
+  return target.inputs.every((inp) => isInputVisibleAndEditable(inp));
 }

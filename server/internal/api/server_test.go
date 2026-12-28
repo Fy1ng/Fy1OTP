@@ -623,3 +623,37 @@ func TestWSTicketSingleUseUpgradeOnlyAndAuthEpochInvalidation(t *testing.T) {
 	_ = ws2.Close()
 }
 
+func TestGlobalMonitorSpamSettingDefaultsTrueAndPersists(t *testing.T) {
+	_, ts := newTestServer(t)
+
+	// Default must be monitorSpam=true.
+	rGet, err := http.Get(ts.URL + "/api/v1/settings")
+	if err != nil || rGet.StatusCode != http.StatusOK {
+		t.Fatalf("get settings failed: err=%v resp=%v", err, rGet)
+	}
+	var initSet struct {
+		MonitorSpam bool `json:"monitorSpam"`
+	}
+	_ = json.NewDecoder(rGet.Body).Decode(&initSet)
+	rGet.Body.Close()
+	if !initSet.MonitorSpam {
+		t.Fatalf("expected default monitorSpam=true, got false")
+	}
+
+	// Toggle monitorSpam=false and verify persistence.
+	reqOff, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/settings", strings.NewReader(`{"monitorSpam":false}`))
+	reqOff.Header.Set("Content-Type", "application/json")
+	rOff, err := http.DefaultClient.Do(reqOff)
+	if err != nil || rOff.StatusCode != http.StatusOK {
+		t.Fatalf("update monitorSpam=false failed: err=%v resp=%v", err, rOff)
+	}
+	var afterOff struct {
+		MonitorSpam bool `json:"monitorSpam"`
+	}
+	_ = json.NewDecoder(rOff.Body).Decode(&afterOff)
+	rOff.Body.Close()
+	if afterOff.MonitorSpam {
+		t.Fatalf("expected monitorSpam=false after update")
+	}
+}
+
