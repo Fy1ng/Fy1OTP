@@ -39,25 +39,25 @@ const SHADOW_CSS = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 4px;
   height: 24px;
   min-width: 28px;
   padding: 0 6px;
   border-radius: 999px;
   border: 1px solid #cbd5e1;
   background: #ffffff;
-  color: #2563eb;
+  color: #0f172a;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
   cursor: pointer;
   transition: border-color 120ms, background-color 120ms, transform 120ms;
   user-select: none;
 }
 .trigger-btn:hover {
-  border-color: #2563eb;
-  background: #eff6ff;
+  border-color: #0284c7;
+  background: #f0f9ff;
 }
 .trigger-btn:focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid #0284c7;
   outline-offset: 2px;
 }
 .trigger-dot {
@@ -325,23 +325,31 @@ const SHADOW_CSS = `
 .toast-close:hover { color: #ffffff; }
 `;
 
-function svgShieldCheck(size: number): SVGSVGElement {
+function svgBrandMark(size: number): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('width', String(size));
   svg.setAttribute('height', String(size));
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '2.2');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
   svg.setAttribute('aria-hidden', 'true');
+
   const p1 = document.createElementNS(ns, 'path');
-  p1.setAttribute('d', 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z');
+  p1.setAttribute('d', 'M4 6.8C4 5.8 4.8 5 5.8 5H17.5C18.6 5 19.2 6.3 18.5 7.1L16.2 9.8H5.8C4.8 9.8 4 9 4 8V6.8Z');
+  p1.setAttribute('fill', '#0F172A');
+
   const p2 = document.createElementNS(ns, 'path');
-  p2.setAttribute('d', 'm9 12 2 2 4-4');
-  svg.append(p1, p2);
+  p2.setAttribute('d', 'M4 13.8C4 12.8 4.8 12 5.8 12H13.4C14.5 12 15.1 13.2 14.4 14.1L12.1 17.1C11.7 17.7 11 18 10.3 18H5.8C4.8 18 4 17.2 4 16.2V13.8Z');
+  p2.setAttribute('fill', '#0F172A');
+  p2.setAttribute('fill-opacity', '0.78');
+
+  const c = document.createElementNS(ns, 'circle');
+  c.setAttribute('cx', '17.8');
+  c.setAttribute('cy', '16.2');
+  c.setAttribute('r', '2.8');
+  c.setAttribute('fill', '#0284C7');
+
+  svg.append(p1, p2, c);
   return svg;
 }
 
@@ -711,7 +719,7 @@ export class OTPOverlay {
       this.triggerBtn = btn;
     }
 
-    this.triggerBtn.replaceChildren(svgShieldCheck(13));
+    this.triggerBtn.replaceChildren(svgBrandMark(14));
     const dot = document.createElement('span');
     dot.className =
       this.state.candidates.length > 0

@@ -142,6 +142,7 @@ func main() {
 	app = application.New(application.Options{
 		Name:           "Fy1OTP",
 		Description:    "Real-time SMS & Email OTP collector and relay",
+		Icon:           desktop.AppIconPNG(),
 		SingleInstance: singleInstance,
 		Windows: application.WindowsOptions{
 			DisableQuitOnLastWindowClosed: true,
@@ -163,11 +164,10 @@ func main() {
 	trayMu.Lock()
 	tray = t
 	trayMu.Unlock()
-	trayIcon := desktop.TrayIconPNG()
 	if runtime.GOOS == "darwin" {
-		t.SetTemplateIcon(trayIcon)
+		t.SetTemplateIcon(desktop.TrayTemplateIconPNG())
 	} else {
-		t.SetIcon(trayIcon)
+		t.SetIcon(desktop.TrayIconPNG())
 	}
 	t.SetTooltip("Fy1OTP · 实时验证码中转")
 

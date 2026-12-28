@@ -4,7 +4,6 @@ import {
   Check,
   Copy,
   KeyRound,
-  Lock,
   Mail,
   Plus,
   QrCode,
@@ -18,6 +17,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { APIError, api, wsURL } from './api';
+import { BrandLogo } from './components/BrandLogo';
 import { CustomSelect } from './components/CustomSelect';
 import { EmailAccountModal, type AccountFormPayload } from './components/EmailAccountModal';
 import { ProviderLogo } from './components/ProviderLogos';
@@ -799,7 +799,7 @@ export function App() {
       <div className="auth-gate">
         <form className="auth-card" onSubmit={handleUnlock}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-            <Lock size={20} aria-hidden="true" />
+            <BrandLogo size={28} />
             <h1 className="page-title">解锁 Fy1OTP</h1>
           </div>
           <p className="field-hint" style={{ marginBottom: 16 }}>
@@ -841,16 +841,19 @@ export function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand-block">
-          <h1 className="brand-title" translate="no">
-            Fy1OTP
-          </h1>
-          <p className="brand-sub">
-            {bootstrap?.isDesktop
-              ? bootstrap.prefs.mode === 'remote'
-                ? '桌面端 · 远程控制模式'
-                : '桌面端 · 本机服务模式'
-              : '无头服务 · Web 管理台'}
-          </p>
+          <BrandLogo size={32} />
+          <div className="brand-copy">
+            <h1 className="brand-title" translate="no">
+              Fy1OTP
+            </h1>
+            <p className="brand-sub">
+              {bootstrap?.isDesktop
+                ? bootstrap.prefs.mode === 'remote'
+                  ? '桌面端 · 远程控制模式'
+                  : '桌面端 · 本机服务模式'
+                : '无头服务 · Web 管理台'}
+            </p>
+          </div>
         </div>
 
         <nav className="nav-list" aria-label="主导航">
