@@ -19,6 +19,7 @@ import (
 
 	"github.com/fy1ng/fy1otp/internal/api"
 	"github.com/fy1ng/fy1otp/internal/config"
+	"github.com/fy1ng/fy1otp/internal/discovery"
 	"github.com/fy1ng/fy1otp/internal/otp"
 )
 
@@ -28,6 +29,7 @@ type Controller struct {
 	dataDir    string
 	webFS      fs.FS
 	prefsStore *config.DesktopPrefsStore
+	lanScanner *discovery.CoalescedScanner
 	onNewOTP   func(otp.Entry)
 	openURL    func(string) error
 
@@ -55,6 +57,7 @@ func NewController(dataDir string, webFS fs.FS, onNewOTP func(otp.Entry)) (*Cont
 		dataDir:    dataDir,
 		webFS:      webFS,
 		prefsStore: prefsStore,
+		lanScanner: discovery.NewCoalescedScanner(discovery.ScanOptions{}),
 		onNewOTP:   onNewOTP,
 		proxyConns: make(map[*websocket.Conn]struct{}),
 	}
@@ -260,6 +263,7 @@ func (c *Controller) startLocal() error {
 	c.mu.Unlock()
 
 	core.StartWorkers()
+	core.StartLANDiscovery(ln.Addr())
 	go func() {
 		_ = httpSrv.Serve(ln)
 	}()
@@ -290,10 +294,71 @@ func (c *Controller) bridgeHandler() http.Handler {
 	mux.HandleFunc("GET /_desktop/bootstrap", c.handleBootstrap)
 	mux.HandleFunc("PUT /_desktop/prefs", c.handleUpdatePrefs)
 	mux.HandleFunc("POST /_desktop/open-url", c.handleOpenURL)
+	mux.HandleFunc("POST /_desktop/discover", c.handleDiscoverLAN)
 	mux.HandleFunc("/api/", c.handleProxyOrLocal)
 	mux.HandleFunc("/ws", c.handleWSProxyOrLocal)
 	mux.Handle("/", c.staticUIHandler())
 	return mux
+}
+
+func (c *Controller) handleDiscoverLAN(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Forwarded") != "" {
+		writeBridgeErr(w, http.StatusForbidden, "LAN discovery requires direct loopback access")
+		return
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil || !ip.IsLoopback() {
+		writeBridgeErr(w, http.StatusForbidden, "LAN discovery requires loopback access")
+		return
+	}
+
+	items, err := c.lanScanner.Scan(r.Context())
+	if err != nil {
+		writeBridgeErr(w, http.StatusInternalServerError, "扫描局域网失败: "+err.Error())
+		return
+	}
+	if items == nil {
+		items = []discovery.DiscoveredServer{}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"items": items,
+		"via":   "udp",
+	})
+}
+
+func canonicalURLOrigin(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme + "://" + u.Host)
+}
+
+func validateDesktopRemoteURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return errors.New("远程地址格式无效 (需要 http:// 或 https://)")
+	}
+	if parsed.User != nil {
+		return errors.New("远程地址不得包含明文账号密码")
+	}
+	if parsed.Scheme == "http" {
+		h := strings.ToLower(strings.Trim(parsed.Hostname(), "[]"))
+		if h == "localhost" {
+			return nil
+		}
+		ip := net.ParseIP(h)
+		if ip == nil || (!ip.IsLoopback() && !discovery.IsPrivateRFC1918(ip)) {
+			return errors.New("公网远程主机必须使用 https:// 加密连接 (仅本机或局域网私网 IP 允许 http://)")
+		}
+	}
+	return nil
 }
 
 func (c *Controller) handleOpenURL(w http.ResponseWriter, r *http.Request) {
@@ -369,17 +434,21 @@ func (c *Controller) handleUpdatePrefs(w http.ResponseWriter, r *http.Request) {
 			}
 			p.Mode = m
 		}
+		prevOrigin := canonicalURLOrigin(p.RemoteURL)
+		originChanged := false
 		if body.RemoteURL != nil {
 			u := strings.TrimRight(strings.TrimSpace(*body.RemoteURL), "/")
 			if u != "" {
-				parsed, err := url.Parse(u)
-				if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-					return errors.New("远程地址格式无效 (需要 http:// 或 https://)")
+				if err := validateDesktopRemoteURL(u); err != nil {
+					return err
 				}
 			}
+			nextOrigin := canonicalURLOrigin(u)
+			originChanged = prevOrigin != nextOrigin
 			p.RemoteURL = u
 		}
-		if body.ClearRemoteToken {
+		if body.ClearRemoteToken || originChanged {
+			// Security invariant: never carry old remote server's secret over to a different origin.
 			p.RemoteToken = ""
 		}
 		if body.NewRemoteToken != nil && strings.TrimSpace(*body.NewRemoteToken) != "" {

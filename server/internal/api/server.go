@@ -22,6 +22,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/fy1ng/fy1otp/internal/config"
+	"github.com/fy1ng/fy1otp/internal/discovery"
 	"github.com/fy1ng/fy1otp/internal/hub"
 	"github.com/fy1ng/fy1otp/internal/mail"
 	"github.com/fy1ng/fy1otp/internal/oauth"
@@ -67,6 +68,9 @@ type Server struct {
 	oauthMgr *oauth.Manager
 	mailMgr  *mail.Manager
 
+	lanScanner    *discovery.CoalescedScanner
+	discoveryResp *discovery.Responder
+
 	authEpoch atomic.Uint64
 
 	mu        sync.Mutex
@@ -84,14 +88,15 @@ func NewServer(cfgStore *config.Store, opts Options) *Server {
 	wsHub := hub.New()
 
 	s := &Server{
-		opts:      opts,
-		cfgStore:  cfgStore,
-		otpStore:  otpStore,
-		hub:       wsHub,
-		sessions:  make(map[string]time.Time),
-		wsTickets: make(map[string]wsTicket),
-		pairings:  make(map[string]*pairingSession),
-		onNewOTP:  opts.OnNewOTP,
+		opts:       opts,
+		cfgStore:   cfgStore,
+		otpStore:   otpStore,
+		hub:        wsHub,
+		lanScanner: discovery.NewCoalescedScanner(discovery.ScanOptions{}),
+		sessions:   make(map[string]time.Time),
+		wsTickets:  make(map[string]wsTicket),
+		pairings:   make(map[string]*pairingSession),
+		onNewOTP:   opts.OnNewOTP,
 	}
 
 	s.oauthMgr = oauth.NewManager(func(accountID string, expectedVersion uint64, tok oauth.TokenResult) error {
@@ -131,8 +136,30 @@ func (s *Server) StartWorkers() {
 	s.mailMgr.SyncFromConfig()
 }
 
-// Close shuts down email workers, OAuth pollers, WebSocket connections, and wipes in-memory OTPs.
+// StartLANDiscovery starts the passive UDP discovery responder ONLY if boundAddr
+// is actually bound to a LAN interface (0.0.0.0 / :: / RFC1918 IP).
+func (s *Server) StartLANDiscovery(boundAddr net.Addr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.discoveryResp != nil {
+		s.discoveryResp.Close()
+		s.discoveryResp = nil
+	}
+	s.discoveryResp = discovery.StartResponderIfLAN(boundAddr, AppVersion, func() bool {
+		cfg := s.cfgStore.Get()
+		return cfg.AuthEnabled && cfg.SharedSecret != ""
+	})
+}
+
+// Close shuts down email workers, OAuth pollers, discovery responder, WebSocket connections, and wipes in-memory OTPs.
 func (s *Server) Close() {
+	s.mu.Lock()
+	resp := s.discoveryResp
+	s.discoveryResp = nil
+	s.mu.Unlock()
+	if resp != nil {
+		resp.Close()
+	}
 	s.oauthMgr.Cancel()
 	s.mailMgr.Stop()
 	s.hub.Close()
@@ -173,6 +200,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/ingest/simulate", s.requireAuth(http.HandlerFunc(s.handleSimulate)))
 
 	mux.Handle("POST /api/v1/pairing/session", s.requireAuth(http.HandlerFunc(s.handleCreatePairing)))
+	mux.Handle("POST /api/v1/discovery/lan", s.requireAuth(http.HandlerFunc(s.handleDiscoverLAN)))
 
 	mux.Handle("GET /api/v1/accounts", s.requireAuth(http.HandlerFunc(s.handleListAccounts)))
 	mux.Handle("POST /api/v1/accounts", s.requireAuth(http.HandlerFunc(s.handleCreateAccount)))
@@ -448,9 +476,40 @@ func isWebSocketUpgrade(r *http.Request) bool {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfgStore.Get()
 	writeJSON(w, http.StatusOK, map[string]any{
+		"service":      discovery.ServiceID,
 		"status":       "ok",
 		"version":      AppVersion,
 		"authRequired": cfg.AuthEnabled && cfg.SharedSecret != "",
+	})
+}
+
+func (s *Server) handleDiscoverLAN(w http.ResponseWriter, r *http.Request) {
+	// Strictly loopback-only caller enforcement: verify actual TCP peer IP and reject proxy-forwarded headers.
+	if r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Forwarded") != "" {
+		writeError(w, http.StatusForbidden, "LAN discovery is restricted to direct loopback callers")
+		return
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil || !ip.IsLoopback() {
+		writeError(w, http.StatusForbidden, "LAN discovery is restricted to loopback callers")
+		return
+	}
+
+	items, err := s.lanScanner.Scan(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "LAN discovery failed: "+err.Error())
+		return
+	}
+	if items == nil {
+		items = []discovery.DiscoveredServer{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items,
+		"via":   "udp",
 	})
 }
 

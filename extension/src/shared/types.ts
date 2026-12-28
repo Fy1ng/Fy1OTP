@@ -123,7 +123,13 @@ export type SWToContentMessage =
 
 export type TrustedUIToSWMessage =
   | { type: 'UI_GET_STATE'; tabId?: number; tabOrigin?: string }
-  | { type: 'UI_SAVE_SETTINGS'; settings: ExtensionSettings; sessionSecret?: string; clearSecret?: boolean }
+  | {
+      type: 'UI_SAVE_SETTINGS';
+      settings: ExtensionSettings;
+      sessionSecret?: string;
+      clearSecret?: boolean;
+      silentDiscoveryGuard?: { expectedServerUrl: string };
+    }
   | { type: 'UI_TEST_CONNECTION'; serverUrl: string; sessionSecret?: string }
   | { type: 'UI_MARK_USED'; otpId: string }
   | { type: 'UI_DELETE_OTP'; otpId: string }

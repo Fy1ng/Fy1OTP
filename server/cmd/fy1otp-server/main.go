@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -53,24 +54,29 @@ func main() {
 		listenAddr = config.DefaultListenAddr
 	}
 
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		log.Fatalf("failed to bind http listener on %s: %v", listenAddr, err)
+	}
+
 	coreSrv := api.NewServer(cfgStore, api.Options{
 		DataDir:             dataDir,
-		EffectiveListenAddr: listenAddr,
+		EffectiveListenAddr: ln.Addr().String(),
 		EnableWebUI:         *flagWebUI,
 		WebFS:               webui.DistFS(),
 	})
 	coreSrv.StartWorkers()
+	coreSrv.StartLANDiscovery(ln.Addr())
 
 	httpSrv := &http.Server{
-		Addr:              listenAddr,
 		Handler:           coreSrv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("Fy1OTP headless server v%s listening on http://%s (web-ui=%v, data-dir=%s)", api.AppVersion, listenAddr, *flagWebUI, dataDir)
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Printf("Fy1OTP headless server v%s listening on http://%s (web-ui=%v, data-dir=%s)", api.AppVersion, ln.Addr().String(), *flagWebUI, dataDir)
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
 		close(errCh)

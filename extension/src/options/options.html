@@ -20,8 +20,19 @@
         <h2>服务连接</h2>
         <div class="field">
           <label for="server-url">Fy1OTP 服务地址</label>
-          <input id="server-url" type="url" placeholder="http://127.0.0.1:18492" translate="no" />
+          <div class="url-row">
+            <input id="server-url" type="url" placeholder="http://127.0.0.1:18492" translate="no" />
+            <button id="btn-scan-lan" type="button" class="btn">扫描局域网</button>
+          </div>
           <span class="hint">默认连接本机桌面端 (127.0.0.1:18492). 若填写远程域名, 必须使用 https:// 加密连接并授予访问权限.</span>
+          <div id="lan-discovery-box" class="lan-box" hidden>
+            <div id="lan-scan-status" class="lan-status" role="status" aria-live="polite"></div>
+            <div id="lan-candidates" class="lan-candidates" hidden></div>
+            <div id="lan-custom-row" class="lan-custom-row" hidden>
+              <input id="lan-custom-prefix" type="text" placeholder="可选: 指定私网段前缀 (如 192.168.10)" translate="no" />
+              <button id="btn-scan-subnet" type="button" class="btn">扫描网段</button>
+            </div>
+          </div>
         </div>
 
         <div class="field">
@@ -149,6 +160,24 @@
         <div class="dialog-actions">
           <button id="btn-spam-cancel" type="button" class="btn">取消</button>
           <button id="btn-spam-confirm" type="button" class="btn btn-warn">确认开启</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog
+      id="lan-perm-dialog"
+      class="confirm-dialog"
+      aria-labelledby="lan-dialog-title"
+      aria-describedby="lan-dialog-desc"
+    >
+      <div class="dialog-panel">
+        <h3 id="lan-dialog-title" class="dialog-title">开启纯扩展局域网网段扫描?</h3>
+        <p id="lan-dialog-desc" class="dialog-body">
+          当前未检测到本机运行中的 Fy1OTP 服务或已授权局域网主机. 若要直接从扩展扫描局域网私网段 (如 192.168.1.x), 需向浏览器授予通用 HTTP 访问权限; 受 Chrome 机制限制, 该权限授予后无法由扩展自动回收 (仅可在扩展详情页手动调整). Fy1OTP 仅向私网地址发送无密钥健康检查.
+        </p>
+        <div class="dialog-actions">
+          <button id="btn-lan-cancel" type="button" class="btn">取消</button>
+          <button id="btn-lan-confirm" type="button" class="btn btn-warn">授权并扫描网段</button>
         </div>
       </div>
     </dialog>

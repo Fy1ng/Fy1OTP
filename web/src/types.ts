@@ -97,6 +97,15 @@ export interface DesktopBootstrap {
   localError: string;
 }
 
+export interface DiscoveredLANServer {
+  url: string;
+  ip: string;
+  port: number;
+  version: string;
+  authRequired: boolean;
+  source: string;
+}
+
 export interface PairingSession {
   pairId: string;
   endpoints: string[];

@@ -564,6 +564,46 @@ a:focus-visible {
   color: var(--ink-faint);
 }
 
+.inline-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.inline-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.lan-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.lan-cand-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 12.5px;
+  text-align: left;
+  transition: border-color 120ms, background-color 120ms;
+}
+.lan-cand-btn:hover {
+  border-color: var(--accent);
+  background: #eff6ff;
+}
+.lan-cand-btn.active {
+  border-color: var(--accent);
+  background: #eff6ff;
+}
+
 .checkbox-row {
   display: inline-flex;
   align-items: center;

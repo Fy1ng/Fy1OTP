@@ -35,7 +35,17 @@ const OFFSCREEN_PATH = 'offscreen.html';
 const syncState = new OTPSyncState();
 let cachedSettings: ExtensionSettings | null = null;
 let restSnapshotAbort: AbortController | null = null;
+let settingsWriteQueue: Promise<unknown> = Promise.resolve();
 let creatingOffscreen: Promise<void> | null = null;
+
+function enqueueSettingsWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const run = settingsWriteQueue.then(fn, fn);
+  settingsWriteQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
 let offscreenIdleTimer: ReturnType<typeof setTimeout> | null = null;
 let offscreenOpQueue: Promise<void> = Promise.resolve();
 
@@ -183,7 +193,8 @@ async function getSettingsCached(): Promise<ExtensionSettings> {
 const wsClient = new Fy1WSClient({
   getConfig: async () => {
     const settings = await getSettingsCached();
-    const sessionSecret = await loadSessionSecret();
+    const parsed = parseAndValidateServerUrl(settings.serverUrl);
+    const sessionSecret = parsed.ok ? await loadSessionSecret(parsed.origin) : '';
     return { serverUrl: settings.serverUrl, sessionSecret };
   },
   onStateChange: () => {
@@ -484,7 +495,7 @@ async function authedFetch(path: string, init: RequestInit = {}): Promise<Respon
   if (!parsed.ok) {
     throw new Error(parsed.error);
   }
-  const secret = await loadSessionSecret();
+  const secret = await loadSessionSecret(parsed.origin);
   const headers = new Headers(init.headers || {});
   if (secret) {
     headers.set('Authorization', `Bearer ${secret}`);
@@ -638,7 +649,7 @@ async function handleTestConnection(
       typeof sessionSecret === 'string' && sessionSecret.trim() !== ''
         ? sessionSecret.trim()
         : (await loadSettings()).serverUrl === parsed.normalizedUrl
-          ? await loadSessionSecret()
+          ? await loadSessionSecret(parsed.origin)
           : '';
 
     let wsUrl = parsed.wsBaseUrl;
@@ -734,7 +745,8 @@ async function handleTestConnection(
 
 async function buildPopupState(tabOrigin?: string): Promise<PopupStateResponse> {
   const settings = await getSettingsCached();
-  const sessionSecret = await loadSessionSecret();
+  const parsedServer = parseAndValidateServerUrl(settings.serverUrl);
+  const sessionSecret = parsedServer.ok ? await loadSessionSecret(parsedServer.origin) : '';
   wsClient.ensureConnected();
   // Only attempt REST catch-up when WS is actively connecting (avoid doomed fetches while known offline/auth-locked).
   if (wsClient.state === 'connecting') {
@@ -855,27 +867,39 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
           return;
         }
         case 'UI_SAVE_SETTINGS': {
-          const prevUrl = cachedSettings?.serverUrl;
-          const { settings, originChanged } = await saveSettingsWithSecretHygiene(rawMsg.settings, {
-            sessionSecret: rawMsg.sessionSecret,
-            clearSecret: rawMsg.clearSecret,
+          const result = await enqueueSettingsWrite(async () => {
+            if (rawMsg.silentDiscoveryGuard) {
+              const cur = await getSettingsCached();
+              if (
+                wsClient.state !== 'disconnected' ||
+                cur.serverUrl !== rawMsg.silentDiscoveryGuard.expectedServerUrl
+              ) {
+                return { ok: false, error: 'silent_discovery_precondition_failed' };
+              }
+            }
+            const prevUrl = cachedSettings?.serverUrl;
+            const { settings, originChanged } = await saveSettingsWithSecretHygiene(rawMsg.settings, {
+              sessionSecret: rawMsg.sessionSecret,
+              clearSecret: rawMsg.clearSecret,
+            });
+            cachedSettings = settings;
+            const connectionConfigChanged =
+              originChanged ||
+              prevUrl !== settings.serverUrl ||
+              Boolean(rawMsg.sessionSecret && rawMsg.sessionSecret.trim() !== '') ||
+              Boolean(rawMsg.clearSecret) ||
+              !wsClient.isOpen;
+            if (connectionConfigChanged) {
+              restSnapshotAbort?.abort();
+              restSnapshotAbort = null;
+              syncState.reset();
+              wsClient.reconnectNow();
+            }
+            await pushUpdatesToTrackedFrames();
+            notifyOpenPopups();
+            return { ok: true, settings };
           });
-          cachedSettings = settings;
-          const connectionConfigChanged =
-            originChanged ||
-            prevUrl !== settings.serverUrl ||
-            Boolean(rawMsg.sessionSecret && rawMsg.sessionSecret.trim() !== '') ||
-            Boolean(rawMsg.clearSecret) ||
-            !wsClient.isOpen;
-          if (connectionConfigChanged) {
-            restSnapshotAbort?.abort();
-            restSnapshotAbort = null;
-            syncState.reset();
-            wsClient.reconnectNow();
-          }
-          await pushUpdatesToTrackedFrames();
-          notifyOpenPopups();
-          sendResponse({ ok: true, settings });
+          sendResponse(result);
           return;
         }
         case 'UI_TEST_CONNECTION': {
@@ -917,18 +941,21 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
           return;
         }
         case 'UI_TOGGLE_SITE_DISABLED': {
-          const cur = await getSettingsCached();
-          const host = normalizeHostname(rawMsg.host);
-          const nextDisabled = rawMsg.disabled
-            ? [...cur.disabledHosts, host]
-            : cur.disabledHosts.filter((h) => normalizeHostname(h) !== host);
-          const { settings } = await saveSettingsWithSecretHygiene({
-            ...cur,
-            disabledHosts: nextDisabled,
+          const result = await enqueueSettingsWrite(async () => {
+            const cur = await getSettingsCached();
+            const host = normalizeHostname(rawMsg.host);
+            const nextDisabled = rawMsg.disabled
+              ? [...cur.disabledHosts, host]
+              : cur.disabledHosts.filter((h) => normalizeHostname(h) !== host);
+            const { settings } = await saveSettingsWithSecretHygiene({
+              ...cur,
+              disabledHosts: nextDisabled,
+            });
+            cachedSettings = settings;
+            await pushUpdatesToTrackedFrames();
+            return { ok: true, settings };
           });
-          cachedSettings = settings;
-          await pushUpdatesToTrackedFrames();
-          sendResponse({ ok: true, settings });
+          sendResponse(result);
           return;
         }
         case 'UI_RECONNECT': {

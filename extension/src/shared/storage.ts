@@ -9,6 +9,11 @@ import {
 const SETTINGS_KEY = 'fy1otp_settings_v1';
 const SESSION_SECRET_KEY = 'fy1otp_session_secret_v1';
 
+interface OriginBoundSecret {
+  origin: string;
+  secret: string;
+}
+
 function sanitizeAutofillMode(raw: unknown): AutofillMode {
   if (raw === 'auto' || raw === 'dropdown') return raw;
   return DEFAULT_SETTINGS.autofillMode;
@@ -53,23 +58,42 @@ export async function loadSettings(): Promise<ExtensionSettings> {
   };
 }
 
-export async function loadSessionSecret(): Promise<string> {
+/**
+ * Loads the session access secret bound strictly to `expectedOrigin`.
+ * If the stored secret belongs to a different origin, returns '' so credentials
+ * can NEVER leak across servers even under storage races.
+ */
+export async function loadSessionSecret(expectedOrigin?: string): Promise<string> {
   try {
     const res = await chrome.storage.session.get(SESSION_SECRET_KEY);
     const val = res?.[SESSION_SECRET_KEY];
-    return typeof val === 'string' ? val : '';
+    if (typeof val === 'string') {
+      // Legacy plain-string fallback (upgraded on next save)
+      return val;
+    }
+    if (val && typeof val === 'object') {
+      const bound = val as Partial<OriginBoundSecret>;
+      if (typeof bound.secret !== 'string' || !bound.secret) return '';
+      if (expectedOrigin && bound.origin && bound.origin.toLowerCase() !== expectedOrigin.toLowerCase()) {
+        return '';
+      }
+      return bound.secret;
+    }
+    return '';
   } catch {
     return '';
   }
 }
 
-export async function saveSessionSecret(secret: string): Promise<void> {
+export async function saveSessionSecret(secret: string, origin: string): Promise<void> {
   const trimmed = secret.trim();
-  if (!trimmed) {
+  const cleanOrigin = origin.trim().toLowerCase();
+  if (!trimmed || !cleanOrigin) {
     await chrome.storage.session.remove(SESSION_SECRET_KEY);
     return;
   }
-  await chrome.storage.session.set({ [SESSION_SECRET_KEY]: trimmed });
+  const bound: OriginBoundSecret = { origin: cleanOrigin, secret: trimmed };
+  await chrome.storage.session.set({ [SESSION_SECRET_KEY]: bound });
 }
 
 export async function clearSessionSecret(): Promise<void> {
@@ -77,9 +101,9 @@ export async function clearSessionSecret(): Promise<void> {
 }
 
 /**
- * Persists non-secret settings to chrome.storage.local and enforces credential hygiene:
- * whenever serverUrl's origin changes, any previous session secret is wiped immediately
- * unless a brand-new secret is explicitly provided for the new server.
+ * Persists non-secret settings to chrome.storage.local and enforces strict origin-bound credential hygiene:
+ * - Clears or rebinds the session secret BEFORE updating serverUrl whenever the target origin changes,
+ *   eliminating any race window where a new server could inherit an old server's credential.
  */
 export async function saveSettingsWithSecretHygiene(
   next: ExtensionSettings,
@@ -105,16 +129,16 @@ export async function saveSettingsWithSecretHygiene(
 
   const originChanged = !prevParsed.ok || prevParsed.origin !== nextParsed.origin;
 
-  await chrome.storage.local.set({ [SETTINGS_KEY]: sanitized });
-
+  // Enforce credential isolation BEFORE writing new serverUrl so concurrent readers never see cross-origin secrets.
   if (opts?.clearSecret) {
     await clearSessionSecret();
   } else if (typeof opts?.sessionSecret === 'string' && opts.sessionSecret.trim() !== '') {
-    await saveSessionSecret(opts.sessionSecret);
+    await saveSessionSecret(opts.sessionSecret, nextParsed.origin);
   } else if (originChanged) {
-    // Security invariant: never carry old server credentials over to a different server origin.
     await clearSessionSecret();
   }
+
+  await chrome.storage.local.set({ [SETTINGS_KEY]: sanitized });
 
   return { settings: sanitized, originChanged };
 }

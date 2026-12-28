@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { wireSpamAutofillConfirmation } from '../src/options/spam-confirm';
-import { loadSettings, saveSettingsWithSecretHygiene } from '../src/shared/storage';
+import { loadSessionSecret, loadSettings, saveSettingsWithSecretHygiene } from '../src/shared/storage';
 import { DEFAULT_SETTINGS } from '../src/shared/types';
 
 function createChromeStorageFake(initialLocal: Record<string, unknown> = {}) {
@@ -85,6 +85,24 @@ describe('storage migration for removed confirm mode & allowSpamAutofill', () =>
     const loaded = await loadSettings();
     expect(loaded.autofillMode).toBe('auto');
     expect(loaded.allowSpamAutofill).toBe(true);
+  });
+
+  it('binds session secret strictly to origin and clears it when server origin changes', async () => {
+    const { chromeMock } = createChromeStorageFake();
+    (globalThis as Record<string, unknown>).chrome = chromeMock;
+
+    await saveSettingsWithSecretHygiene(
+      { ...DEFAULT_SETTINGS, serverUrl: 'http://192.168.1.10:18492' },
+      { sessionSecret: 'secret-host-a' }
+    );
+    expect(await loadSessionSecret('http://192.168.1.10:18492')).toBe('secret-host-a');
+    // Different expected origin MUST NEVER read host A's secret!
+    expect(await loadSessionSecret('http://192.168.1.20:18492')).toBe('');
+
+    // Switching serverUrl to host B without providing a new secret clears stored secret.
+    await saveSettingsWithSecretHygiene({ ...DEFAULT_SETTINGS, serverUrl: 'http://192.168.1.20:18492' });
+    expect(await loadSessionSecret('http://192.168.1.10:18492')).toBe('');
+    expect(await loadSessionSecret('http://192.168.1.20:18492')).toBe('');
   });
 });
 

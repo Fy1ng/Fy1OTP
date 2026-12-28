@@ -1,4 +1,5 @@
 import { parseAndValidateServerUrl } from '../shared/domain';
+import { loadSessionSecret } from '../shared/storage';
 import {
   DEFAULT_SETTINGS,
   type AutofillMode,
@@ -8,10 +9,23 @@ import {
   type TriggerPosition,
   type TrustedUIToSWMessage,
 } from '../shared/types';
+import { LanDiscoveryController } from './lan-controller';
+import type { DiscoveredServer } from './lan-scanner';
 import { wireSpamAutofillConfirmation } from './spam-confirm';
 
 const form = document.getElementById('settings-form') as HTMLFormElement;
 const serverUrlInput = document.getElementById('server-url') as HTMLInputElement;
+const btnScanLan = document.getElementById('btn-scan-lan') as HTMLButtonElement;
+const lanDiscoveryBox = document.getElementById('lan-discovery-box') as HTMLDivElement;
+const lanScanStatus = document.getElementById('lan-scan-status') as HTMLDivElement;
+const lanCandidatesEl = document.getElementById('lan-candidates') as HTMLDivElement;
+const lanCustomRow = document.getElementById('lan-custom-row') as HTMLDivElement;
+const lanCustomPrefixInput = document.getElementById('lan-custom-prefix') as HTMLInputElement;
+const btnScanSubnet = document.getElementById('btn-scan-subnet') as HTMLButtonElement;
+const lanPermDialog = document.getElementById('lan-perm-dialog') as HTMLDialogElement;
+const btnLanCancel = document.getElementById('btn-lan-cancel') as HTMLButtonElement;
+const btnLanConfirm = document.getElementById('btn-lan-confirm') as HTMLButtonElement;
+
 const secretInput = document.getElementById('session-secret') as HTMLInputElement;
 const secretStatus = document.getElementById('secret-status') as HTMLSpanElement;
 const btnClearSecret = document.getElementById('btn-clear-secret') as HTMLButtonElement;
@@ -99,20 +113,31 @@ function validateTrustedOrigins(lines: string[]): { ok: true; origins: string[] 
   return { ok: true, origins: out };
 }
 
-async function hasHostPermission(rawUrl: string): Promise<{ ok: true; origin: string } | { ok: false; needsGrant: boolean; origin?: string; error: string }> {
+async function hasHostPermission(
+  rawUrl: string
+): Promise<{ ok: true; origin: string } | { ok: false; needsGrant: boolean; origin?: string; error: string }> {
   const parsed = parseAndValidateServerUrl(rawUrl);
   if (!parsed.ok) return { ok: false, needsGrant: false, error: parsed.error };
   if (parsed.isLoopback || !chrome.permissions?.contains) {
     return { ok: true, origin: parsed.origin };
   }
-  const already = await chrome.permissions.contains({ origins: [`${parsed.origin}/*`] });
-  if (already) return { ok: true, origin: parsed.origin };
-  return {
-    ok: false,
-    needsGrant: true,
-    origin: parsed.origin,
-    error: `连接远程地址 ${parsed.origin} 需要授予网络访问权限`,
-  };
+  try {
+    const already = await chrome.permissions.contains({ origins: [`${parsed.origin}/*`] });
+    if (already) return { ok: true, origin: parsed.origin };
+    return {
+      ok: false,
+      needsGrant: true,
+      origin: parsed.origin,
+      error: `连接远程地址 ${parsed.origin} 需要授予网络访问权限`,
+    };
+  } catch {
+    return {
+      ok: false,
+      needsGrant: true,
+      origin: parsed.origin,
+      error: `无法检查 ${parsed.origin} 的网络权限, 请点击按钮重试授权`,
+    };
+  }
 }
 
 async function requestHostPermission(rawUrl: string): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -120,10 +145,10 @@ async function requestHostPermission(rawUrl: string): Promise<{ ok: true } | { o
   if (!parsed.ok) return { ok: false, error: parsed.error };
   if (parsed.isLoopback || !chrome.permissions?.request) return { ok: true };
   const pattern = `${parsed.origin}/*`;
-  if (chrome.permissions?.contains && (await chrome.permissions.contains({ origins: [pattern] }))) {
-    return { ok: true };
-  }
   try {
+    if (chrome.permissions?.contains && (await chrome.permissions.contains({ origins: [pattern] }))) {
+      return { ok: true };
+    }
     const granted = await chrome.permissions.request({ origins: [pattern] });
     if (!granted) {
       return { ok: false, error: `未获得访问 ${parsed.origin} 的网络权限, 无法连接该远程服务` };
@@ -131,6 +156,34 @@ async function requestHostPermission(rawUrl: string): Promise<{ ok: true } | { o
     return { ok: true };
   } catch {
     return { ok: false, error: `连接远程地址 ${parsed.origin} 需要点击按钮授予网络访问权限` };
+  }
+}
+
+async function hasBroadHttpPermission(): Promise<boolean> {
+  if (!chrome.permissions?.contains) return true;
+  try {
+    return await chrome.permissions.contains({ origins: ['http://*/*'] });
+  } catch {
+    return false;
+  }
+}
+
+async function requestBroadHttpPermission(): Promise<boolean> {
+  if (!chrome.permissions?.request) return true;
+  try {
+    return await chrome.permissions.request({ origins: ['http://*/*'] });
+  } catch {
+    return false;
+  }
+}
+
+async function getAllGrantedOrigins(): Promise<string[]> {
+  if (!chrome.permissions?.getAll) return [];
+  try {
+    const all = await chrome.permissions.getAll();
+    return Array.isArray(all?.origins) ? all.origins : [];
+  } catch {
+    return [];
   }
 }
 
@@ -152,27 +205,42 @@ interface AutoSaveOptions {
   includeSecret?: boolean;
   strictUrl?: boolean;
   allowPermissionPrompt?: boolean;
+  isStillValid?: () => boolean;
+  silentDiscoveryGuard?: { expectedServerUrl: string };
 }
 
-function queueAutoSave(opts: AutoSaveOptions = {}): Promise<void> {
-  if (!initialized) return Promise.resolve();
+function queueAutoSave(opts: AutoSaveOptions = {}): Promise<boolean> {
+  if (!initialized) return Promise.resolve(false);
   const run = saveChain.then(() => performAutoSave(opts));
-  saveChain = run.catch(() => undefined);
+  saveChain = run.then(
+    () => undefined,
+    () => undefined
+  );
   return run;
 }
 
-async function performAutoSave(opts: AutoSaveOptions): Promise<void> {
+async function performAutoSave(opts: AutoSaveOptions): Promise<boolean> {
+  if (opts.isStillValid && !opts.isStillValid()) {
+    return false;
+  }
+
   let effectiveServerUrl = lastSavedSettings.serverUrl;
   let bannerError: { msg: string; action?: { label: string; onClick: () => void } } | null = null;
 
   const urlCheck = parseAndValidateServerUrl(serverUrlInput.value);
   if (urlCheck.ok) {
     const permCheck = await hasHostPermission(urlCheck.normalizedUrl);
+    if (opts.isStillValid && !opts.isStillValid()) {
+      return false;
+    }
     if (permCheck.ok) {
       effectiveServerUrl = urlCheck.normalizedUrl;
     } else if (permCheck.needsGrant) {
       if (opts.allowPermissionPrompt) {
         const granted = await requestHostPermission(urlCheck.normalizedUrl);
+        if (opts.isStillValid && !opts.isStillValid()) {
+          return false;
+        }
         if (granted.ok) {
           effectiveServerUrl = urlCheck.normalizedUrl;
         } else {
@@ -181,7 +249,7 @@ async function performAutoSave(opts: AutoSaveOptions): Promise<void> {
             action: {
               label: '授予权限并连接',
               onClick: () => {
-                void queueAutoSave({ strictUrl: true, allowPermissionPrompt: true, includeSecret: true });
+                void queueAutoSave({ strictUrl: true, allowPermissionPrompt: true, includeSecret: false });
               },
             },
           };
@@ -192,7 +260,7 @@ async function performAutoSave(opts: AutoSaveOptions): Promise<void> {
           action: {
             label: '授予权限并连接',
             onClick: () => {
-              void queueAutoSave({ strictUrl: true, allowPermissionPrompt: true, includeSecret: true });
+              void queueAutoSave({ strictUrl: true, allowPermissionPrompt: true, includeSecret: false });
             },
           },
         };
@@ -202,6 +270,10 @@ async function performAutoSave(opts: AutoSaveOptions): Promise<void> {
     }
   } else if (opts.strictUrl) {
     bannerError = { msg: urlCheck.error };
+  }
+
+  if (opts.isStillValid && !opts.isStillValid()) {
+    return false;
   }
 
   let effectiveOrigins = lastSavedSettings.trustedAnyOtpOrigins;
@@ -225,15 +297,30 @@ async function performAutoSave(opts: AutoSaveOptions): Promise<void> {
 
   const pendingSecret = opts.includeSecret ? secretInput.value.trim() : '';
 
-  const res = await sendToSW<{ ok: boolean; settings?: ExtensionSettings; error?: string }>({
-    type: 'UI_SAVE_SETTINGS',
-    settings: nextSettings,
-    sessionSecret: pendingSecret || undefined,
-  });
+  let res: { ok: boolean; settings?: ExtensionSettings; error?: string };
+  try {
+    res = await sendToSW<{ ok: boolean; settings?: ExtensionSettings; error?: string }>({
+      type: 'UI_SAVE_SETTINGS',
+      settings: nextSettings,
+      sessionSecret: pendingSecret || undefined,
+      silentDiscoveryGuard: opts.silentDiscoveryGuard,
+    });
+  } catch {
+    if (!opts.isStillValid || opts.isStillValid()) {
+      showErrorBanner('与扩展后台通信失败, 请重试');
+    }
+    return false;
+  }
 
   if (!res.ok) {
-    showErrorBanner(res.error || '自动保存失败');
-    return;
+    if (res.error === 'silent_discovery_precondition_failed') {
+      // Connection recovered or config changed in SW while silent scan was running: abort quietly without error banner.
+      return false;
+    }
+    if (!opts.isStillValid || opts.isStillValid()) {
+      showErrorBanner(res.error || '自动保存失败');
+    }
+    return false;
   }
 
   const prevOrigin = (() => {
@@ -253,11 +340,16 @@ async function performAutoSave(opts: AutoSaveOptions): Promise<void> {
     updateSecretHint(false);
   }
 
+  if (opts.isStillValid && !opts.isStillValid()) {
+    return true;
+  }
+
   if (bannerError) {
     showErrorBanner(bannerError.msg, bannerError.action);
   } else {
     hideBanner();
   }
+  return true;
 }
 
 function scheduleTextareaSave(): void {
@@ -276,6 +368,117 @@ function flushTextareaSave(): void {
   void queueAutoSave();
 }
 
+function renderLanCandidates(items: DiscoveredServer[], onSelect: (item: DiscoveredServer) => void): void {
+  lanCandidatesEl.replaceChildren();
+  if (items.length === 0) {
+    lanCandidatesEl.hidden = true;
+    return;
+  }
+  const currentNorm = serverUrlInput.value.trim().replace(/\/+$/, '');
+  for (const item of items) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = currentNorm === item.url ? 'lan-cand-btn active' : 'lan-cand-btn';
+
+    const urlSpan = document.createElement('span');
+    urlSpan.className = 'lan-cand-url';
+    urlSpan.setAttribute('translate', 'no');
+    urlSpan.textContent = item.url;
+
+    const meta = document.createElement('span');
+    meta.className = 'lan-cand-meta';
+
+    const srcPill = document.createElement('span');
+    srcPill.className = item.source === 'loopback' ? 'lan-pill local' : 'lan-pill';
+    srcPill.textContent = item.source === 'loopback' ? '本机' : '局域网';
+    meta.appendChild(srcPill);
+
+    const authPill = document.createElement('span');
+    authPill.className = item.authRequired ? 'lan-pill auth' : 'lan-pill';
+    authPill.textContent = item.authRequired ? '需密钥' : '免鉴权';
+    meta.appendChild(authPill);
+
+    btn.append(urlSpan, meta);
+    btn.addEventListener('click', () => onSelect(item));
+    lanCandidatesEl.appendChild(btn);
+  }
+  lanCandidatesEl.hidden = false;
+}
+
+const lanController = new LanDiscoveryController({
+  getServerUrlInput: () => serverUrlInput.value,
+  setServerUrlInput: (url) => {
+    serverUrlInput.value = url;
+  },
+  clearSecretDraft: () => {
+    secretInput.value = '';
+  },
+  getLastSavedUrl: () => lastSavedSettings.serverUrl,
+  getCustomPrefixInput: () => lanCustomPrefixInput.value,
+  setBusyUI: (busy) => {
+    btnScanLan.textContent = busy ? '停止扫描' : '扫描局域网';
+    btnScanSubnet.disabled = busy;
+  },
+  setBoxVisible: (visible) => {
+    lanDiscoveryBox.hidden = !visible;
+  },
+  setCustomRowVisible: (visible) => {
+    lanCustomRow.hidden = !visible;
+  },
+  setStatusText: (text) => {
+    lanScanStatus.textContent = text;
+  },
+  renderCandidates: renderLanCandidates,
+  openPermDialog: () => {
+    if (typeof lanPermDialog.showModal === 'function') {
+      if (!lanPermDialog.open) lanPermDialog.showModal();
+    } else {
+      lanPermDialog.setAttribute('open', '');
+    }
+    btnLanCancel.focus();
+  },
+  closePermDialog: () => {
+    if (typeof lanPermDialog.close === 'function' && lanPermDialog.open) {
+      lanPermDialog.close();
+    } else {
+      lanPermDialog.removeAttribute('open');
+    }
+    btnScanLan.focus();
+  },
+  showGrantBanner: (origin, onGrantClick) => {
+    showErrorBanner(`连接局域网服务 ${origin} 需要授予单机网络访问权限`, {
+      label: '授予权限并连接',
+      onClick: onGrantClick,
+    });
+  },
+  hasHostPermission,
+  requestHostPermission,
+  hasBroadHttpPermission,
+  requestBroadHttpPermission,
+  getAllGrantedOrigins,
+  loadLoopbackSecret: (loopbackOrigin) => loadSessionSecret(loopbackOrigin),
+  getLiveState: async () => {
+    try {
+      const live = await sendToSW<PopupStateResponse>({ type: 'UI_GET_STATE' });
+      return {
+        connectionState: live.status.connectionState,
+        serverUrl: live.settings.serverUrl,
+      };
+    } catch {
+      return null;
+    }
+  },
+  saveSelectedUrl: async ({ allowPermissionPrompt, isStillValid, silentDiscoveryGuard }) => {
+    return await queueAutoSave({
+      strictUrl: true,
+      includeSecret: false,
+      allowPermissionPrompt,
+      isStillValid,
+      silentDiscoveryGuard,
+    });
+  },
+});
+
 async function loadInitial(): Promise<void> {
   const st = await sendToSW<PopupStateResponse>({ type: 'UI_GET_STATE' });
   lastSavedSettings = { ...st.settings };
@@ -288,7 +491,7 @@ async function loadInitial(): Promise<void> {
     `input[name="triggerPosition"][value="${st.settings.triggerPosition || 'auto'}"]`
   );
   if (posRadio) posRadio.checked = true;
-  allowSpamAutofillCheck.checked = Boolean(st.settings.allowSpamAutofill);
+  allowSpamAutofillCheck.checked = st.settings.allowSpamAutofill === true;
   autoSubmitCheck.checked = st.settings.autoSubmit;
   autoCopyCheck.checked = Boolean(st.settings.autoCopyNewOtp);
   disabledHostsText.value = st.settings.disabledHosts.join('\n');
@@ -297,7 +500,38 @@ async function loadInitial(): Promise<void> {
   updateSecretHint(st.status.hasSessionSecret);
   updateModeVisibility();
   initialized = true;
+
+  // Silent zero-permission check ONLY when confirmed `disconnected` (never overrides auth_required / permission_required / connecting).
+  void lanController.runSilentOnOpen(st.status.connectionState, st.settings.serverUrl);
 }
+
+// LAN scan controls & permission dialog wiring
+btnScanLan.addEventListener('click', () => {
+  void lanController.onScanButtonClick();
+});
+
+btnScanSubnet.addEventListener('click', () => {
+  void lanController.onScanSubnetClick();
+});
+
+btnLanCancel.addEventListener('click', () => {
+  lanController.onPermDialogCancel();
+});
+
+lanPermDialog.addEventListener('cancel', (ev) => {
+  ev.preventDefault();
+  lanController.onPermDialogCancel();
+});
+
+lanPermDialog.addEventListener('click', (ev) => {
+  if (ev.target === lanPermDialog) {
+    lanController.onPermDialogCancel();
+  }
+});
+
+btnLanConfirm.addEventListener('click', () => {
+  void lanController.onPermDialogConfirm();
+});
 
 // Instant auto-save controls
 form.querySelectorAll<HTMLInputElement>('input[name="autofillMode"]').forEach((r) => {
@@ -334,9 +568,25 @@ wireSpamAutofillConfirmation({
   },
 });
 
-// Connection inputs: auto-save on change (blur / Enter) so half-typed URLs/secrets never reset sessions
+// Manual URL edit invalidates any in-flight scan/permission wait and clears unsaved secret draft on origin change.
+serverUrlInput.addEventListener('input', () => {
+  lanController.cancel(false);
+  const prevOrigin = (() => {
+    const p = parseAndValidateServerUrl(lastSavedSettings.serverUrl);
+    return p.ok ? p.origin : '';
+  })();
+  const nextOrigin = (() => {
+    const p = parseAndValidateServerUrl(serverUrlInput.value);
+    return p.ok ? p.origin : '';
+  })();
+  if (nextOrigin && prevOrigin && nextOrigin !== prevOrigin && secretInput.value !== '') {
+    secretInput.value = '';
+  }
+});
+
 serverUrlInput.addEventListener('change', () => {
-  void queueAutoSave({ strictUrl: true, includeSecret: true });
+  lanController.cancel(false);
+  void queueAutoSave({ strictUrl: true, includeSecret: false });
 });
 
 secretInput.addEventListener('change', () => {
@@ -352,6 +602,7 @@ trustedOriginsText.addEventListener('input', scheduleTextareaSave);
 trustedOriginsText.addEventListener('change', flushTextareaSave);
 
 window.addEventListener('pagehide', () => {
+  lanController.cancel(false);
   if (textDebounceTimer !== null) {
     flushTextareaSave();
   }
@@ -360,27 +611,36 @@ window.addEventListener('pagehide', () => {
 // Pressing Enter inside any single-line input triggers immediate save without page reload
 form.addEventListener('submit', (e) => {
   e.preventDefault();
+  lanController.cancel(false);
   if (textDebounceTimer !== null) {
     clearTimeout(textDebounceTimer);
     textDebounceTimer = null;
   }
-  void queueAutoSave({ strictUrl: true, includeSecret: true, allowPermissionPrompt: true });
+  void queueAutoSave({
+    strictUrl: true,
+    includeSecret: secretInput.value.trim() !== '',
+    allowPermissionPrompt: true,
+  });
 });
 
 btnClearSecret.addEventListener('click', () => {
   const run = saveChain.then(async () => {
-    const res = await sendToSW<{ ok: boolean; settings?: ExtensionSettings; error?: string }>({
-      type: 'UI_SAVE_SETTINGS',
-      settings: lastSavedSettings,
-      clearSecret: true,
-    });
-    if (!res.ok) {
-      showErrorBanner(res.error || '清除会话密钥失败');
-      return;
+    try {
+      const res = await sendToSW<{ ok: boolean; settings?: ExtensionSettings; error?: string }>({
+        type: 'UI_SAVE_SETTINGS',
+        settings: lastSavedSettings,
+        clearSecret: true,
+      });
+      if (!res.ok) {
+        showErrorBanner(res.error || '清除会话密钥失败');
+        return;
+      }
+      secretInput.value = '';
+      updateSecretHint(false);
+      hideBanner();
+    } catch {
+      showErrorBanner('清除会话密钥失败, 请重试');
     }
-    secretInput.value = '';
-    updateSecretHint(false);
-    hideBanner();
   });
   saveChain = run.catch(() => undefined);
 });
@@ -396,16 +656,20 @@ btnTest.addEventListener('click', async () => {
     return;
   }
 
-  // Permission is now granted; persist valid serverUrl/secret if it was waiting on grant.
-  void queueAutoSave({ strictUrl: true, includeSecret: true });
+  void queueAutoSave({ strictUrl: true, includeSecret: secretInput.value.trim() !== '' });
 
-  const res = await sendToSW<TestConnectionResponse>({
-    type: 'UI_TEST_CONNECTION',
-    serverUrl: serverUrlInput.value,
-    sessionSecret: secretInput.value.trim() || undefined,
-  });
-  testResult.className = res.ok ? 'test-result ok' : 'test-result err';
-  testResult.textContent = res.message;
+  try {
+    const res = await sendToSW<TestConnectionResponse>({
+      type: 'UI_TEST_CONNECTION',
+      serverUrl: serverUrlInput.value,
+      sessionSecret: secretInput.value.trim() || undefined,
+    });
+    testResult.className = res.ok ? 'test-result ok' : 'test-result err';
+    testResult.textContent = res.message;
+  } catch {
+    testResult.className = 'test-result err';
+    testResult.textContent = '测试连接失败, 请稍后重试';
+  }
 });
 
 void loadInitial();

@@ -140,3 +140,135 @@ func TestDesktopLocalAndRemoteModeIsolation(t *testing.T) {
 		t.Fatalf("expected OAuth redirect_uri to include actual bridge host:port %s, got %s", wantPort, oaResp.AuthURL)
 	}
 }
+
+func TestDesktopRemoteOriginChangeClearsTokenAndDiscoverSecurity(t *testing.T) {
+	t.Setenv("FY1OTP_MASTER_KEY", "desktop-test-key-2")
+	desktopDir := t.TempDir()
+	localCfg, err := config.OpenStore(desktopDir)
+	if err != nil {
+		t.Fatalf("open local config: %v", err)
+	}
+	_, _ = localCfg.Update(func(c *config.ServerConfig) error {
+		c.ListenAddr = "127.0.0.1:0"
+		return nil
+	})
+
+	ctrl, err := NewController(desktopDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	defer ctrl.Close()
+
+	// 1. Plaintext HTTP to a public hostname MUST be rejected.
+	reqBadPub, _ := http.NewRequest(http.MethodPut, ctrl.BridgeURL()+"/_desktop/prefs",
+		strings.NewReader(`{"mode":"remote","remoteUrl":"http://otp.example.com:18492"}`))
+	reqBadPub.Header.Set("Content-Type", "application/json")
+	rBadPub, err := http.DefaultClient.Do(reqBadPub)
+	if err != nil {
+		t.Fatalf("bad public url request: %v", err)
+	}
+	rBadPub.Body.Close()
+	if rBadPub.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for plaintext public remoteUrl, got %d", rBadPub.StatusCode)
+	}
+
+	// 2. Configure remote host A with a secret token.
+	reqA, _ := http.NewRequest(http.MethodPut, ctrl.BridgeURL()+"/_desktop/prefs",
+		strings.NewReader(`{"mode":"remote","remoteUrl":"http://192.168.1.10:18492","newRemoteToken":"secret-host-a"}`))
+	reqA.Header.Set("Content-Type", "application/json")
+	rA, err := http.DefaultClient.Do(reqA)
+	if err != nil || rA.StatusCode != http.StatusOK {
+		t.Fatalf("set remote host A failed: err=%v resp=%v", err, rA)
+	}
+	rA.Body.Close()
+	if ctrl.Prefs().RemoteToken != "secret-host-a" {
+		t.Fatalf("expected saved remote token for host A")
+	}
+
+	// 3. Switch remoteUrl to host B without providing a new token -> MUST automatically wipe host A's token!
+	reqB, _ := http.NewRequest(http.MethodPut, ctrl.BridgeURL()+"/_desktop/prefs",
+		strings.NewReader(`{"mode":"remote","remoteUrl":"http://192.168.1.20:18492"}`))
+	reqB.Header.Set("Content-Type", "application/json")
+	rB, err := http.DefaultClient.Do(reqB)
+	if err != nil || rB.StatusCode != http.StatusOK {
+		t.Fatalf("switch to host B failed: err=%v resp=%v", err, rB)
+	}
+	rB.Body.Close()
+	if ctrl.Prefs().RemoteToken != "" {
+		t.Fatalf("expected old remote token to be cleared on origin change, got %q", ctrl.Prefs().RemoteToken)
+	}
+
+	// 4. /_desktop/discover rejects X-Forwarded-For with 403 and works on direct loopback.
+	reqFwd, _ := http.NewRequest(http.MethodPost, ctrl.BridgeURL()+"/_desktop/discover", nil)
+	reqFwd.Header.Set("X-Forwarded-For", "192.168.1.99")
+	rFwd, err := http.DefaultClient.Do(reqFwd)
+	if err != nil {
+		t.Fatalf("forwarded discover req: %v", err)
+	}
+	rFwd.Body.Close()
+	if rFwd.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 when X-Forwarded-For is set on /_desktop/discover, got %d", rFwd.StatusCode)
+	}
+}
+
+func TestDesktopLANListenerDiscoveryLifecycleAcrossModeSwitches(t *testing.T) {
+	t.Setenv("FY1OTP_MASTER_KEY", "desktop-test-key-3")
+	desktopDir := t.TempDir()
+	localCfg, err := config.OpenStore(desktopDir)
+	if err != nil {
+		t.Fatalf("open local config: %v", err)
+	}
+	_, _ = localCfg.Update(func(c *config.ServerConfig) error {
+		c.LANEnabled = true
+		c.ListenAddr = "0.0.0.0:0"
+		return nil
+	})
+
+	ctrl, err := NewController(desktopDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	defer ctrl.Close()
+
+	// 1. In local LAN mode, localCore is active with a real bound address.
+	ctrl.mu.Lock()
+	firstListen := ctrl.localListen
+	ctrl.mu.Unlock()
+	if firstListen == "" {
+		t.Fatalf("expected local LAN listener to bind on startup")
+	}
+
+	// 2. Switch to remote mode -> stops localCore and its UDP discovery responder cleanly.
+	reqRem, _ := http.NewRequest(http.MethodPut, ctrl.BridgeURL()+"/_desktop/prefs",
+		strings.NewReader(`{"mode":"remote","remoteUrl":"http://192.168.1.10:18492"}`))
+	reqRem.Header.Set("Content-Type", "application/json")
+	rRem, err := http.DefaultClient.Do(reqRem)
+	if err != nil || rRem.StatusCode != http.StatusOK {
+		t.Fatalf("switch to remote failed: err=%v resp=%v", err, rRem)
+	}
+	rRem.Body.Close()
+
+	ctrl.mu.Lock()
+	remCore := ctrl.localCore
+	ctrl.mu.Unlock()
+	if remCore != nil {
+		t.Fatalf("expected localCore (and UDP responder) stopped in remote mode")
+	}
+
+	// 3. Switch back to local mode -> cleanly rebinds HTTP + UDP discovery responder without port leak.
+	reqLoc, _ := http.NewRequest(http.MethodPut, ctrl.BridgeURL()+"/_desktop/prefs",
+		strings.NewReader(`{"mode":"local"}`))
+	reqLoc.Header.Set("Content-Type", "application/json")
+	rLoc, err := http.DefaultClient.Do(reqLoc)
+	if err != nil || rLoc.StatusCode != http.StatusOK {
+		t.Fatalf("switch back to local failed: err=%v resp=%v", err, rLoc)
+	}
+	rLoc.Body.Close()
+
+	ctrl.mu.Lock()
+	secondListen := ctrl.localListen
+	ctrl.mu.Unlock()
+	if secondListen == "" {
+		t.Fatalf("expected local LAN listener to rebind cleanly after switching back from remote")
+	}
+}

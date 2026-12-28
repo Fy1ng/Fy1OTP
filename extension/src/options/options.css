@@ -85,11 +85,94 @@ h2 {
 .field textarea { resize: vertical; font-family: 'Cascadia Mono', ui-monospace, Consolas, monospace; font-size: 12.5px; }
 .hint { font-size: 12px; color: var(--ink-faint); }
 
-.secret-row {
+.secret-row,
+.url-row,
+.lan-custom-row {
   display: flex;
   gap: 8px;
+  align-items: center;
 }
-.secret-row input { flex: 1; min-width: 0; }
+.secret-row input,
+.url-row input,
+.lan-custom-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.lan-box {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lan-box[hidden],
+.lan-candidates[hidden],
+.lan-custom-row[hidden] {
+  display: none;
+}
+.lan-status {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+.lan-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.lan-cand-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  text-align: left;
+  transition: border-color 120ms, background-color 120ms;
+}
+.lan-cand-btn:hover,
+.lan-cand-btn.active {
+  border-color: var(--accent);
+  background: #eff6ff;
+}
+.lan-cand-url {
+  font-family: 'Cascadia Mono', ui-monospace, Consolas, monospace;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lan-cand-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.lan-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: var(--ink-muted);
+}
+.lan-pill.local {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+.lan-pill.auth {
+  background: #fef3c7;
+  color: #b45309;
+}
 
 .action-row {
   display: flex;

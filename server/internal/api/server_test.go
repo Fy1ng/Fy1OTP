@@ -657,3 +657,49 @@ func TestGlobalMonitorSpamSettingDefaultsTrueAndPersists(t *testing.T) {
 	}
 }
 
+func TestHealthServiceIdentityAndDiscoveryLoopbackGuard(t *testing.T) {
+	srv, ts := newTestServer(t)
+
+	// 1. /api/v1/health exposes service="fy1otp" without leaking OS hostname.
+	rHealth, err := http.Get(ts.URL + "/api/v1/health")
+	if err != nil || rHealth.StatusCode != http.StatusOK {
+		t.Fatalf("health failed: err=%v resp=%v", err, rHealth)
+	}
+	var health map[string]any
+	_ = json.NewDecoder(rHealth.Body).Decode(&health)
+	rHealth.Body.Close()
+	if health["service"] != "fy1otp" || health["status"] != "ok" {
+		t.Fatalf("unexpected health response: %+v", health)
+	}
+	if _, hasHost := health["hostname"]; hasHost {
+		t.Fatalf("public health endpoint must not leak OS hostname: %+v", health)
+	}
+
+	// 2. /api/v1/discovery/lan rejects proxy-forwarded requests with 403.
+	reqFwd, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/discovery/lan", nil)
+	reqFwd.Header.Set("X-Forwarded-For", "192.168.1.50")
+	rFwd, err := http.DefaultClient.Do(reqFwd)
+	if err != nil {
+		t.Fatalf("forwarded discovery req: %v", err)
+	}
+	rFwd.Body.Close()
+	if rFwd.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for forwarded discovery call, got %d", rFwd.StatusCode)
+	}
+
+	// 3. When auth is enabled, /api/v1/discovery/lan still enforces authentication (401 without Bearer).
+	_, _ = srv.ConfigStore().Update(func(c *config.ServerConfig) error {
+		c.AuthEnabled = true
+		c.SharedSecret = "lan-disc-secret"
+		return nil
+	})
+	rUnauth, err := http.Post(ts.URL+"/api/v1/discovery/lan", "application/json", nil)
+	if err != nil {
+		t.Fatalf("unauth discovery req: %v", err)
+	}
+	rUnauth.Body.Close()
+	if rUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated discovery call when authEnabled, got %d", rUnauth.StatusCode)
+	}
+}
+

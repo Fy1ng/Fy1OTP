@@ -1,5 +1,6 @@
 import type {
   DesktopBootstrap,
+  DiscoveredLANServer,
   EmailAccount,
   OAuthCapability,
   OAuthFlowStatus,
@@ -77,8 +78,15 @@ export const api = {
     });
   },
 
+  discoverDesktopLAN(signal?: AbortSignal) {
+    return req<{ items: DiscoveredLANServer[]; via: string }>('/_desktop/discover', {
+      method: 'POST',
+      signal,
+    });
+  },
+
   health() {
-    return req<{ status: string; version: string; authRequired: boolean }>('/api/v1/health');
+    return req<{ service?: string; status: string; version: string; authRequired: boolean }>('/api/v1/health');
   },
 
   loginSession(secret: string) {

@@ -24,6 +24,7 @@ import { ProviderLogo } from './components/ProviderLogos';
 import type {
   AccountStatus,
   DesktopBootstrap,
+  DiscoveredLANServer,
   EmailAccount,
   OAuthCapability,
   OAuthFlowStatus,
@@ -125,6 +126,9 @@ export function App() {
     startHidden: false,
     autoStart: false,
   });
+  const [lanScanBusy, setLanScanBusy] = useState(false);
+  const [lanScanStatus, setLanScanStatus] = useState('');
+  const [lanScanItems, setLanScanItems] = useState<DiscoveredLANServer[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -133,6 +137,10 @@ export function App() {
   const epochRef = useRef<number>(0);
   const lastSeqRef = useRef<number>(0);
   const reconnectDelayRef = useRef<number>(2000);
+  const lanScanSeqRef = useRef<number>(0);
+  const lanScanAbortRef = useRef<AbortController | null>(null);
+  const lanAutoScannedRef = useRef<boolean>(false);
+  const remoteTokenOriginRef = useRef<string>('');
 
   const stopLiveTransport = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -744,6 +752,120 @@ export function App() {
     }
   }
 
+  const canonicalRemoteOrigin = useCallback((raw: string): string => {
+    try {
+      const u = new URL(raw.trim());
+      if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.host) return '';
+      return u.origin.toLowerCase();
+    } catch {
+      return '';
+    }
+  }, []);
+
+  const updateRemoteUrlDraft = useCallback(
+    (nextUrl: string) => {
+      setDesktopForm((prev) => {
+        const prevOrigin = remoteTokenOriginRef.current || canonicalRemoteOrigin(prev.remoteUrl);
+        const nextOrigin = canonicalRemoteOrigin(nextUrl);
+        const shouldClearToken =
+          prev.newRemoteToken !== '' &&
+          ((prevOrigin !== '' && nextOrigin !== '' && prevOrigin !== nextOrigin) ||
+            (prevOrigin !== '' && nextUrl.trim() === ''));
+        if (shouldClearToken) {
+          remoteTokenOriginRef.current = '';
+        }
+        return {
+          ...prev,
+          remoteUrl: nextUrl,
+          newRemoteToken: shouldClearToken ? '' : prev.newRemoteToken,
+        };
+      });
+    },
+    [canonicalRemoteOrigin]
+  );
+
+  const cancelDesktopLANScan = useCallback((showCanceledMsg = false) => {
+    lanScanSeqRef.current++;
+    const hadAbort = lanScanAbortRef.current !== null;
+    if (lanScanAbortRef.current) {
+      lanScanAbortRef.current.abort();
+      lanScanAbortRef.current = null;
+    }
+    setLanScanBusy(false);
+    if (showCanceledMsg && hadAbort) {
+      setLanScanStatus('已取消扫描.');
+    }
+  }, []);
+
+  const selectDiscoveredLAN = useCallback(
+    (item: DiscoveredLANServer, autoSelected: boolean) => {
+      updateRemoteUrlDraft(item.url);
+      const authLabel = item.authRequired ? '需访问密钥' : '免鉴权';
+      setLanScanStatus(
+        autoSelected
+          ? `已自动选中 ${item.url} (${authLabel}), 点击「应用桌面设置」后连接.`
+          : `已选中 ${item.url} (${authLabel}), 点击「应用桌面设置」后连接.`
+      );
+    },
+    [updateRemoteUrlDraft]
+  );
+
+  const runDesktopLANScan = useCallback(
+    async (silent: boolean) => {
+      if (!bootstrap?.isDesktop) return;
+      cancelDesktopLANScan(false);
+      const seq = ++lanScanSeqRef.current;
+      const ctrl = new AbortController();
+      lanScanAbortRef.current = ctrl;
+      setLanScanBusy(true);
+      setLanScanItems([]);
+      setLanScanStatus(silent ? '正在自动搜索局域网内的 Fy1OTP 服务…' : '正在扫描局域网内的 Fy1OTP 服务…');
+
+      try {
+        const res = await api.discoverDesktopLAN(ctrl.signal);
+        if (seq !== lanScanSeqRef.current) return;
+        const items = res.items || [];
+        setLanScanItems(items);
+        if (items.length === 1) {
+          selectDiscoveredLAN(items[0], true);
+        } else if (items.length > 1) {
+          setLanScanStatus(`发现 ${items.length} 台局域网 Fy1OTP 服务, 请点击选择一台:`);
+        } else {
+          setLanScanStatus(
+            '未发现局域网内的 Fy1OTP 服务 (请确认目标主机已开启局域网接入且防火墙允许 UDP 18493, 也可直接手动输入地址).'
+          );
+        }
+      } catch (err) {
+        if (seq !== lanScanSeqRef.current) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setLanScanStatus(err instanceof Error ? `扫描失败: ${err.message}` : '扫描局域网失败');
+      } finally {
+        if (seq === lanScanSeqRef.current) {
+          lanScanAbortRef.current = null;
+          setLanScanBusy(false);
+        }
+      }
+    },
+    [bootstrap?.isDesktop, cancelDesktopLANScan, selectDiscoveredLAN]
+  );
+
+  // One-shot silent LAN auto-discovery ONLY when entering Settings in Remote Mode (or switching to Remote Mode).
+  // Never re-triggers when the user manually clears an existing remoteUrl to type a new one.
+  const desktopRemoteUrlRef = useRef<string>(desktopForm.remoteUrl);
+  desktopRemoteUrlRef.current = desktopForm.remoteUrl;
+
+  useEffect(() => {
+    if (!bootstrap?.isDesktop || tab !== 'settings' || desktopForm.mode !== 'remote') {
+      lanAutoScannedRef.current = false;
+      return;
+    }
+    if (lanAutoScannedRef.current) return;
+    lanAutoScannedRef.current = true;
+    if (desktopRemoteUrlRef.current.trim() === '') {
+      void runDesktopLANScan(true);
+    }
+  }, [bootstrap?.isDesktop, tab, desktopForm.mode, runDesktopLANScan]);
+
   async function handleSaveDesktopPrefs(e: React.FormEvent) {
     e.preventDefault();
     if (desktopForm.mode === 'remote' && !desktopForm.remoteUrl.trim()) {
@@ -1310,22 +1432,55 @@ export function App() {
                           { value: 'local', label: '本机独立运行 (内嵌后台核心)' },
                           { value: 'remote', label: '远程控制面板 (连接家庭主机 / 无头服务)' },
                         ]}
-                        onChange={(val) =>
-                          setDesktopForm((prev) => ({ ...prev, mode: val as 'local' | 'remote' }))
-                        }
+                        onChange={(val) => {
+                          const nextMode = val as 'local' | 'remote';
+                          cancelDesktopLANScan(false);
+                          setLanScanItems([]);
+                          setLanScanStatus('');
+                          setDesktopForm((prev) => ({ ...prev, mode: nextMode }));
+                        }}
                       />
                     </div>
                     {desktopForm.mode === 'remote' && (
                       <>
                         <div className="field">
                           <label htmlFor="desk-remote-url">远程服务地址</label>
-                          <input
-                            id="desk-remote-url"
-                            type="text"
-                            placeholder="http://192.168.1.10:18492"
-                            value={desktopForm.remoteUrl}
-                            onChange={(e) => setDesktopForm((p) => ({ ...p, remoteUrl: e.target.value }))}
-                          />
+                          <div className="inline-input-row">
+                            <input
+                              id="desk-remote-url"
+                              type="text"
+                              placeholder="http://192.168.1.10:18492"
+                              value={desktopForm.remoteUrl}
+                              onChange={(e) => {
+                                lanAutoScannedRef.current = true;
+                                cancelDesktopLANScan(false);
+                                updateRemoteUrlDraft(e.target.value);
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => (lanScanBusy ? cancelDesktopLANScan(true) : void runDesktopLANScan(false))}
+                            >
+                              {lanScanBusy ? '取消' : '扫描局域网'}
+                            </button>
+                          </div>
+                          {lanScanStatus && <span className="field-hint">{lanScanStatus}</span>}
+                          {lanScanItems.length > 1 && (
+                            <div className="lan-candidates" role="list" aria-label="局域网发现的 Fy1OTP 服务">
+                              {lanScanItems.map((item) => (
+                                <button
+                                  key={item.url}
+                                  type="button"
+                                  className={`lan-cand-btn ${desktopForm.remoteUrl.trim().replace(/\/+$/, '') === item.url ? 'active' : ''}`}
+                                  onClick={() => selectDiscoveredLAN(item, false)}
+                                >
+                                  <span className="mono">{item.url}</span>
+                                  <span className="pill">{item.authRequired ? '需密钥' : '免鉴权'}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                         <div className="field full">
                           <label htmlFor="desk-remote-tok">
@@ -1336,7 +1491,10 @@ export function App() {
                             type="password"
                             placeholder="若远程主机未开启密钥保护请留空"
                             value={desktopForm.newRemoteToken}
-                            onChange={(e) => setDesktopForm((p) => ({ ...p, newRemoteToken: e.target.value }))}
+                            onChange={(e) => {
+                              remoteTokenOriginRef.current = canonicalRemoteOrigin(desktopForm.remoteUrl);
+                              setDesktopForm((p) => ({ ...p, newRemoteToken: e.target.value }));
+                            }}
                           />
                         </div>
                       </>
