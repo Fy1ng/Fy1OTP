@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -24,6 +25,7 @@ const (
 	pollFallbackInterval  = 5 * time.Second
 	maxStartupCatchupMsgs = 5
 	maxStartupCatchupDur  = 120 * time.Second
+	inlineFastFetchBytes  = 128 * 1024  // 1-RTT incremental fetch cap (covers 99.9%+ OTP emails)
 	maxFullFetchBytes     = 1024 * 1024 // >1 MiB uses partial BODY.PEEK[]<0.524288>
 	maxProcessedUIDCache  = 512
 )
@@ -97,15 +99,20 @@ func (c *cursorState) isSeen(uid imap.UID) bool {
 	return ok
 }
 
-// Worker owns the mail transport for a single account exclusively on one goroutine.
+// Worker owns the mail transport for a single account (primary INBOX goroutine + optional dedicated Spam IDLE goroutine).
 type Worker struct {
 	mgr     *Manager
 	account config.EmailAccount
 
-	wakeCh     chan struct{}
-	markReadCh chan otp.MailRef
-	cancel     context.CancelFunc
-	doneCh     chan struct{}
+	tokenMu sync.Mutex // protects account AccessToken/RefreshToken/TokenExpiry across INBOX + dedicated Spam connections
+
+	wakeCh              chan struct{}
+	markReadCh          chan otp.MailRef
+	spamMarkReadCh      chan otp.MailRef
+	inboxExistsPending  atomic.Bool
+	spamDedicatedActive atomic.Bool
+	cancel              context.CancelFunc
+	doneCh              chan struct{}
 
 	cursor           cursorState
 	selectedReadOnly bool
@@ -123,15 +130,24 @@ type Worker struct {
 
 func newWorker(mgr *Manager, acc config.EmailAccount) *Worker {
 	return &Worker{
-		mgr:        mgr,
-		account:    acc,
-		wakeCh:     make(chan struct{}, 1),
-		markReadCh: make(chan otp.MailRef, 32),
-		doneCh:     make(chan struct{}),
+		mgr:            mgr,
+		account:        acc,
+		wakeCh:         make(chan struct{}, 1),
+		markReadCh:     make(chan otp.MailRef, 32),
+		spamMarkReadCh: make(chan otp.MailRef, 32),
+		doneCh:         make(chan struct{}),
 	}
 }
 
 func (w *Worker) enqueueMarkRead(ref otp.MailRef) bool {
+	if w.spamDedicatedActive.Load() && ref.Transport == "imap" && ref.Mailbox != "" && !strings.EqualFold(ref.Mailbox, w.effectiveMailbox()) {
+		select {
+		case w.spamMarkReadCh <- ref:
+			return true
+		default:
+			return false
+		}
+	}
 	select {
 	case w.markReadCh <- ref:
 		w.triggerCheck()
@@ -244,7 +260,10 @@ func (w *Worker) runSession(ctx context.Context) (isAuthError bool, err error) {
 	if err := w.mgr.acquireDial(ctx); err != nil {
 		return false, err
 	}
-	client, conn, stopWatch, isAuth, err := w.connectAndAuth(ctx)
+	client, conn, stopWatch, isAuth, err := w.connectAndAuth(ctx, func() {
+		w.inboxExistsPending.Store(true)
+		w.triggerCheck()
+	})
 	w.mgr.releaseDial()
 	if err != nil {
 		return isAuth, err
@@ -262,16 +281,24 @@ func (w *Worker) runSession(ctx context.Context) (isAuthError bool, err error) {
 		return isIMAPAuthFailure(err), fmt.Errorf("select %s: %w", mailbox, err)
 	}
 	w.selectedReadOnly = readOnly || sel.ReadOnly
+	w.inboxExistsPending.Store(false)
 
 	// Only apply bounded startup catch-up on initial connect (or UIDVALIDITY change inside syncTargetMailbox).
 	// Normal reconnects keep existing monotonic cursor and sync ALL valid messages received while offline.
-	if err := w.syncTargetMailbox(ctx, client, sel, mailbox, &w.cursor, false, !w.cursor.initialized, w.selectedReadOnly); err != nil {
+	if err := w.syncTargetMailbox(ctx, client, sel, mailbox, &w.cursor, false, !w.cursor.initialized, w.selectedReadOnly, false); err != nil {
 		return false, err
 	}
 
-	// Auto-discover Junk/Spam folder when global spam monitoring is enabled (single connection, zero extra dials).
+	// Auto-discover Junk/Spam folder when global spam monitoring is enabled.
+	// Prefer a dedicated 2nd IDLE connection so INBOX stays in uninterrupted real-time IDLE AND Junk is instant too;
+	// automatically fall back to single-connection STATUS polling if the server rejects a 2nd connection.
 	prevSpamMailbox := w.spamMailbox
 	w.spamMailbox = ""
+	var (
+		spamCtx    context.Context
+		cancelSpam context.CancelFunc
+		spamDone   chan struct{}
+	)
 	if w.mgr.monitorSpam() {
 		w.spamMailbox = w.discoverSpamMailbox(client, mailbox)
 		if w.spamMailbox != prevSpamMailbox {
@@ -282,8 +309,37 @@ func (w *Worker) runSession(ctx context.Context) (isAuthError bool, err error) {
 			w.spamLastNumMsgs = 0
 		}
 		if w.spamMailbox != "" {
-			if err := w.syncSpamMailbox(ctx, client, mailbox, !w.spamCursor.initialized, true); err != nil {
-				return false, err
+			supportsIdle := client.Caps().Has(imap.CapIdle) || client.Caps().Has(imap.CapIMAP4rev2)
+			if supportsIdle {
+				spamCtx, cancelSpam = context.WithCancel(ctx)
+				spamDone = make(chan struct{})
+				probeCh := make(chan bool, 1)
+				go func(targetSpam string) {
+					defer close(spamDone)
+					w.runDedicatedSpamLoop(spamCtx, targetSpam, probeCh)
+				}(w.spamMailbox)
+
+				select {
+				case dedicatedOK := <-probeCh:
+					if !dedicatedOK {
+						cancelSpam()
+						<-spamDone
+						cancelSpam = nil
+						spamDone = nil
+						// Seamless fallback to single-connection STATUS polling.
+						if err := w.syncSpamMailbox(ctx, client, mailbox, !w.spamCursor.initialized, true); err != nil {
+							return false, err
+						}
+					}
+				case <-ctx.Done():
+					cancelSpam()
+					<-spamDone
+					return false, ctx.Err()
+				}
+			} else {
+				if err := w.syncSpamMailbox(ctx, client, mailbox, !w.spamCursor.initialized, true); err != nil {
+					return false, err
+				}
 			}
 		}
 	} else if prevSpamMailbox != "" {
@@ -293,6 +349,14 @@ func (w *Worker) runSession(ctx context.Context) (isAuthError bool, err error) {
 		w.spamLastUIDNext = 0
 		w.spamLastNumMsgs = 0
 	}
+
+	defer func() {
+		w.spamDedicatedActive.Store(false)
+		if cancelSpam != nil {
+			cancelSpam()
+			<-spamDone
+		}
+	}()
 
 	if err := w.drainIMAPMarkRead(client, mailbox); err != nil {
 		return false, err
@@ -307,13 +371,13 @@ func (w *Worker) runSession(ctx context.Context) (isAuthError bool, err error) {
 	return false, w.pollLoop(ctx, client, mailbox)
 }
 
-func (w *Worker) connectAndAuth(ctx context.Context) (*imapclient.Client, net.Conn, chan struct{}, bool, error) {
+func (w *Worker) connectAndAuth(ctx context.Context, onMailboxUpdate func()) (*imapclient.Client, net.Conn, chan struct{}, bool, error) {
 	opts := &imapclient.Options{
 		WordDecoder: WordDecoder(),
 		UnilateralDataHandler: &imapclient.UnilateralDataHandler{
 			Mailbox: func(data *imapclient.UnilateralDataMailbox) {
-				if data != nil && data.NumMessages != nil {
-					w.triggerCheck()
+				if data != nil && data.NumMessages != nil && onMailboxUpdate != nil {
+					onMailboxUpdate()
 				}
 			},
 		},
@@ -412,10 +476,16 @@ func (w *Worker) connectAndAuth(ctx context.Context) (*imapclient.Client, net.Co
 
 func (w *Worker) ensureAccessToken(ctx context.Context, forceRefresh bool) (string, bool, error) {
 	now := time.Now().Unix()
-	if !forceRefresh && w.account.AccessToken != "" && w.account.TokenExpiry > now+90 {
-		return w.account.AccessToken, false, nil
+	w.tokenMu.Lock()
+	curToken := w.account.AccessToken
+	curExpiry := w.account.TokenExpiry
+	curRefresh := w.account.RefreshToken
+	w.tokenMu.Unlock()
+
+	if !forceRefresh && curToken != "" && curExpiry > now+90 {
+		return curToken, false, nil
 	}
-	if w.account.RefreshToken == "" {
+	if curRefresh == "" {
 		return "", true, errors.New("OAuth token missing; please authorize this account")
 	}
 	provider := oauth.ProviderMicrosoft
@@ -429,7 +499,7 @@ func (w *Worker) ensureAccessToken(ctx context.Context, forceRefresh bool) (stri
 		provider,
 		w.account.OAuthClientID,
 		w.account.OAuthClientSecret,
-		w.account.RefreshToken,
+		curRefresh,
 		w.effectiveProxy(),
 	)
 	if err != nil {
@@ -443,9 +513,11 @@ func (w *Worker) ensureAccessToken(ctx context.Context, forceRefresh bool) (stri
 	if !committed {
 		return "", false, errors.New("account version superseded during token refresh")
 	}
+	w.tokenMu.Lock()
 	w.account.AccessToken = res.AccessToken
 	w.account.RefreshToken = res.RefreshToken
 	w.account.TokenExpiry = res.ExpiresAt
+	w.tokenMu.Unlock()
 	return res.AccessToken, false, nil
 }
 
@@ -570,7 +642,7 @@ func (w *Worker) syncSpamMailbox(ctx context.Context, client *imapclient.Client,
 	}
 	w.spamSelectedReadOnly = readOnly || sel.ReadOnly
 
-	syncErr := w.syncTargetMailbox(ctx, client, sel, w.spamMailbox, &w.spamCursor, true, isStartup, w.spamSelectedReadOnly)
+	syncErr := w.syncTargetMailbox(ctx, client, sel, w.spamMailbox, &w.spamCursor, true, isStartup, w.spamSelectedReadOnly, false)
 	if syncErr == nil {
 		w.spamStatusInit = true
 		w.spamLastUIDValidity = sel.UIDValidity
@@ -585,6 +657,197 @@ func (w *Worker) syncSpamMailbox(ctx context.Context, client *imapclient.Client,
 		return restoreErr
 	}
 	return syncErr
+}
+
+// runDedicatedSpamLoop maintains a dedicated 2nd IMAP IDLE connection on `spamMailbox` so:
+// 1. Primary INBOX stays in uninterrupted 10-minute pure IDLE (zero 10s teardown gaps on Outlook);
+// 2. Spam/Junk OTPs also arrive with ~1s IDLE push instead of 0-10s polling.
+// If the initial probe fails (e.g. server restricts concurrent connections), signals `probeCh <- false`
+// so the primary session falls back cleanly to single-connection STATUS polling.
+func (w *Worker) runDedicatedSpamLoop(ctx context.Context, spamMailbox string, probeCh chan<- bool) {
+	var dedicatedCursor cursorState
+	probed := false
+	backoff := 2 * time.Second
+
+	for {
+		if ctx.Err() != nil {
+			if !probed {
+				probeCh <- false
+			}
+			return
+		}
+
+		err := w.runDedicatedSpamSession(ctx, spamMailbox, &dedicatedCursor, func() {
+			if !probed {
+				probed = true
+				w.spamDedicatedActive.Store(true)
+				probeCh <- true
+			}
+		})
+		if !probed {
+			// Initial 2nd-connection attempt failed -> trigger seamless single-connection fallback.
+			probed = true
+			probeCh <- false
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		_ = err
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if backoff < 30*time.Second {
+			backoff *= 2
+		}
+	}
+}
+
+func (w *Worker) runDedicatedSpamSession(
+	ctx context.Context,
+	spamMailbox string,
+	spamCur *cursorState,
+	onReady func(),
+) error {
+	if err := w.mgr.acquireDial(ctx); err != nil {
+		return err
+	}
+	var existsPending atomic.Bool
+	wakeCh := make(chan struct{}, 1)
+	trigger := func() {
+		select {
+		case wakeCh <- struct{}{}:
+		default:
+		}
+	}
+	client, conn, stopWatch, _, err := w.connectAndAuth(ctx, func() {
+		existsPending.Store(true)
+		trigger()
+	})
+	w.mgr.releaseDial()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		close(stopWatch)
+		_ = client.Close()
+		_ = conn.Close()
+	}()
+
+	if !client.Caps().Has(imap.CapIdle) && !client.Caps().Has(imap.CapIMAP4rev2) {
+		return errors.New("dedicated spam connection lacks IDLE capability")
+	}
+
+	readOnly := config.NormalizeMarkReadMode(w.account.MarkReadMode) == config.MarkReadOff
+	sel, err := client.Select(spamMailbox, &imap.SelectOptions{ReadOnly: readOnly}).Wait()
+	if err != nil {
+		return fmt.Errorf("select dedicated spam %s: %w", spamMailbox, err)
+	}
+	spamRO := readOnly || sel.ReadOnly
+	existsPending.Store(false)
+
+	if err := w.syncTargetMailbox(ctx, client, sel, spamMailbox, spamCur, true, !spamCur.initialized, spamRO, false); err != nil {
+		return err
+	}
+	onReady()
+
+	drainSpamRead := func() {
+		for {
+			select {
+			case ref := <-w.spamMarkReadCh:
+				if ref.AccountID != w.account.ID || ref.AccountVersion != w.account.Version || ref.Transport != "imap" {
+					continue
+				}
+				if config.NormalizeMarkReadMode(w.account.MarkReadMode) != config.MarkReadOnUsed {
+					continue
+				}
+				w.markIMAPUIDReadOnSelected(client, spamMailbox, spamCur.uidValidity, spamRO, ref.Mailbox, ref.UIDValidity, imap.UID(ref.IMAPUID))
+			default:
+				return
+			}
+		}
+	}
+
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		drainSpamRead()
+
+		if existsPending.Swap(false) {
+			if err := w.syncSelectedFast(ctx, client, spamMailbox, spamCur, true, spamRO, true); err != nil {
+				return err
+			}
+			continue
+		}
+
+		idleCmd, err := client.Idle()
+		if err != nil {
+			return fmt.Errorf("enter spam IDLE: %w", err)
+		}
+		idleDone := make(chan error, 1)
+		go func() {
+			idleDone <- idleCmd.Wait()
+		}()
+
+		renewTimer := time.NewTimer(idleRenewInterval)
+		wokeByMarkRead := false
+		wokeByTimer := false
+		select {
+		case <-ctx.Done():
+			renewTimer.Stop()
+			_ = idleCmd.Close()
+			<-idleDone
+			return ctx.Err()
+		case waitErr := <-idleDone:
+			renewTimer.Stop()
+			if waitErr != nil {
+				return fmt.Errorf("spam IDLE terminated: %w", waitErr)
+			}
+		case ref := <-w.spamMarkReadCh:
+			wokeByMarkRead = true
+			renewTimer.Stop()
+			if err := idleCmd.Close(); err != nil {
+				return fmt.Errorf("close spam IDLE on mark-read: %w", err)
+			}
+			if err := <-idleDone; err != nil {
+				return fmt.Errorf("wait spam IDLE after mark-read: %w", err)
+			}
+			if ref.AccountID == w.account.ID && ref.AccountVersion == w.account.Version && ref.Transport == "imap" &&
+				config.NormalizeMarkReadMode(w.account.MarkReadMode) == config.MarkReadOnUsed {
+				w.markIMAPUIDReadOnSelected(client, spamMailbox, spamCur.uidValidity, spamRO, ref.Mailbox, ref.UIDValidity, imap.UID(ref.IMAPUID))
+			}
+		case <-wakeCh:
+			renewTimer.Stop()
+			if err := idleCmd.Close(); err != nil {
+				return fmt.Errorf("close spam IDLE on wake: %w", err)
+			}
+			if err := <-idleDone; err != nil {
+				return fmt.Errorf("wait spam IDLE after wake: %w", err)
+			}
+		case <-renewTimer.C:
+			wokeByTimer = true
+			if err := idleCmd.Close(); err != nil {
+				return fmt.Errorf("close spam IDLE on renew: %w", err)
+			}
+			if err := <-idleDone; err != nil {
+				return fmt.Errorf("wait spam IDLE after renew: %w", err)
+			}
+		}
+
+		drainSpamRead()
+		hasExists := existsPending.Swap(false)
+		if wokeByMarkRead && !hasExists {
+			continue
+		}
+		if err := w.syncSelectedFast(ctx, client, spamMailbox, spamCur, true, spamRO, hasExists && !wokeByTimer); err != nil {
+			return err
+		}
+	}
 }
 
 func (w *Worker) idleLoop(ctx context.Context, client *imapclient.Client, mailbox string) error {
@@ -602,7 +865,9 @@ func (w *Worker) idleLoop(ctx context.Context, client *imapclient.Client, mailbo
 			if err := w.drainIMAPMarkRead(client, mailbox); err != nil {
 				return err
 			}
-			if err := w.refreshAndSync(ctx, client, mailbox, true); err != nil {
+			hasExists := w.inboxExistsPending.Swap(false)
+			checkSpam := !w.spamDedicatedActive.Load() && !hasExists
+			if err := w.syncPrimaryAfterIdle(ctx, client, mailbox, hasExists, checkSpam); err != nil {
 				return err
 			}
 			continue
@@ -622,7 +887,8 @@ func (w *Worker) idleLoop(ctx context.Context, client *imapclient.Client, mailbo
 
 		waitDur := idleRenewInterval
 		checkSpamOnTimer := false
-		if w.spamMailbox != "" && w.mgr.monitorSpam() && imapSpamCheckInterval > 0 && imapSpamCheckInterval < waitDur {
+		// Only interrupt INBOX IDLE for single-connection spam polling when dedicated Spam IDLE is NOT active!
+		if !w.spamDedicatedActive.Load() && w.spamMailbox != "" && w.mgr.monitorSpam() && imapSpamCheckInterval > 0 && imapSpamCheckInterval < waitDur {
 			waitDur = imapSpamCheckInterval
 			checkSpamOnTimer = true
 		}
@@ -661,17 +927,63 @@ func (w *Worker) idleLoop(ctx context.Context, client *imapclient.Client, mailbo
 			}
 		}
 
-		if err := w.drainIMAPMarkRead(client, mailbox); err != nil {
+		drainedRead, err := w.drainIMAPMarkReadCount(client, mailbox)
+		if err != nil {
 			return err
 		}
-		shouldCheckSpam := wokeByManual || (wokeByTimer && checkSpamOnTimer)
-		if err := w.refreshAndSync(ctx, client, mailbox, shouldCheckSpam); err != nil {
+		hasExists := w.inboxExistsPending.Swap(false)
+		// If woken solely to mark an already-used OTP read (no EXISTS, not timer), re-enter IDLE immediately!
+		if wokeByManual && drainedRead > 0 && !hasExists {
+			continue
+		}
+		shouldCheckSpam := !w.spamDedicatedActive.Load() && ((wokeByManual && !hasExists) || (wokeByTimer && checkSpamOnTimer))
+		if err := w.syncPrimaryAfterIdle(ctx, client, mailbox, hasExists, shouldCheckSpam); err != nil {
 			return err
 		}
 		if err := w.drainIMAPMarkRead(client, mailbox); err != nil {
 			return err
 		}
 	}
+}
+
+// syncPrimaryAfterIdle avoids redundant `SELECT INBOX` when INBOX is already selected and initialized,
+// cutting incremental wake-to-OTP network round trips from 4 RTTs down to 2 RTTs (`DONE` + single `UID FETCH`).
+func (w *Worker) syncPrimaryAfterIdle(ctx context.Context, client *imapclient.Client, mailbox string, fastInlineBody bool, checkSpam bool) error {
+	if w.cursor.initialized && w.cursor.uidValidity != 0 {
+		if err := w.syncSelectedFast(ctx, client, mailbox, &w.cursor, false, w.selectedReadOnly, fastInlineBody); err != nil {
+			return err
+		}
+	} else {
+		if err := w.refreshAndSync(ctx, client, mailbox, false); err != nil {
+			return err
+		}
+	}
+	if checkSpam && !w.spamDedicatedActive.Load() && w.spamMailbox != "" && w.mgr.monitorSpam() {
+		if err := w.syncSpamMailbox(ctx, client, mailbox, false, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// syncSelectedFast syncs incremental messages directly on the ALREADY-SELECTED mailbox (zero redundant SELECT!).
+// When `inlineBody` is true (triggered by unilateral `* N EXISTS`), fetches metadata + up to 128 KiB BODY.PEEK[]
+// in ONE single `UID FETCH` round trip!
+func (w *Worker) syncSelectedFast(
+	ctx context.Context,
+	client *imapclient.Client,
+	targetMailbox string,
+	cur *cursorState,
+	isSpam bool,
+	targetReadOnly bool,
+	inlineBody bool,
+) error {
+	sel := &imap.SelectData{
+		UIDValidity: cur.uidValidity,
+		NumMessages: 1, // non-zero placeholder for incremental UID range fetch (lastProcessedUID+1:*)
+		ReadOnly:    targetReadOnly,
+	}
+	return w.syncTargetMailbox(ctx, client, sel, targetMailbox, cur, isSpam, false, targetReadOnly, inlineBody)
 }
 
 func (w *Worker) pollLoop(ctx context.Context, client *imapclient.Client, mailbox string) error {
@@ -716,10 +1028,10 @@ func (w *Worker) refreshAndSync(ctx context.Context, client *imapclient.Client, 
 		return fmt.Errorf("re-select %s: %w", mailbox, err)
 	}
 	w.selectedReadOnly = readOnly || sel.ReadOnly
-	if err := w.syncTargetMailbox(ctx, client, sel, mailbox, &w.cursor, false, false, w.selectedReadOnly); err != nil {
+	if err := w.syncTargetMailbox(ctx, client, sel, mailbox, &w.cursor, false, false, w.selectedReadOnly, false); err != nil {
 		return err
 	}
-	if checkSpam && w.spamMailbox != "" && w.mgr.monitorSpam() {
+	if checkSpam && !w.spamDedicatedActive.Load() && w.spamMailbox != "" && w.mgr.monitorSpam() {
 		if err := w.syncSpamMailbox(ctx, client, mailbox, false, false); err != nil {
 			return err
 		}
@@ -728,6 +1040,12 @@ func (w *Worker) refreshAndSync(ctx context.Context, client *imapclient.Client, 
 }
 
 func (w *Worker) drainIMAPMarkRead(client *imapclient.Client, primaryMailbox string) error {
+	_, err := w.drainIMAPMarkReadCount(client, primaryMailbox)
+	return err
+}
+
+func (w *Worker) drainIMAPMarkReadCount(client *imapclient.Client, primaryMailbox string) (int, error) {
+	count := 0
 	for {
 		select {
 		case ref := <-w.markReadCh:
@@ -737,15 +1055,16 @@ func (w *Worker) drainIMAPMarkRead(client *imapclient.Client, primaryMailbox str
 			if config.NormalizeMarkReadMode(w.account.MarkReadMode) != config.MarkReadOnUsed {
 				continue
 			}
+			count++
 			if ref.Mailbox == primaryMailbox {
 				w.markIMAPUIDReadOnSelected(client, primaryMailbox, w.cursor.uidValidity, w.selectedReadOnly, ref.Mailbox, ref.UIDValidity, imap.UID(ref.IMAPUID))
 			} else if w.spamMailbox != "" && ref.Mailbox == w.spamMailbox && ref.UIDValidity == w.spamCursor.uidValidity {
 				if err := w.markIMAPSpamUIDRead(client, primaryMailbox, ref.UIDValidity, imap.UID(ref.IMAPUID)); err != nil {
-					return err
+					return count, err
 				}
 			}
 		default:
-			return nil
+			return count, nil
 		}
 	}
 }
@@ -810,6 +1129,7 @@ func (w *Worker) syncTargetMailbox(
 	isSpam bool,
 	isStartup bool,
 	targetReadOnly bool,
+	inlineBody bool,
 ) error {
 	if sel == nil {
 		return nil
@@ -818,6 +1138,7 @@ func (w *Worker) syncTargetMailbox(
 	if cur.uidValidity != sel.UIDValidity {
 		cur.reset(sel.UIDValidity)
 		isStartup = true
+		inlineBody = false
 	}
 
 	if sel.NumMessages == 0 {
@@ -830,12 +1151,22 @@ func (w *Worker) syncTargetMailbox(
 
 	// Build bounded fetch set: on first startup/UIDVALIDITY reset inspect only the newest N messages;
 	// on incremental sync fetch UIDs strictly greater than lastProcessedUID.
+	// When `inlineBody` is true (incremental IDLE wakeup after `* N EXISTS`), fetch metadata AND up to
+	// 128 KiB of BODY.PEEK[] in a single network round trip!
 	var metaMsgs []*imapclient.FetchMessageBuffer
 	var err error
+	var inlineSection *imap.FetchItemBodySection
 	metaOpts := &imap.FetchOptions{
 		UID:          true,
 		InternalDate: true,
 		RFC822Size:   true,
+	}
+	if inlineBody && !isStartup && cur.initialized {
+		inlineSection = &imap.FetchItemBodySection{
+			Peek:    true,
+			Partial: &imap.SectionPartial{Offset: 0, Size: inlineFastFetchBytes},
+		}
+		metaOpts.BodySection = []*imap.FetchItemBodySection{inlineSection}
 	}
 
 	if isStartup || !cur.initialized {
@@ -865,9 +1196,13 @@ func (w *Worker) syncTargetMailbox(
 		catchupWindow = maxStartupCatchupDur
 	}
 
-	var freshUIDs []imap.UID
-	sizeByUID := make(map[imap.UID]int64, len(metaMsgs))
-	dateByUID := make(map[imap.UID]time.Time, len(metaMsgs))
+	type freshItem struct {
+		uid          imap.UID
+		size         int64
+		internalDate time.Time
+		inlineRaw    []byte
+	}
+	var fresh []freshItem
 
 	for _, m := range metaMsgs {
 		if m.UID == 0 {
@@ -884,19 +1219,40 @@ func (w *Worker) syncTargetMailbox(
 			cur.markSeen(m.UID)
 			continue
 		}
-		freshUIDs = append(freshUIDs, m.UID)
-		sizeByUID[m.UID] = m.RFC822Size
-		dateByUID[m.UID] = m.InternalDate
+		var raw []byte
+		if inlineSection != nil {
+			raw = m.FindBodySection(inlineSection)
+			if len(raw) == 0 {
+				raw = m.FindBodySection(&imap.FetchItemBodySection{Peek: true})
+			}
+		}
+		fresh = append(fresh, freshItem{
+			uid:          m.UID,
+			size:         m.RFC822Size,
+			internalDate: m.InternalDate,
+			inlineRaw:    raw,
+		})
 	}
 
-	for _, uid := range freshUIDs {
+	for _, item := range fresh {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := w.fetchAndIngestOne(client, targetMailbox, cur.uidValidity, targetReadOnly, isSpam, uid, sizeByUID[uid], dateByUID[uid]); err != nil {
+		if len(item.inlineRaw) > 0 {
+			found := w.ingestRawEmail(client, targetMailbox, cur.uidValidity, targetReadOnly, isSpam, item.uid, item.internalDate, item.inlineRaw)
+			// Only fall back to a second larger fetch if message exceeded 128 KiB and OTP wasn't in the first 128 KiB.
+			if !found && item.size > inlineFastFetchBytes {
+				if err := w.fetchAndIngestOne(client, targetMailbox, cur.uidValidity, targetReadOnly, isSpam, item.uid, item.size, item.internalDate); err != nil {
+					return err
+				}
+			}
+			cur.markSeen(item.uid)
+			continue
+		}
+		if err := w.fetchAndIngestOne(client, targetMailbox, cur.uidValidity, targetReadOnly, isSpam, item.uid, item.size, item.internalDate); err != nil {
 			return err
 		}
-		cur.markSeen(uid)
+		cur.markSeen(item.uid)
 	}
 
 	cur.initialized = true
@@ -940,10 +1296,23 @@ func (w *Worker) fetchAndIngestOne(
 	if len(raw) == 0 {
 		return nil
 	}
+	w.ingestRawEmail(client, mailbox, uidValidity, selectedReadOnly, isSpam, uid, internalDate, raw)
+	return nil
+}
 
+func (w *Worker) ingestRawEmail(
+	client *imapclient.Client,
+	mailbox string,
+	uidValidity uint32,
+	selectedReadOnly bool,
+	isSpam bool,
+	uid imap.UID,
+	internalDate time.Time,
+	raw []byte,
+) bool {
 	parsed, err := ParseEmail(raw)
 	if err != nil {
-		return nil
+		return false
 	}
 
 	res := otp.Extract(otp.ExtractInput{
@@ -955,7 +1324,7 @@ func (w *Worker) fetchAndIngestOne(
 		HTMLBody:   parsed.HTMLBody,
 	})
 	if !res.Found {
-		return nil
+		return false
 	}
 
 	ageSec := 0
@@ -1010,7 +1379,7 @@ func (w *Worker) fetchAndIngestOne(
 		config.NormalizeMarkReadMode(w.account.MarkReadMode) == config.MarkReadOnExtract {
 		w.markIMAPUIDReadOnSelected(client, mailbox, uidValidity, selectedReadOnly, mailbox, uidValidity, uid)
 	}
-	return nil
+	return true
 }
 
 // TestConnection performs a one-shot read-only dial + auth + EXAMINE (or Gmail profile) check for UI diagnostics.

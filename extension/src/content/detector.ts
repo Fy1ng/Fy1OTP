@@ -99,6 +99,26 @@ const STRONG_OTP_KEYWORDS = [
   'mfa',
 ];
 
+/**
+ * Additional verification context phrases ONLY honored when paired with confirmed 4..8 square OTP box geometry
+ * (never used on standalone generic single inputs, preventing false positives on normal forms).
+ */
+const BOX_GROUP_OTP_KEYWORDS = [
+  '登录验证',
+  '安全验证',
+  '身份验证',
+  '二次验证',
+  '两步验证',
+  '手机验证',
+  '短信验证',
+  '识别码',
+  'verify your',
+  'two-step',
+  'two-factor',
+  'sign-in verification',
+  'login verification',
+];
+
 const CONTEXT_NEGATIVE_KEYWORDS = [
   '图形验证码',
   '图片验证码',
@@ -252,90 +272,130 @@ function getFieldSignalsText(el: HTMLInputElement): string {
     .join(' ');
 }
 
-function collectShortTextBlocks(root: HTMLElement, limit = 12): string[] {
+function collectShortTextBlocks(root: HTMLElement, limit = 24): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  const nodes = Array.from(root.querySelectorAll<HTMLElement>('h1, h2, h3, legend, p, label, small, span, div'));
+  const nodes = Array.from(root.querySelectorAll<HTMLElement>('h1, h2, h3, h4, legend, p, label, small, span, div'));
   for (const n of nodes) {
     if (out.length >= limit) break;
     if (n.tagName === 'DIV' || n.tagName === 'SPAN') {
       if (n.querySelector('form, input')) continue;
-      // Only take leaf or near-leaf blocks so large wrappers don't swallow whole sections.
-      if (n.children.length > 3) continue;
+      if (n.children.length > 4) continue;
     }
     const t = (n.textContent || '').trim().replace(/\s+/g, ' ');
-    if (t.length === 0 || t.length > 140 || seen.has(t)) continue;
+    if (t.length === 0 || t.length > 180 || seen.has(t)) continue;
     seen.add(t);
     out.push(t);
   }
   return out;
 }
 
-function getNearbyContextText(el: HTMLElement): string {
-  const form = el.closest('form');
+function getPrevElementSiblings(el: Element, limit: number): Element[] {
+  const parent = el.parentElement;
+  if (!parent) return [];
+  const kids = Array.from(parent.children);
+  const idx = kids.indexOf(el);
+  if (idx <= 0) return [];
+  const out: Element[] = [];
+  for (let i = idx - 1; i >= 0 && out.length < limit; i--) {
+    out.push(kids[i]);
+  }
+  return out;
+}
+
+function getNextElementSiblings(el: Element, limit: number): Element[] {
+  const parent = el.parentElement;
+  if (!parent) return [];
+  const kids = Array.from(parent.children);
+  const idx = kids.indexOf(el);
+  if (idx < 0 || idx >= kids.length - 1) return [];
+  const out: Element[] = [];
+  for (let i = idx + 1; i < kids.length && out.length < limit; i++) {
+    out.push(kids[i]);
+  }
+  return out;
+}
+
+function getNearbyContextText(el: HTMLElement, groupContainer?: HTMLElement | null): string {
+  const anchor = groupContainer || el;
+  const form = anchor.closest('form');
   const snippets: string[] = [];
+  const seen = new Set<string>();
+  const pushSnippet = (raw: string | null | undefined) => {
+    const t = (raw || '').trim().replace(/\s+/g, ' ');
+    if (t.length === 0 || t.length > 180 || seen.has(t)) return;
+    seen.add(t);
+    snippets.push(t);
+  };
 
   if (form) {
-    snippets.push(...collectShortTextBlocks(form, 12));
+    for (const s of collectShortTextBlocks(form, 24)) pushSnippet(s);
 
-    // Real-world login cards commonly place heading/instruction text immediately BEFORE <form>.
-    // Walk backwards ONLY over immediately preceding siblings and stop at another <form>
-    // so headings belonging to a later or different form can never contaminate this form's semantics.
+    // Real-world login cards commonly place heading/instruction text immediately BEFORE <form>,
+    // or hint paragraphs immediately AFTER </form> (e.g. Gitee "一条包含验证码的信息已发送至你的邮箱...").
+    // Use parent.children indexing (immune to HTMLFormElement named-control DOM clobbering!).
     if (
       form.parentElement &&
       form.parentElement !== document.body &&
       form.parentElement !== document.documentElement
     ) {
-      let prev = form.previousElementSibling;
-      for (let steps = 0; steps < 4 && prev; steps++, prev = prev.previousElementSibling) {
+      for (const prev of getPrevElementSiblings(form, 5)) {
         if (prev.tagName === 'FORM' || prev.querySelector('form')) {
           break;
         }
-        if (/^(H1|H2|H3|P|HEADER|LABEL|DIV|SPAN)$/.test(prev.tagName) && !prev.querySelector('input')) {
-          const t = (prev.textContent || '').trim().replace(/\s+/g, ' ');
-          if (t.length > 0 && t.length <= 140) {
-            snippets.push(t);
+        if (!prev.querySelector('input')) {
+          pushSnippet(prev.textContent);
+        }
+      }
+
+      // Collect non-heading trailing hints AFTER </form>, ONLY if no subsequent <form> sibling exists
+      // (preserves strict cross-form isolation so trailing headings belonging to a later <form> never bleed!).
+      const trailingCandidates: string[] = [];
+      let hitAnotherForm = false;
+      for (const next of getNextElementSiblings(form, 5)) {
+        if (next.tagName === 'FORM' || next.querySelector('form')) {
+          hitAnotherForm = true;
+          break;
+        }
+        if (next.querySelector('input')) break;
+        if (!/^H[1-6]$/.test(next.tagName)) {
+          const t = (next.textContent || '').trim().replace(/\s+/g, ' ');
+          if (t.length > 0 && t.length <= 180) {
+            trailingCandidates.push(t);
           }
         }
+      }
+      if (!hitAnotherForm) {
+        for (const t of trailingCandidates) pushSnippet(t);
       }
     }
     return snippets.join(' ');
   }
 
-  // Form-less SPA cards (e.g. Gitee / Vue / React verification dialogs):
-  // Climb up to a local card container that does NOT contain any separate <form>.
-  let card: HTMLElement | null =
-    el.closest<HTMLElement>('fieldset, [role="dialog"], section, main') || el.parentElement;
-  if (!card || card.querySelector('form')) {
-    card = el.parentElement;
-    for (let depth = 0; depth < 3 && card?.parentElement; depth++) {
-      const parent = card.parentElement;
-      if (parent === document.body || parent === document.documentElement) break;
-      if (parent.querySelector('form')) break;
-      card = parent;
-    }
-  }
+  // Form-less SPA cards (e.g. Gitee / Vue / React verification views):
+  // Radiate OUTWARD from `anchor` (the 6-box group wrapper) checking BOTH preceding AND following
+  // siblings at each ancestor level (1..4) so top-of-<main> navbar links can NEVER crowd out nearby hints!
+  let cur: HTMLElement | null = anchor;
+  for (let depth = 0; depth < 4 && cur; depth++) {
+    if (cur === document.body || cur === document.documentElement) break;
 
-  if (card && !card.querySelector('form')) {
-    snippets.push(...collectShortTextBlocks(card, 12));
-  }
-
-  // Also check up to 4 preceding & following siblings of the immediate input/boxes block
-  // (e.g. Gitee puts "一条包含验证码的信息已发送至你的邮箱... 识别码 BLK" right BELOW the 6 boxes!).
-  let boxBlock: HTMLElement | null = el.parentElement;
-  if (boxBlock && boxBlock !== document.body && boxBlock !== document.documentElement) {
-    let prev = boxBlock.previousElementSibling;
-    for (let steps = 0; steps < 4 && prev; steps++, prev = prev.previousElementSibling) {
+    for (const prev of getPrevElementSiblings(cur, 5)) {
       if (prev.tagName === 'FORM' || prev.querySelector('form, input')) break;
-      const t = (prev.textContent || '').trim().replace(/\s+/g, ' ');
-      if (t.length > 0 && t.length <= 140) snippets.push(t);
+      pushSnippet(prev.textContent);
+      for (const s of collectShortTextBlocks(prev as HTMLElement, 6)) pushSnippet(s);
     }
-    let next = boxBlock.nextElementSibling;
-    for (let steps = 0; steps < 4 && next; steps++, next = next.nextElementSibling) {
+
+    for (const next of getNextElementSiblings(cur, 5)) {
       if (next.tagName === 'FORM' || next.querySelector('form, input')) break;
-      const t = (next.textContent || '').trim().replace(/\s+/g, ' ');
-      if (t.length > 0 && t.length <= 140) snippets.push(t);
+      pushSnippet(next.textContent);
+      for (const s of collectShortTextBlocks(next as HTMLElement, 6)) pushSnippet(s);
     }
+
+    const parent: HTMLElement | null = cur.parentElement;
+    if (!parent || parent === document.body || parent === document.documentElement || parent.querySelector('form')) {
+      break;
+    }
+    cur = parent;
   }
 
   return snippets.join(' ');
@@ -420,30 +480,43 @@ function findSegmentedContainer(
 }
 
 /**
- * Finds a visible wrapper rendering 4..8 square visual slot elements (`<div>`/`<span>`/`<li>`)
- * around a transparent or overlaid single `<input>` (Shadcn `input-otp`, Gitee, Vue, Alipay pattern).
+ * Finds a visible wrapper rendering 4..8 square visual slot elements (`<div>`/`<span>`/`<li>`/`<label>`)
+ * around a transparent, clipped, 0px, or offscreen single `<input>` (Shadcn `input-otp`, Gitee, Vue, Alipay).
+ * Allows each visual slot to contain decorative inner nodes (such as a blinking caret `<div>`/`<span>`).
  */
 function findVisualSlotContainer(el: HTMLInputElement): HTMLElement | null {
   let cur: HTMLElement | null = el.parentElement;
-  for (let depth = 0; depth < 3 && cur; depth++) {
+  for (let depth = 0; depth < 4 && cur; depth++) {
     if (cur === document.body || cur === document.documentElement) break;
     if (!isElementRectVisible(cur)) {
       cur = cur.parentElement;
       continue;
     }
-    const visualBoxes = Array.from(cur.querySelectorAll<HTMLElement>('div, span, li')).filter((node) => {
+    const rawBoxes = Array.from(cur.querySelectorAll<HTMLElement>('div, span, li, label')).filter((node) => {
       if (node === el || node.contains(el)) return false;
       if (node.querySelector('input, form')) return false;
-      // Only take leaf visual cells (or cells containing at most a single cursor/char span).
-      if (node.querySelector('div, li')) return false;
       if (!isElementRectVisible(node)) return false;
       const r = node.getBoundingClientRect();
       if (r.width < 24 || r.width > 96 || r.height < 24 || r.height > 96) return false;
       const ratio = r.width / r.height;
-      return ratio >= 0.5 && ratio <= 1.9;
+      return ratio >= 0.45 && ratio <= 2.0;
     });
 
+    // Deduplicate nested box wrappers: keep outermost square slots that don't contain another matched square slot.
+    const visualBoxes = rawBoxes.filter(
+      (node) => !rawBoxes.some((other) => other !== node && node.contains(other))
+    );
+
     if (visualBoxes.length >= 4 && visualBoxes.length <= 8 && isHorizontallyAlignedRow(visualBoxes)) {
+      // Return the tightest common row container holding all visual boxes so trigger pill anchors right beside box N!
+      const firstParent = visualBoxes[0].parentElement;
+      if (
+        firstParent &&
+        visualBoxes.every((b) => firstParent.contains(b)) &&
+        isElementRectVisible(firstParent)
+      ) {
+        return firstParent;
+      }
       return cur;
     }
     cur = cur.parentElement;
@@ -452,7 +525,7 @@ function findVisualSlotContainer(el: HTMLInputElement): HTMLElement | null {
 }
 
 /**
- * Detects a transparent/overlaid single `<input>` paired with 4..8 visual box elements
+ * Detects a transparent/overlaid/offscreen single `<input>` paired with 4..8 visual box elements
  * (Shadcn `input-otp`, Gitee, Vue, Alipay pattern).
  */
 export function detectOverlaySingleOTP(el: HTMLInputElement): OTPTarget | null {
@@ -467,7 +540,11 @@ export function detectOverlaySingleOTP(el: HTMLInputElement): OTPTarget | null {
     (style.opacity !== '' && Number.parseFloat(style.opacity) < 0.05) ||
     rect.width < 12 ||
     rect.height < 12 ||
-    style.color === 'transparent';
+    rect.right < 0 ||
+    rect.bottom < 0 ||
+    style.color === 'transparent' ||
+    (style.clip && style.clip !== 'auto') ||
+    (style.clipPath && style.clipPath !== 'none');
 
   let anchorEl: HTMLElement | null = slotContainer;
   if (!anchorEl) {
@@ -486,16 +563,18 @@ export function detectOverlaySingleOTP(el: HTMLInputElement): OTPTarget | null {
   }
   if (!anchorEl) return null;
 
-  // If the input is normally visible and NOT an overlay, let standard single-input scoring handle it
-  // UNLESS it sits directly inside a 4..8 visual-slot widget.
   if (!isVisuallyHiddenOverlay && !slotContainer) return null;
 
   const type = (el.getAttribute('type') || 'text').toLowerCase();
   const fieldText = getFieldSignalsText(el);
-  const nearbyText = getNearbyContextText(anchorEl);
+  const nearbyText = getNearbyContextText(anchorEl, anchorEl);
   const combined = `${fieldText} ${nearbyText}`;
   const hasStrongFieldKw = hasAnyKeyword(fieldText, STRONG_OTP_KEYWORDS);
-  const hasStrongCombinedKw = ac === 'one-time-code' || hasStrongFieldKw || hasAnyKeyword(combined, STRONG_OTP_KEYWORDS);
+  const hasStrongCombinedKw =
+    ac === 'one-time-code' ||
+    hasStrongFieldKw ||
+    hasAnyKeyword(combined, STRONG_OTP_KEYWORDS) ||
+    (Boolean(slotContainer) && hasAnyKeyword(combined, BOX_GROUP_OTP_KEYWORDS));
 
   if (type === 'password') {
     const isPasswordLabeled =
@@ -511,8 +590,11 @@ export function detectOverlaySingleOTP(el: HTMLInputElement): OTPTarget | null {
     return null;
   }
 
-  // Must confirm explicit OTP semantics (either one-time-code or strong OTP keyword in field/nearby).
-  if (!hasStrongCombinedKw) return null;
+  const pageLoginCue =
+    Boolean(slotContainer) &&
+    hasAnyKeyword(document.title || '', [...STRONG_OTP_KEYWORDS, ...BOX_GROUP_OTP_KEYWORDS, '登录', '验证', 'login', 'verify', 'auth']);
+
+  if (!hasStrongCombinedKw && !pageLoginCue) return null;
   if (hasAnyKeyword(nearbyText, CONTEXT_NEGATIVE_KEYWORDS) && ac !== 'one-time-code' && !hasStrongFieldKw) {
     return null;
   }
@@ -524,8 +606,8 @@ export function detectOverlaySingleOTP(el: HTMLInputElement): OTPTarget | null {
     anchorElement: anchorEl,
     isOverlayInput: true,
     form: el.form || null,
-    score: ac === 'one-time-code' ? 118 : 104,
-    autoFillEligible: true,
+    score: ac === 'one-time-code' ? 118 : hasStrongCombinedKw ? 104 : 86,
+    autoFillEligible: hasStrongCombinedKw,
   };
 }
 
@@ -554,7 +636,7 @@ export function detectSegmentedGroup(anchor: HTMLInputElement): OTPTarget | null
           (inp.form || null) === anchorForm
       );
       if (candidates.length >= 4 && candidates.length <= 8 && candidates.includes(anchor)) {
-        const res = finalizeSegmentedGroup(candidates, anchor, anchorForm, false, false);
+        const res = finalizeSegmentedGroup(candidates, anchor, container, anchorForm, false, false);
         if (res) return res;
       }
     }
@@ -583,7 +665,7 @@ export function detectSegmentedGroup(anchor: HTMLInputElement): OTPTarget | null
         isHorizontallyAlignedRow(candidates)
       ) {
         const sequentialUnlock = candidates.slice(1).some((c) => c.disabled || c.readOnly);
-        return finalizeSegmentedGroup(candidates, anchor, anchorForm, true, sequentialUnlock);
+        return finalizeSegmentedGroup(candidates, anchor, container, anchorForm, true, sequentialUnlock);
       }
     }
   }
@@ -594,6 +676,7 @@ export function detectSegmentedGroup(anchor: HTMLInputElement): OTPTarget | null
 function finalizeSegmentedGroup(
   candidates: HTMLInputElement[],
   anchor: HTMLInputElement,
+  groupContainer: HTMLElement,
   anchorForm: HTMLFormElement | null,
   requireStrongSemantics: boolean,
   sequentialUnlock: boolean
@@ -604,15 +687,23 @@ function finalizeSegmentedGroup(
   }
 
   const fieldsSignals = candidates.map((c) => getFieldSignalsText(c)).join(' ');
-  const nearbySignals = getNearbyContextText(anchor);
+  const nearbySignals = getNearbyContextText(anchor, groupContainer);
   const combinedSignals = `${fieldsSignals} ${nearbySignals}`;
   const hasOneTimeAC = candidates.some(
     (c) => (c.getAttribute('autocomplete') || '').trim().toLowerCase() === 'one-time-code'
   );
   const hasStrongSemantics = hasOneTimeAC || hasAnyKeyword(combinedSignals, STRONG_OTP_KEYWORDS);
-  if (requireStrongSemantics && !hasStrongSemantics) {
-    return null;
-  }
+  const hasBoxGroupSemantics = hasStrongSemantics || hasAnyKeyword(combinedSignals, BOX_GROUP_OTP_KEYWORDS);
+  const hasPageLoginCue = hasAnyKeyword(document.title || '', [
+    ...STRONG_OTP_KEYWORDS,
+    ...BOX_GROUP_OTP_KEYWORDS,
+    '登录',
+    '验证',
+    'login',
+    'verify',
+    'auth',
+  ]);
+
   if (
     (hasAnyKeyword(fieldsSignals, NEGATIVE_KEYWORDS) || hasAnyKeyword(nearbySignals, CONTEXT_NEGATIVE_KEYWORDS)) &&
     !hasStrongSemantics
@@ -620,10 +711,27 @@ function finalizeSegmentedGroup(
     return null;
   }
 
+  if (requireStrongSemantics && !hasBoxGroupSemantics) {
+    // Allow manual-only dropdown pill on 4..8 uniform square boxes on a login/verification page,
+    // while strictly blocking silent zero-confirm and rejecting unrelated config/matrix pages!
+    if (!hasPageLoginCue) {
+      return null;
+    }
+    return {
+      kind: 'segmented',
+      primary: candidates[0],
+      inputs: candidates,
+      form: anchorForm,
+      score: 85,
+      autoFillEligible: false,
+      sequentialUnlock: sequentialUnlock || undefined,
+    };
+  }
+
   let score = 80;
   if (hasOneTimeAC) {
     score = 120;
-  } else if (hasStrongSemantics) {
+  } else if (hasBoxGroupSemantics) {
     score = 105;
   }
 
@@ -633,7 +741,7 @@ function finalizeSegmentedGroup(
     inputs: candidates,
     form: anchorForm,
     score,
-    autoFillEligible: hasStrongSemantics,
+    autoFillEligible: hasBoxGroupSemantics,
     sequentialUnlock: sequentialUnlock || undefined,
   };
 }
@@ -723,11 +831,25 @@ export function detectOTPTargetForElement(el: HTMLInputElement): OTPTarget | nul
   };
 }
 
+function collectAllInputsDeep(root: Document | ShadowRoot | Element, depth = 0, out: HTMLInputElement[] = []): HTMLInputElement[] {
+  if (depth > 8) return out;
+  const elements = root.querySelectorAll('*');
+  for (const el of Array.from(elements)) {
+    if (el instanceof HTMLInputElement) {
+      out.push(el);
+    }
+    if (el.shadowRoot) {
+      collectAllInputsDeep(el.shadowRoot, depth + 1, out);
+    }
+  }
+  return out;
+}
+
 /**
- * Scans the current document for all unique visible OTP targets sorted by confidence score.
+ * Scans the current document (including open Shadow DOMs) for all unique visible OTP targets sorted by confidence score.
  */
 export function findOTPTargetsInDocument(doc: Document = document): OTPTarget[] {
-  const inputs = Array.from(doc.querySelectorAll<HTMLInputElement>('input'));
+  const inputs = collectAllInputsDeep(doc);
   const seenInputs = new Set<HTMLInputElement>();
   const targets: OTPTarget[] = [];
 

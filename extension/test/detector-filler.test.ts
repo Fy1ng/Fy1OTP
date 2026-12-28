@@ -11,6 +11,7 @@ import {
   canTargetFitCodeLength,
   createFormSubmitWatcher,
   fillActiveEditableFallback,
+  fillActiveEditableFallbackAsync,
   fillOTPTarget,
   fillOTPTargetAsync,
   findSafeSubmitButton,
@@ -565,5 +566,148 @@ describe('OTP detector & filler', () => {
     const obstacleLeft = detectRightEdgeObstacleLeft(target, inp.getBoundingClientRect());
     expect(obstacleLeft).not.toBeNull();
     expect(obstacleLeft).toBeLessThanOrEqual(316);
+  });
+
+  it('reports ok=true when fallback fill pastes into Box 1 of a 6-box maxlength=1 widget and distributes across siblings', async () => {
+    document.body.innerHTML = `
+      <div class="custom-6">
+        <input id="c0" type="text" maxlength="1" />
+        <input id="c1" type="text" maxlength="1" />
+        <input id="c2" type="text" maxlength="1" />
+        <input id="c3" type="text" maxlength="1" />
+        <input id="c4" type="text" maxlength="1" />
+        <input id="c5" type="text" maxlength="1" />
+      </div>
+    `;
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('.custom-6 input'));
+    boxes.forEach((b, i) => mockRect(b, 52, 52, 60 + i * 64, 120));
+    boxes[0].addEventListener('paste', (e) => {
+      const txt = e.clipboardData?.getData('text/plain') || '';
+      if (txt.length === 6) {
+        e.preventDefault();
+        Array.from(txt).forEach((ch, idx) => {
+          boxes[idx].value = ch;
+        });
+      }
+    });
+
+    const res = await fillActiveEditableFallbackAsync(boxes[0], '614829');
+    expect(res.ok).toBe(true);
+    expect(boxes.map((b) => b.value).join('')).toBe('614829');
+  });
+
+  it('reports ok=true when SPA auto-submits and clears inputs immediately on the final digit', async () => {
+    document.body.innerHTML = `
+      <form id="auto-clear-form" method="post" action="/verify">
+        <p>请输入验证码</p>
+        <div class="boxes">
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+          <input type="text" maxlength="1" inputmode="numeric" />
+        </div>
+      </form>
+    `;
+    const form = document.getElementById('auto-clear-form') as HTMLFormElement;
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('.boxes input'));
+    boxes.forEach((b, i) => mockRect(b, 44, 48, 40 + i * 54, 100));
+    boxes[3].addEventListener('input', () => {
+      if (boxes.every((b) => b.value.length === 1)) {
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        boxes.forEach((b) => {
+          b.value = '';
+        });
+      }
+    });
+    form.addEventListener('submit', (e) => e.preventDefault());
+
+    const target = detectOTPTargetForElement(boxes[0])!;
+    const watcher = createFormSubmitWatcher(form);
+    try {
+      const res = await fillOTPTargetAsync(target, '5284', watcher);
+      expect(res.ok).toBe(true);
+    } finally {
+      watcher.dispose();
+    }
+  });
+
+  it('detects Gitee-like nested cell boxes with navbar noise, post-form hints, nested caret visual slots, and open Shadow DOM boxes', () => {
+    // 1. Real Gitee layout: 15 navbar links at top + <form> wrapping ONLY 6 nested cell inputs + hint AFTER </form>
+    document.body.innerHTML = `
+      <main>
+        <nav>
+          <span>开源</span><span>企业版</span><span>高校版</span><span>私有云</span>
+          <span>模力方舟</span><span>AI 队友</span><span>帮助</span><span>文档</span>
+          <span>社区</span><span>发现</span><span>登录</span><span>注册</span>
+          <span>返回</span><span>安全中心</span>
+        </nav>
+        <div class="verify-wrap">
+          <h2>账号登录验证</h2>
+          <form id="gitee-like-form" method="post">
+            <div class="row">
+              <div class="cell"><input type="text" /></div>
+              <div class="cell"><input type="text" /></div>
+              <div class="cell"><input type="text" /></div>
+              <div class="cell"><input type="text" /></div>
+              <div class="cell"><input type="text" /></div>
+              <div class="cell"><input type="text" /></div>
+            </div>
+          </form>
+          <div class="post-tip">一条包含验证码的信息已发送至你的邮箱 hbxt***@outlook.com</div>
+          <div class="post-tip">识别码 BLK · 请核对识别码后输入验证码以继续</div>
+        </div>
+      </main>
+    `;
+    const gBoxes = Array.from(document.querySelectorAll<HTMLInputElement>('#gitee-like-form input'));
+    gBoxes.forEach((b, i) => mockRect(b, 54, 54, 120 + i * 68, 220));
+    const gTarget = detectOTPTargetForElement(gBoxes[0]);
+    expect(gTarget).not.toBeNull();
+    expect(gTarget?.kind).toBe('segmented');
+    expect(gTarget?.inputs.length).toBe(6);
+    expect(gTarget?.autoFillEligible).toBe(true);
+
+    // 2. Visual 6-box slots with nested caret <div> and offscreen sibling <input>
+    document.body.innerHTML = `
+      <div class="verify-card">
+        <h2>账号登录验证</h2>
+        <div id="outer-widget">
+          <input id="offscreen-inp" type="text" style="position:absolute; left:-9999px; width:1px; height:1px; opacity:0" />
+          <div id="slots-row">
+            <div class="vbox"><div class="caret"></div></div>
+            <div class="vbox"><div class="caret"></div></div>
+            <div class="vbox"><div class="caret"></div></div>
+            <div class="vbox"><div class="caret"></div></div>
+            <div class="vbox"><div class="caret"></div></div>
+            <div class="vbox"><div class="caret"></div></div>
+          </div>
+        </div>
+      </div>
+    `;
+    const outer = document.getElementById('outer-widget') as HTMLElement;
+    const row = document.getElementById('slots-row') as HTMLElement;
+    const offInp = document.getElementById('offscreen-inp') as HTMLInputElement;
+    mockRect(outer, 380, 58, 100, 140);
+    mockRect(row, 380, 58, 100, 140);
+    mockRect(offInp, 1, 1, -9999, 140);
+    Array.from(document.querySelectorAll<HTMLElement>('.vbox')).forEach((vb, i) => {
+      mockRect(vb, 54, 54, 100 + i * 64, 140);
+      const caret = vb.querySelector('.caret') as HTMLElement;
+      mockRect(caret, 2, 24, 126 + i * 64, 155);
+    });
+    const ovTargets = findOTPTargetsInDocument(document);
+    expect(ovTargets.length).toBe(1);
+    expect(ovTargets[0].isOverlayInput).toBe(true);
+    expect(ovTargets[0].anchorElement).toBe(row);
+
+    // 3. Open Shadow DOM OTP input discovered automatically
+    document.body.innerHTML = `<div id="wc-host"></div>`;
+    const wcHost = document.getElementById('wc-host') as HTMLElement;
+    const sr = wcHost.attachShadow({ mode: 'open' });
+    sr.innerHTML = `<input id="shadow-otp" type="text" autocomplete="one-time-code" />`;
+    const shadowInp = sr.getElementById('shadow-otp') as HTMLInputElement;
+    mockRect(shadowInp, 220, 40, 40, 80);
+    const deepTargets = findOTPTargetsInDocument(document);
+    expect(deepTargets.length).toBe(1);
+    expect(deepTargets[0].primary).toBe(shadowInp);
   });
 });

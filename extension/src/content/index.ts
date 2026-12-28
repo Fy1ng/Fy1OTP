@@ -21,7 +21,7 @@ import {
   attemptSafeAutoSubmit,
   canTargetFitCodeLength,
   createFormSubmitWatcher,
-  fillActiveEditableFallback,
+  fillActiveEditableFallbackAsync,
   fillOTPTargetAsync,
 } from './filler';
 import { OTPOverlay } from './overlay';
@@ -260,20 +260,29 @@ async function claimAndFillFocusedFallback(otpId: string, focusedEl: HTMLElement
     }
 
     const issuerLabel = resp.issuer || '验证码';
-    const fillRes = fillActiveEditableFallback(focusedEl, resp.code);
-    overlay.update({ dropdownOpen: false, confirmCandidate: null });
-    if (!fillRes.ok) {
-      overlay.showToast(`已领取 ${issuerLabel} 验证码, 但当前输入框拒绝写入, 请手动粘贴`, {
-        actionLabel: '复制验证码',
-        onAction: () => {
-          void copyTextFallback(resp.code!);
-        },
-        persistMs: 12_000,
-      });
-      return false;
+    const focusedForm =
+      focusedEl instanceof HTMLInputElement || focusedEl instanceof HTMLTextAreaElement
+        ? focusedEl.form
+        : focusedEl.closest('form');
+    const submitWatcher = createFormSubmitWatcher(focusedForm);
+    try {
+      const fillRes = await fillActiveEditableFallbackAsync(focusedEl, resp.code, submitWatcher);
+      overlay.update({ dropdownOpen: false, confirmCandidate: null });
+      if (!fillRes.ok) {
+        overlay.showToast(`已领取 ${issuerLabel} 验证码, 但当前输入框拒绝写入, 请手动粘贴`, {
+          actionLabel: '复制验证码',
+          onAction: () => {
+            void copyTextFallback(resp.code!);
+          },
+          persistMs: 12_000,
+        });
+        return false;
+      }
+      overlay.showToast(`已填入 ${issuerLabel} 验证码`, { persistMs: 2500 });
+      return true;
+    } finally {
+      submitWatcher.dispose();
     }
-    overlay.showToast(`已填入 ${issuerLabel} 验证码`, { persistMs: 2500 });
-    return true;
   } finally {
     claimInFlight = false;
   }
@@ -396,8 +405,8 @@ async function claimAndFill(
       const canFillNow = targetIdentityIntact && policyStillAllowed && inputUntouched;
       const fillRes = canFillNow
         ? target.isManualFallback
-          ? fillActiveEditableFallback(target.primary, claimedCode)
-          : await fillOTPTargetAsync(target, claimedCode)
+          ? await fillActiveEditableFallbackAsync(target.primary, claimedCode, submitWatcher)
+          : await fillOTPTargetAsync(target, claimedCode, submitWatcher)
         : { ok: false, readback: '' };
 
       overlay.update({ dropdownOpen: false, confirmCandidate: null });
@@ -464,7 +473,8 @@ async function claimAndFill(
 }
 
 function handleFocusIn(ev: FocusEvent): void {
-  const el = ev.target;
+  const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
+  const el = path[0] instanceof HTMLInputElement ? path[0] : ev.target;
   if (!(el instanceof HTMLInputElement)) return;
   if (claimInFlight || Date.now() < suppressFocusDropdownUntil) return;
   const detected = detectOTPTargetForElement(el);

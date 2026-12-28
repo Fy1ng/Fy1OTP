@@ -145,6 +145,44 @@ function normalizeForComparison(s: string): string {
   return s.replace(/[\s-]+/g, '').toLowerCase();
 }
 
+function isMaskedCodeMatch(readback: string, expectedCompactLen: number): boolean {
+  if (expectedCompactLen <= 0) return false;
+  const trimmed = (readback || '').trim();
+  if (trimmed.length !== expectedCompactLen) return false;
+  return /^[•●*·]+$/.test(trimmed);
+}
+
+/**
+ * Looks for 4..8 visible sibling inputs sharing the same form around `el`
+ * (e.g. when a user focused Box 1 of an unrecognized 6-box OTP widget and triggered fallback fill).
+ */
+function findSiblingBoxGroup(el: HTMLInputElement): HTMLInputElement[] | null {
+  const form = el.form || null;
+  let cur: HTMLElement | null = el.parentElement;
+  for (let depth = 0; depth < 3 && cur; depth++) {
+    if (cur === document.body || cur === document.documentElement) break;
+    const boxes = Array.from(cur.querySelectorAll<HTMLInputElement>('input')).filter((inp) => {
+      if (!inp.isConnected) return false;
+      const type = (inp.getAttribute('type') || 'text').toLowerCase();
+      if (type !== 'text' && type !== 'tel' && type !== 'number' && type !== 'password') return false;
+      if ((inp.form || null) !== form) return false;
+      const st = window.getComputedStyle(inp);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      return true;
+    });
+    if (boxes.length >= 4 && boxes.length <= 8 && boxes.includes(el)) {
+      return boxes;
+    }
+    if (boxes.length > 8) return null;
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+function readBoxGroupValue(boxes: HTMLInputElement[]): string {
+  return boxes.map((b) => b.value || '').join('');
+}
+
 /**
  * Checks BEFORE irreversible server `/used` consumption whether the target input(s)
  * can fit the full normalized OTP without truncation or partial boxes.
@@ -247,13 +285,16 @@ export function fillOTPTarget(target: OTPTarget, rawCode: string): FillResult {
 }
 
 /**
- * Async variant of `fillOTPTarget` that also supports sequential-unlock segmented boxes where
- * box `i+1` becomes enabled on a microtask / next render tick after box `i` receives a digit.
+ * Async variant of `fillOTPTarget` that handles:
+ * - React/Vue async paste/state flush (microtask + short render tick before flagging mismatch),
+ * - Sequential-unlock segmented boxes where box `i+1` unlocks after box `i` receives a digit,
+ * - Sites that immediately auto-submit, clear, mask (`••••••`), or unmount the input on the final digit.
  */
-export async function fillOTPTargetAsync(target: OTPTarget, rawCode: string): Promise<FillResult> {
-  if (!target.sequentialUnlock) {
-    return fillOTPTarget(target, rawCode);
-  }
+export async function fillOTPTargetAsync(
+  target: OTPTarget,
+  rawCode: string,
+  watcher?: FormSubmitWatcher
+): Promise<FillResult> {
   const code = (rawCode || '').trim();
   if (!code) return { ok: false, readback: '', reason: 'empty_code' };
   if (!isTargetStillValid(target)) {
@@ -264,23 +305,59 @@ export async function fillOTPTargetAsync(target: OTPTarget, rawCode: string): Pr
     return { ok: false, readback: '', reason: 'length_mismatch' };
   }
 
+  const checkSatisfied = (readback: string, inputs: HTMLInputElement[]): boolean => {
+    if (normalizeForComparison(readback) === normalizeForComparison(code)) return true;
+    if (isMaskedCodeMatch(readback, compact.length)) return true;
+    if (watcher?.hasSubmitted()) return true;
+    if (inputs.some((i) => !i.isConnected)) return true;
+    return false;
+  };
+
+  if (target.kind === 'single') {
+    const res = fillOTPTarget(target, rawCode);
+    if (res.ok || res.reason === 'beforeinput_canceled') {
+      return res;
+    }
+    if (checkSatisfied(res.readback, target.inputs)) {
+      return { ok: true, readback: res.readback || code };
+    }
+    // Give async React/Vue controlled inputs one render tick to commit state.
+    await new Promise((r) => setTimeout(r, 32));
+    const delayed = target.primary.value;
+    if (checkSatisfied(delayed, target.inputs)) {
+      return { ok: true, readback: delayed || code };
+    }
+    return { ok: false, readback: delayed, reason: res.reason || 'readback_mismatch' };
+  }
+
   const chars = Array.from(compact);
+  if (chars.length !== target.inputs.length) {
+    return { ok: false, readback: '', reason: 'length_mismatch' };
+  }
+
+  // Paste-first attempt on box 0 with microtask yield for Vue/React state sync.
   target.inputs[0].focus();
   dispatchSyntheticPaste(target.inputs[0], compact);
   await Promise.resolve();
-  if (normalizeForComparison(readSegmented(target)) === normalizeForComparison(code)) {
+  let afterPaste = readSegmented(target);
+  if (checkSatisfied(afterPaste, target.inputs)) {
     const lastBox = target.inputs[chars.length - 1];
-    lastBox.dispatchEvent(new Event('change', { bubbles: true }));
-    lastBox.focus();
-    return { ok: true, readback: readSegmented(target) };
+    if (lastBox.isConnected) {
+      lastBox.dispatchEvent(new Event('change', { bubbles: true }));
+      lastBox.focus();
+    }
+    return { ok: true, readback: afterPaste || code };
   }
 
   for (let i = 0; i < chars.length; i++) {
     const box = target.inputs[i];
-    if (i > 0 && (box.disabled || box.readOnly)) {
+    if (i > 0 && target.sequentialUnlock && (box.disabled || box.readOnly)) {
       for (let wait = 0; wait < 3 && (box.disabled || box.readOnly); wait++) {
         await new Promise((r) => setTimeout(r, 16));
       }
+    }
+    if (!box.isConnected && watcher?.hasSubmitted()) {
+      return { ok: true, readback: code };
     }
     if (!isInputVisibleAndEditable(box)) {
       return { ok: false, readback: readSegmented(target), reason: 'box_disconnected' };
@@ -293,21 +370,30 @@ export async function fillOTPTargetAsync(target: OTPTarget, rawCode: string): Pr
       return { ok: false, readback: readSegmented(target), reason: 'beforeinput_canceled' };
     }
     dispatchKeyChar(box, 'keyup', chars[i]);
-    await Promise.resolve();
+    if (target.sequentialUnlock) {
+      await Promise.resolve();
+    }
   }
 
   const lastBox = target.inputs[chars.length - 1];
-  lastBox.dispatchEvent(new Event('change', { bubbles: true }));
-  lastBox.focus();
-  const readback = readSegmented(target);
-  const ok = normalizeForComparison(readback) === normalizeForComparison(code);
-  return { ok, readback, reason: ok ? undefined : 'readback_mismatch' };
+  if (lastBox.isConnected) {
+    lastBox.dispatchEvent(new Event('change', { bubbles: true }));
+    lastBox.focus();
+  }
+  let readback = readSegmented(target);
+  if (checkSatisfied(readback, target.inputs)) {
+    return { ok: true, readback: readback || code };
+  }
+  await new Promise((r) => setTimeout(r, 32));
+  readback = readSegmented(target);
+  if (checkSatisfied(readback, target.inputs)) {
+    return { ok: true, readback: readback || code };
+  }
+  return { ok: false, readback, reason: 'readback_mismatch' };
 }
 
 /**
- * Universal manual fallback: fills ANY explicitly user-focused editable element
- * (`<input>`, `<textarea>`, or `[contenteditable]`, including transparent/custom widgets)
- * when heuristic detection did not recognize the site's custom OTP DOM.
+ * Universal manual fallback (sync core): fills ANY explicitly user-focused editable element.
  */
 export function fillActiveEditableFallback(el: HTMLElement, rawCode: string): FillResult {
   const code = (rawCode || '').trim();
@@ -318,6 +404,42 @@ export function fillActiveEditableFallback(el: HTMLElement, rawCode: string): Fi
 
   if (el instanceof HTMLInputElement) {
     if (el.disabled || el.readOnly) return { ok: false, readback: '', reason: 'target_invalid' };
+    const siblingGroup = findSiblingBoxGroup(el);
+
+    el.focus();
+    dispatchSyntheticPaste(el, compact);
+    if (normalizeForComparison(el.value) === normalizeForComparison(code)) {
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return { ok: true, readback: el.value };
+    }
+    if (siblingGroup) {
+      const grpVal = readBoxGroupValue(siblingGroup);
+      if (normalizeForComparison(grpVal) === normalizeForComparison(code)) {
+        const last = siblingGroup[siblingGroup.length - 1];
+        last.dispatchEvent(new Event('change', { bubbles: true }));
+        last.focus();
+        return { ok: true, readback: grpVal };
+      }
+      if (siblingGroup.length === compact.length) {
+        const chars = Array.from(compact);
+        for (let i = 0; i < chars.length; i++) {
+          const box = siblingGroup[i];
+          if (box.disabled || box.readOnly) continue;
+          if (i > 0 && box.value === chars[i]) continue;
+          dispatchKeyChar(box, 'keydown', chars[i]);
+          setInputValueNative(box, chars[i], true);
+          dispatchKeyChar(box, 'keyup', chars[i]);
+        }
+        const finalGrp = readBoxGroupValue(siblingGroup);
+        const last = siblingGroup[siblingGroup.length - 1];
+        last.dispatchEvent(new Event('change', { bubbles: true }));
+        last.focus();
+        if (normalizeForComparison(finalGrp) === normalizeForComparison(code) || isMaskedCodeMatch(finalGrp, compact.length)) {
+          return { ok: true, readback: finalGrp };
+        }
+      }
+    }
+
     let val = code;
     if (el.maxLength > 0 && val.length > el.maxLength) {
       val = compact;
@@ -325,17 +447,11 @@ export function fillActiveEditableFallback(el: HTMLElement, rawCode: string): Fi
     if (el.maxLength > 0 && val.length > el.maxLength) {
       return { ok: false, readback: el.value, reason: 'length_mismatch' };
     }
-    el.focus();
-    dispatchSyntheticPaste(el, val);
-    if (normalizeForComparison(el.value) === normalizeForComparison(code)) {
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      return { ok: true, readback: el.value };
-    }
     if (!setInputValueNative(el, val, true)) {
       return { ok: false, readback: el.value, reason: 'beforeinput_canceled' };
     }
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    const ok = normalizeForComparison(el.value) === normalizeForComparison(code);
+    const ok = normalizeForComparison(el.value) === normalizeForComparison(code) || isMaskedCodeMatch(el.value, compact.length);
     return { ok, readback: el.value, reason: ok ? undefined : 'readback_mismatch' };
   }
 
@@ -379,6 +495,123 @@ export function fillActiveEditableFallback(el: HTMLElement, rawCode: string): Fi
   }
 
   return { ok: false, readback: '', reason: 'unsupported_element' };
+}
+
+/**
+ * Async universal fallback that also handles async React/Vue paste distribution across sibling boxes,
+ * sequential-unlock boxes, and immediate SPA auto-submit/unmount without false failure toasts.
+ */
+export async function fillActiveEditableFallbackAsync(
+  el: HTMLElement,
+  rawCode: string,
+  watcher?: FormSubmitWatcher
+): Promise<FillResult> {
+  const code = (rawCode || '').trim();
+  if (!code) return { ok: false, readback: '', reason: 'empty_code' };
+  if (!el || !el.isConnected) return { ok: false, readback: '', reason: 'target_invalid' };
+
+  const compact = code.replace(/[\s-]+/g, '');
+  if (!(el instanceof HTMLInputElement)) {
+    const res = fillActiveEditableFallback(el, rawCode);
+    if (res.ok || watcher?.hasSubmitted() || !el.isConnected) {
+      return { ok: true, readback: res.readback || code };
+    }
+    return res;
+  }
+
+  if (el.disabled || el.readOnly) return { ok: false, readback: '', reason: 'target_invalid' };
+  const siblingGroup = findSiblingBoxGroup(el);
+
+  const checkDone = (): FillResult | null => {
+    if (watcher?.hasSubmitted() || !el.isConnected) {
+      return { ok: true, readback: code };
+    }
+    if (normalizeForComparison(el.value) === normalizeForComparison(code) || isMaskedCodeMatch(el.value, compact.length)) {
+      return { ok: true, readback: el.value };
+    }
+    if (siblingGroup) {
+      const grpVal = readBoxGroupValue(siblingGroup);
+      if (normalizeForComparison(grpVal) === normalizeForComparison(code) || isMaskedCodeMatch(grpVal, compact.length)) {
+        return { ok: true, readback: grpVal };
+      }
+      if (siblingGroup.some((b) => !b.isConnected)) {
+        return { ok: true, readback: grpVal || code };
+      }
+    }
+    return null;
+  };
+
+  // 1. Always try synthetic paste FIRST (even if el.maxLength === 1, since 6-box widgets listen to paste!).
+  el.focus();
+  dispatchSyntheticPaste(el, compact);
+  await Promise.resolve();
+  const pastedSync = checkDone();
+  if (pastedSync) {
+    if (el.isConnected) el.dispatchEvent(new Event('change', { bubbles: true }));
+    return pastedSync;
+  }
+
+  // Brief render tick for async Vue/React paste handlers that distribute digits on nextTick.
+  await new Promise((r) => setTimeout(r, 32));
+  const pastedAsync = checkDone();
+  if (pastedAsync) {
+    if (el.isConnected) el.dispatchEvent(new Event('change', { bubbles: true }));
+    return pastedAsync;
+  }
+
+  // 2. If focused inside an unrecognized 4..8-box sibling group matching code length, fill all boxes sequentially.
+  if (siblingGroup && siblingGroup.length === compact.length) {
+    const chars = Array.from(compact);
+    for (let i = 0; i < chars.length; i++) {
+      const box = siblingGroup[i];
+      if (i > 0 && (box.disabled || box.readOnly)) {
+        for (let wait = 0; wait < 3 && (box.disabled || box.readOnly); wait++) {
+          await new Promise((r) => setTimeout(r, 16));
+        }
+      }
+      if (!box.isConnected && watcher?.hasSubmitted()) {
+        return { ok: true, readback: code };
+      }
+      if (box.disabled || box.readOnly) continue;
+      if (i > 0 && box.value === chars[i]) continue;
+      dispatchKeyChar(box, 'keydown', chars[i]);
+      setInputValueNative(box, chars[i], true);
+      dispatchKeyChar(box, 'keyup', chars[i]);
+      await Promise.resolve();
+    }
+    const last = siblingGroup[siblingGroup.length - 1];
+    if (last.isConnected) {
+      last.dispatchEvent(new Event('change', { bubbles: true }));
+      last.focus();
+    }
+    const grpOk = checkDone();
+    if (grpOk) return grpOk;
+    await new Promise((r) => setTimeout(r, 32));
+    const grpDelayed = checkDone();
+    if (grpDelayed) return grpDelayed;
+    return { ok: false, readback: readBoxGroupValue(siblingGroup), reason: 'readback_mismatch' };
+  }
+
+  // 3. Genuine single input fallback.
+  let val = code;
+  if (el.maxLength > 0 && val.length > el.maxLength) {
+    val = compact;
+  }
+  if (el.maxLength > 0 && val.length > el.maxLength) {
+    return { ok: false, readback: el.value, reason: 'length_mismatch' };
+  }
+  if (!setInputValueNative(el, val, true)) {
+    return { ok: false, readback: el.value, reason: 'beforeinput_canceled' };
+  }
+  if (el.isConnected) {
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  const singleOk = checkDone();
+  if (singleOk) return singleOk;
+  await new Promise((r) => setTimeout(r, 32));
+  const singleDelayed = checkDone();
+  if (singleDelayed) return singleDelayed;
+  return { ok: false, readback: el.value, reason: 'readback_mismatch' };
 }
 
 function readSegmented(target: OTPTarget): string {

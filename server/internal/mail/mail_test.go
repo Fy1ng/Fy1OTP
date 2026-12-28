@@ -90,25 +90,30 @@ type fakeIMAPMsg struct {
 }
 
 type fakeIMAPServer struct {
-	ln                   net.Listener
-	mu                   sync.Mutex
-	uidValidity          uint32
-	msgs                 []*fakeIMAPMsg
-	enableJunk           bool
-	junkUIDValidity      uint32
-	junkMsgs             []*fakeIMAPMsg
-	junkStoredSeenUIDs   []uint32
+	ln                     net.Listener
+	mu                     sync.Mutex
+	uidValidity            uint32
+	msgs                   []*fakeIMAPMsg
+	enableJunk             bool
+	junkUIDValidity        uint32
+	junkMsgs               []*fakeIMAPMsg
+	junkStoredSeenUIDs     []uint32
 	failNextJunkSelects    int
 	failNextInboxSelects   int
 	failInboxAfterJunkFail bool
+	maxActiveConns         int
+	activeConns            int
 	connCount              int
-	usedExamine          bool
-	usedSelectRW         bool
-	usedPeek             bool
-	usedNonPeek          bool
-	serverForceReadOnly  bool
-	storedSeenUIDs       []uint32
-	idleConn             net.Conn
+	inboxSelectCount       int
+	inboxFetchCount        int
+	usedExamine            bool
+	usedSelectRW           bool
+	usedPeek               bool
+	usedNonPeek            bool
+	serverForceReadOnly    bool
+	storedSeenUIDs         []uint32
+	idleConn               net.Conn
+	junkIdleConn           net.Conn
 }
 
 func startFakeIMAPServer(t *testing.T, initial []*fakeIMAPMsg) *fakeIMAPServer {
@@ -146,7 +151,12 @@ func (s *fakeIMAPServer) pushNewMessage(msg *fakeIMAPMsg) {
 func (s *fakeIMAPServer) pushJunkMessage(msg *fakeIMAPMsg) {
 	s.mu.Lock()
 	s.junkMsgs = append(s.junkMsgs, msg)
+	count := len(s.junkMsgs)
+	conn := s.junkIdleConn
 	s.mu.Unlock()
+	if conn != nil {
+		_, _ = fmt.Fprintf(conn, "* %d EXISTS\r\n", count)
+	}
 }
 
 func (s *fakeIMAPServer) acceptLoop() {
@@ -160,8 +170,26 @@ func (s *fakeIMAPServer) acceptLoop() {
 }
 
 func (s *fakeIMAPServer) handleConn(conn net.Conn) {
-	defer conn.Close()
+	defer func() {
+		s.mu.Lock()
+		s.activeConns--
+		if s.idleConn == conn {
+			s.idleConn = nil
+		}
+		if s.junkIdleConn == conn {
+			s.junkIdleConn = nil
+		}
+		s.mu.Unlock()
+		_ = conn.Close()
+	}()
 	s.mu.Lock()
+	if s.maxActiveConns > 0 && s.activeConns >= s.maxActiveConns {
+		s.activeConns++
+		s.mu.Unlock()
+		_, _ = fmt.Fprint(conn, "* BYE too many concurrent connections\r\n")
+		return
+	}
+	s.activeConns++
 	s.connCount++
 	s.mu.Unlock()
 	_, _ = fmt.Fprint(conn, "* OK [CAPABILITY IMAP4rev1 IDLE ID SPECIAL-USE] FakeIMAP Ready\r\n")
@@ -181,6 +209,9 @@ func (s *fakeIMAPServer) handleConn(conn net.Conn) {
 				s.mu.Lock()
 				if s.idleConn == conn {
 					s.idleConn = nil
+				}
+				if s.junkIdleConn == conn {
+					s.junkIdleConn = nil
 				}
 				s.mu.Unlock()
 				inIdle = false
@@ -261,6 +292,9 @@ func (s *fakeIMAPServer) handleConn(conn net.Conn) {
 				continue
 			}
 			selectedJunk = wantJunk
+			if !selectedJunk {
+				s.inboxSelectCount++
+			}
 			if cmd == "EXAMINE" {
 				s.usedExamine = true
 			} else {
@@ -293,7 +327,11 @@ func (s *fakeIMAPServer) handleConn(conn net.Conn) {
 			}
 		case "IDLE":
 			s.mu.Lock()
-			s.idleConn = conn
+			if selectedJunk {
+				s.junkIdleConn = conn
+			} else {
+				s.idleConn = conn
+			}
 			s.mu.Unlock()
 			inIdle = true
 			idleTag = tag
@@ -331,6 +369,9 @@ func (s *fakeIMAPServer) handleFetch(conn net.Conn, tag string, byUID bool, setS
 	isPeek := strings.Contains(upper, "BODY.PEEK")
 
 	s.mu.Lock()
+	if !isJunk {
+		s.inboxFetchCount++
+	}
 	if wantsBody {
 		if isPeek {
 			s.usedPeek = true
@@ -373,7 +414,12 @@ func (s *fakeIMAPServer) handleFetch(conn net.Conn, tag string, byUID bool, setS
 			fmt.Fprintf(&buf, " RFC822.SIZE %d", len(r.msg.raw))
 		}
 		if wantsBody {
-			fmt.Fprintf(&buf, " BODY[] {%d}\r\n%s", len(r.msg.raw), r.msg.raw)
+			rawBody := r.msg.raw
+			if strings.Contains(upper, "<0.") {
+				fmt.Fprintf(&buf, " BODY[]<0> {%d}\r\n%s", len(rawBody), rawBody)
+			} else {
+				fmt.Fprintf(&buf, " BODY[] {%d}\r\n%s", len(rawBody), rawBody)
+			}
 		}
 		buf.WriteString(")\r\n")
 		_, _ = conn.Write(buf.Bytes())
@@ -1219,6 +1265,8 @@ func TestIMAPSpamTransientSelectFailureRetriesAndExtracts(t *testing.T) {
 
 	fakeSrv := startFakeIMAPServer(t, nil)
 	fakeSrv.enableJunk = true
+	// Simulate a strict IMAP server that allows only 1 concurrent connection -> exercises single-connection fallback!
+	fakeSrv.maxActiveConns = 1
 
 	dir := t.TempDir()
 	t.Setenv("FY1OTP_MASTER_KEY", "imap-spam-retry-key")
@@ -1309,6 +1357,7 @@ func TestIMAPRestorePrimaryFailurePropagatesAndReconnects(t *testing.T) {
 	t.Run("restore primary failure after Junk SELECT failure exits session and reconnects", func(t *testing.T) {
 		fakeSrv := startFakeIMAPServer(t, nil)
 		fakeSrv.enableJunk = true
+		fakeSrv.maxActiveConns = 1
 
 		dir := t.TempDir()
 		t.Setenv("FY1OTP_MASTER_KEY", "imap-restore-1")
@@ -1384,6 +1433,7 @@ func TestIMAPRestorePrimaryFailurePropagatesAndReconnects(t *testing.T) {
 	t.Run("restore primary failure after on_used Junk mark-read exits session and reconnects", func(t *testing.T) {
 		fakeSrv := startFakeIMAPServer(t, nil)
 		fakeSrv.enableJunk = true
+		fakeSrv.maxActiveConns = 1
 
 		dir := t.TempDir()
 		t.Setenv("FY1OTP_MASTER_KEY", "imap-restore-2")
@@ -1466,6 +1516,126 @@ func TestIMAPRestorePrimaryFailurePropagatesAndReconnects(t *testing.T) {
 		fakeSrv.mu.Unlock()
 		t.Fatalf("expected worker to tear down and reconnect after primary restore failure (before=%d after=%d)", beforeConns, afterConns)
 	})
+}
+
+func TestIMAPFastSingleFetchInboxAndDedicatedJunkIDLE(t *testing.T) {
+	fakeSrv := startFakeIMAPServer(t, nil)
+	fakeSrv.enableJunk = true
+
+	dir := t.TempDir()
+	t.Setenv("FY1OTP_MASTER_KEY", "imap-fast-idle-key")
+	cfgStore, err := config.OpenStore(dir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	_, err = cfgStore.Update(func(c *config.ServerConfig) error {
+		c.Accounts = []config.EmailAccount{{
+			ID:       "acc_fast",
+			Version:  1,
+			Name:     "Outlook Fast",
+			Email:    "u@outlook.com",
+			IMAPHost: "127.0.0.1",
+			IMAPPort: fakeSrv.port(),
+			UseTLS:   false,
+			AuthType: config.AuthPassword,
+			Password: "pw",
+			Mailbox:  "INBOX",
+			Enabled:  true,
+		}}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	otpStore := otp.NewStore(300, nil)
+	defer otpStore.Close()
+	idleReady := make(chan struct{}, 2)
+	gotCh := make(chan otp.Entry, 4)
+	mgr := NewManager(cfgStore, otpStore, nil, func(req otp.IngestRequest) otp.AddResult {
+		res := otpStore.Add(req)
+		if res.Accepted && !res.Duplicate {
+			gotCh <- res.Entry
+		}
+		return res
+	}, func(st AccountStatus) {
+		if st.State == StateIdle {
+			select {
+			case idleReady <- struct{}{}:
+			default:
+			}
+		}
+	})
+	mgr.SyncFromConfig()
+	defer mgr.Stop()
+
+	select {
+	case <-idleReady:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("worker did not reach IDLE")
+	}
+
+	// Wait briefly until dedicated Junk IDLE connection is also idling.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		fakeSrv.mu.Lock()
+		bothIdle := fakeSrv.idleConn != nil && fakeSrv.junkIdleConn != nil
+		fakeSrv.mu.Unlock()
+		if bothIdle {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	fakeSrv.mu.Lock()
+	selBefore := fakeSrv.inboxSelectCount
+	fetchBefore := fakeSrv.inboxFetchCount
+	junkReady := fakeSrv.junkIdleConn != nil
+	fakeSrv.mu.Unlock()
+	if !junkReady {
+		t.Fatalf("expected dedicated Junk IDLE connection to be active")
+	}
+
+	// 1. Push INBOX OTP via unilateral * EXISTS -> MUST take 0 extra SELECTs and ONLY 1 UID FETCH!
+	fakeSrv.pushNewMessage(&fakeIMAPMsg{
+		uid:          801,
+		internalDate: time.Now().UTC(),
+		raw:          "From: Cloudflare <no-reply@cloudflare.com>\r\nSubject: Verification code\r\n\r\nYour verification code is 135792.",
+	})
+	select {
+	case e := <-gotCh:
+		if e.Code != "135792" || e.FromSpam {
+			t.Fatalf("unexpected INBOX OTP: %+v", e)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for fast INBOX OTP")
+	}
+
+	fakeSrv.mu.Lock()
+	selAfter := fakeSrv.inboxSelectCount
+	fetchAfter := fakeSrv.inboxFetchCount
+	fakeSrv.mu.Unlock()
+	if selAfter != selBefore {
+		t.Fatalf("expected 0 redundant SELECT INBOX on IDLE wake, got %d extra", selAfter-selBefore)
+	}
+	if fetchAfter-fetchBefore != 1 {
+		t.Fatalf("expected 1 combined UID FETCH on IDLE wake, got %d fetches", fetchAfter-fetchBefore)
+	}
+
+	// 2. Push Junk OTP -> dedicated Junk IDLE delivers immediately without touching INBOX SELECT!
+	fakeSrv.pushJunkMessage(&fakeIMAPMsg{
+		uid:          901,
+		internalDate: time.Now().UTC(),
+		raw:          "From: Gitee <noreply@gitee.com>\r\nSubject: 登录验证码\r\n\r\n您的验证码是 246801。",
+	})
+	select {
+	case e := <-gotCh:
+		if e.Code != "246801" || !e.FromSpam || !strings.Contains(e.SourceLabel, "垃圾箱") {
+			t.Fatalf("unexpected dedicated Junk IDLE OTP: %+v", e)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for instant dedicated Junk IDLE OTP")
+	}
 }
 
 
