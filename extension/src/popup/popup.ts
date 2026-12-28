@@ -18,6 +18,8 @@ const toastEl = document.getElementById('popup-toast') as HTMLDivElement;
 
 let currentState: PopupStateResponse | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let refreshInFlight = false;
+let refreshQueued = false;
 
 function showToast(msg: string): void {
   toastEl.textContent = msg;
@@ -40,9 +42,22 @@ async function sendToSW<T>(msg: TrustedUIToSWMessage): Promise<T> {
 }
 
 async function refresh(): Promise<void> {
-  const st = await sendToSW<PopupStateResponse>({ type: 'UI_GET_STATE' });
-  currentState = st;
-  render(st);
+  if (refreshInFlight) {
+    refreshQueued = true;
+    return;
+  }
+  refreshInFlight = true;
+  try {
+    const st = await sendToSW<PopupStateResponse>({ type: 'UI_GET_STATE' });
+    currentState = st;
+    render(st);
+  } finally {
+    refreshInFlight = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      void refresh();
+    }
+  }
 }
 
 function render(st: PopupStateResponse): void {

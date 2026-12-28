@@ -30,6 +30,7 @@ export class Fy1WSClient {
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private pongTimer: ReturnType<typeof setTimeout> | null = null;
   private connecting = false;
+  private hasAttempted = false;
   private currentState: ConnectionState = 'disconnected';
   private lastError = '';
   private authRequired = false;
@@ -55,6 +56,13 @@ export class Fy1WSClient {
   }
 
   private setState(state: ConnectionState, lastError = '', authRequired = this.authRequired): void {
+    if (
+      this.currentState === state &&
+      this.lastError === lastError &&
+      this.authRequired === authRequired
+    ) {
+      return;
+    }
     this.currentState = state;
     this.lastError = lastError;
     this.authRequired = authRequired;
@@ -95,27 +103,24 @@ export class Fy1WSClient {
   }
 
   /**
-   * Forces an immediate reconnect (resets backoff). Safe to call on settings save, resync gap, or user wake.
+   * Forces an immediate reconnect (resets backoff). Safe to call on settings save, resync gap, or explicit user click.
    */
   reconnectNow(): void {
     this.backoffMs = INITIAL_BACKOFF_MS;
     this.disconnect();
-    void this.connect();
+    void this.connect(true);
   }
 
   /**
-   * Ensures a connection is open or in-flight (idempotent for alarm watchdog / focus wake).
+   * Ensures a connection is open, in-flight, or waiting on backoff (idempotent for alarm watchdog / popup / focus wake).
+   * Strictly respects active backoff timers so offline servers NEVER trigger a tight reconnect loop.
    */
   ensureConnected(): void {
-    if (this.isOpen || this.connecting) {
+    if (this.isOpen || this.connecting || this.reconnectTimer !== null) {
       return;
     }
     this.backoffMs = INITIAL_BACKOFF_MS;
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    void this.connect();
+    void this.connect(false);
   }
 
   notifyPongReceived(): void {
@@ -134,17 +139,23 @@ export class Fy1WSClient {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (gen === this.generation) {
-        void this.connect();
+        void this.connect(false);
       }
     }, delay);
   }
 
-  async connect(): Promise<void> {
+  async connect(explicit = false): Promise<void> {
     if (this.isOpen || this.connecting) return;
     const gen = ++this.generation;
     this.connecting = true;
     this.clearTimers();
-    this.setState('connecting', '');
+    // Only show transient "connecting" UI on first boot or explicit user action;
+    // silent background retries stay calmly on "disconnected" so the popup never flickers or resizes!
+    const shouldShowConnecting = explicit || !this.hasAttempted || this.currentState !== 'disconnected';
+    this.hasAttempted = true;
+    if (shouldShowConnecting) {
+      this.setState('connecting', '');
+    }
 
     try {
       const { serverUrl, sessionSecret } = await this.hooks.getConfig();
@@ -252,8 +263,9 @@ export class Fy1WSClient {
         this.connecting = false;
         this.clearTimers();
         this.ws = null;
-        this.setState('disconnected', '与 Fy1OTP 服务的实时连接已断开, 正在重连…', this.authRequired);
+        // Schedule backoff timer BEFORE emitting state change so any re-entrant ensureConnected() respects backoff!
         this.scheduleReconnect(gen);
+        this.setState('disconnected', '与 Fy1OTP 服务的实时连接已断开, 正在重连…', this.authRequired);
       };
     } catch (err) {
       if (gen !== this.generation) return;
@@ -261,8 +273,9 @@ export class Fy1WSClient {
       this.clearTimers();
       this.ws = null;
       const msg = err instanceof Error ? err.message : '无法连接到 Fy1OTP 服务';
-      this.setState('disconnected', `未连接到服务 (${msg})`, this.authRequired);
+      // Schedule backoff timer BEFORE emitting state change so any re-entrant ensureConnected() respects backoff!
       this.scheduleReconnect(gen);
+      this.setState('disconnected', `未连接到服务 (${msg})`, this.authRequired);
     }
   }
 

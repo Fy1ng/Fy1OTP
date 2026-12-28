@@ -758,8 +758,10 @@ async function buildPopupState(tabOrigin?: string): Promise<PopupStateResponse> 
   const settings = await getSettingsCached();
   const sessionSecret = await loadSessionSecret();
   wsClient.ensureConnected();
-  // Active query from Popup must NEVER emit SW_POPUP_REFRESH back to Popup (prevents WS-down REST polling loop!).
-  await fetchRestSnapshotIfDisconnected(false);
+  // Only attempt REST catch-up when WS is actively connecting (avoid doomed fetches while known offline/auth-locked).
+  if (wsClient.state === 'connecting') {
+    await fetchRestSnapshotIfDisconnected(false);
+  }
 
   let activeTabHost = '';
   let activeTabOrigin = '';
@@ -847,7 +849,9 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
           } else {
             trackedFrames.delete(frameKey(frame.tabId, frame.frameId));
           }
-          await fetchRestSnapshotIfDisconnected(true);
+          if (wsClient.state === 'connecting') {
+            await fetchRestSnapshotIfDisconnected(true);
+          }
           const settings = await getSettingsCached();
           const tabIsActive = Boolean(sender.tab?.active);
           sendResponse(buildDesensitizedForFrame(frame, settings, tabIsActive));
