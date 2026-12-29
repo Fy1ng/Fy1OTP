@@ -19,6 +19,13 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.CAMERA" />
 
+    <!-- Minimal package visibility query required on Android 11+ (targetSdk 35) for Telephony.Sms.getDefaultSmsPackage() -->
+    <queries>
+        <intent>
+            <action android:name="android.provider.Telephony.SMS_DELIVER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".Fy1OtpApp"
         android:allowBackup="false"
@@ -46,6 +53,23 @@
             android:name=".service.RelayForegroundService"
             android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
+
+        <service
+            android:name=".service.SmsNotificationListenerService"
+            android:enabled="true"
+            android:exported="false"
+            android:label="Fy1OTP 系统信息通知兜底"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.notification.default_filter_types"
+                android:value="conversations|alerting|silent" />
+            <meta-data
+                android:name="android.service.notification.disabled_filter_types"
+                android:value="ongoing" />
+        </service>
 
         <receiver
             android:name=".service.SmsBroadcastReceiver"

@@ -18,6 +18,16 @@ import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicLong
 
+enum class SmsCaptureSource {
+    BROADCAST,
+    NOTIFICATION,
+}
+
+enum class NotificationRedactionKind {
+    ANDROID_SENSITIVE,
+    ROM_STAR_MASKED,
+}
+
 enum class RelayEventStatus {
     DELIVERED,
     DEDUPLICATED,
@@ -56,6 +66,7 @@ data class RelayRuntimeState(
     val deliveredCountSession: Int = 0,
     val lastSuccessEpochMs: Long? = null,
     val fgsRestrictedNotice: String? = null,
+    val notificationRedactionAlert: NotificationRedactionKind? = null,
 )
 
 interface MonotonicClock {
@@ -73,12 +84,14 @@ private class PendingSmsItem(
     val epoch: Long,
     val origin: String,
     val messageId: String,
+    val source: SmsCaptureSource,
     val sender: String,
     val maskedSource: String,
     val simSlot: Int,
     var body: String,
     var code: String,
     val issuer: String,
+    val parsedTtlSec: Int?,
     var redacted: Boolean,
     val capturedWallMs: Long,
     val capturedElapsedMs: Long,
@@ -88,9 +101,16 @@ private class PendingSmsItem(
     var nextAttemptElapsedMs: Long = 0L,
     var inFlight: Boolean = false,
 ) {
+    fun effectiveRetentionSec(): Int {
+        return if (parsedTtlSec != null && parsedTtlSec >= OtpExtractor.MIN_PARSED_TTL_SECONDS) {
+            minOf(parsedTtlSec, OtpRelayEngine.MAX_CLIENT_DYNAMIC_RETENTION_SECONDS)
+        } else {
+            minOf(maxClientRetentionSec, maxServerTtlSec)
+        }
+    }
+
     fun expiryDeadlineElapsedMs(): Long {
-        val ttlSec = minOf(maxClientRetentionSec, maxServerTtlSec)
-        return capturedElapsedMs + ttlSec * 1_000L
+        return capturedElapsedMs + effectiveRetentionSec() * 1_000L
     }
 
     fun wipeSecrets() {
@@ -98,6 +118,11 @@ private class PendingSmsItem(
         code = ""
     }
 }
+
+private data class RecentCodeRecord(
+    val source: SmsCaptureSource,
+    val capturedElapsedMs: Long,
+)
 
 /**
  * Pure in-memory SMS OTP relay coordinator:
@@ -123,6 +148,8 @@ class OtpRelayEngine(
 
     private val queue = ArrayDeque<PendingSmsItem>()
     private val seenFingerprints = LinkedHashMap<String, Pair<String, Long>>()
+    private val recentCodes = LinkedHashMap<String, RecentCodeRecord>()
+    private val seenRedactionKeys = LinkedHashMap<String, Long>()
 
     // Sleep-only wake timer protected strictly by `mutex`; never cancels active drain workers.
     private var nextWakeTimerJob: Job? = null
@@ -172,6 +199,50 @@ class OtpRelayEngine(
         _runtimeState.value = _runtimeState.value.copy(fgsRestrictedNotice = notice)
     }
 
+    fun clearNotificationRedactionAlert() {
+        _runtimeState.value = _runtimeState.value.copy(notificationRedactionAlert = null)
+    }
+
+    /**
+     * Records an in-memory-only diagnostic when the system redacts an SMS notification
+     * (Android 15+ sensitive redaction or OEM star-masking), throttled per notification key.
+     */
+    fun reportNotificationRedacted(kind: NotificationRedactionKind, notificationKey: String) {
+        if (!isNotificationFallbackGateOpen()) return
+        val nowElapsed = clock.elapsedRealtimeMs()
+        val nowWall = clock.currentWallTimeMs()
+        val throttledKey = "${kind.name}|$notificationKey"
+        synchronized(seenRedactionKeys) {
+            val prev = seenRedactionKeys[throttledKey]
+            if (prev != null && nowElapsed - prev < REDACTION_THROTTLE_MS) {
+                return
+            }
+            seenRedactionKeys[throttledKey] = nowElapsed
+            while (seenRedactionKeys.size > 32) {
+                val first = seenRedactionKeys.keys.firstOrNull() ?: break
+                seenRedactionKeys.remove(first)
+            }
+        }
+        _runtimeState.value = _runtimeState.value.copy(notificationRedactionAlert = kind)
+        val detail = when (kind) {
+            NotificationRedactionKind.ANDROID_SENSITIVE ->
+                "系统隐藏了敏感通知正文 (Android 15+ 保护), 请在状态页按指引通过 Shizuku 或电脑 ADB 单应用放行"
+            NotificationRedactionKind.ROM_STAR_MASKED ->
+                "系统信息隐私保护将通知内验证码打码为星号, 请在系统「信息 -> 设置 -> 隐私保护」关闭验证码安全保护"
+        }
+        recordActivity(
+            RelayActivityItem(
+                id = activityIdCounter.getAndIncrement(),
+                timestampEpochMs = nowWall,
+                maskedSource = "系统信息通知",
+                simSlot = 0,
+                redacted = true,
+                status = RelayEventStatus.REJECTED,
+                detail = detail,
+            )
+        )
+    }
+
     /**
      * Immediately bumps epoch, atomically blocks & cancels all pre-epoch OkHttp calls,
      * and wipes all queued SMS items in RAM.
@@ -186,7 +257,11 @@ class OtpRelayEngine(
                 item.wipeSecrets()
             }
             queue.clear()
-            _runtimeState.value = _runtimeState.value.copy(pendingQueueCount = 0)
+            recentCodes.clear()
+            _runtimeState.value = _runtimeState.value.copy(
+                pendingQueueCount = 0,
+                notificationRedactionAlert = null,
+            )
         }
         refreshBaselineState()
         if (newSummary != null) {
@@ -232,8 +307,13 @@ class OtpRelayEngine(
         sender: String,
         body: String,
         simSlot: Int,
+        source: SmsCaptureSource = SmsCaptureSource.BROADCAST,
     ): Deferred<Unit> {
-        if (!isActiveGateOpen()) return CompletableDeferred(Unit)
+        if (source == SmsCaptureSource.NOTIFICATION) {
+            if (!isNotificationFallbackGateOpen()) return CompletableDeferred(Unit)
+        } else if (!isActiveGateOpen()) {
+            return CompletableDeferred(Unit)
+        }
         val submittedEpoch = epochCounter.get()
         val submittedOrigin = credentialStore.credentials.value?.origin
             ?: return CompletableDeferred(Unit)
@@ -245,6 +325,7 @@ class OtpRelayEngine(
                     sender = sender,
                     body = body,
                     simSlot = simSlot,
+                    source = source,
                     expectedEpoch = submittedEpoch,
                     expectedOrigin = submittedOrigin,
                 )
@@ -259,18 +340,24 @@ class OtpRelayEngine(
         sender: String,
         body: String,
         simSlot: Int,
+        source: SmsCaptureSource = SmsCaptureSource.BROADCAST,
     ) {
-        submitIncomingSms(sender = sender, body = body, simSlot = simSlot).await()
+        submitIncomingSms(sender = sender, body = body, simSlot = simSlot, source = source).await()
     }
 
     private suspend fun processIncomingSmsInternal(
         sender: String,
         body: String,
         simSlot: Int,
+        source: SmsCaptureSource,
         expectedEpoch: Long,
         expectedOrigin: String,
     ) {
-        if (!isActiveGateOpen()) return
+        if (source == SmsCaptureSource.NOTIFICATION) {
+            if (!isNotificationFallbackGateOpen()) return
+        } else if (!isActiveGateOpen()) {
+            return
+        }
         val cred = credentialStore.credentials.value ?: return
         if (cred.origin != expectedOrigin || epochCounter.get() != expectedEpoch) return
         val prefs = credentialStore.preferences.value
@@ -285,31 +372,45 @@ class OtpRelayEngine(
 
         // 1. Strict local OTP extraction & privacy filter:
         // Non-OTP personal texts, payments, parcel pickup codes, order receipts, and promo codes never leave the phone.
-        val extracted = OtpExtractor.extractSms(cleanSender, cleanBody)
+        val extracted = OtpExtractor.extractSms(
+            sender = cleanSender,
+            body = cleanBody,
+            allowSenderAsIssuer = (source == SmsCaptureSource.NOTIFICATION),
+        )
         val maskedSource = OtpExtractor.maskDisplaySource(extracted.issuer, cleanSender, extracted.code)
         if (!extracted.found || !extracted.outboundEligible) {
-            recordActivity(
-                RelayActivityItem(
-                    id = activityIdCounter.getAndIncrement(),
-                    timestampEpochMs = captureWallMs,
-                    maskedSource = maskedSource,
-                    simSlot = simSlot,
-                    redacted = prefs.redactedMode,
-                    status = RelayEventStatus.IGNORED_NON_OTP,
-                    detail = "非验证码短信, 已在本地忽略 (未外发)",
+            if (source == SmsCaptureSource.BROADCAST) {
+                recordActivity(
+                    RelayActivityItem(
+                        id = activityIdCounter.getAndIncrement(),
+                        timestampEpochMs = captureWallMs,
+                        maskedSource = maskedSource,
+                        simSlot = simSlot,
+                        redacted = prefs.redactedMode,
+                        status = RelayEventStatus.IGNORED_NON_OTP,
+                        detail = "非验证码短信, 已在本地忽略 (未外发)",
+                    )
                 )
-            )
+            }
             return
         }
 
         val serverTtlSec = cred.serverOtpTtlSeconds.coerceIn(60, 900)
         val clientMaxRetentionSec = minOf(serverTtlSec, MAX_CLIENT_RETENTION_SECONDS)
+        val normCodeKey = extracted.code.trim().uppercase()
 
-        // 2. Deterministic 10-minute in-memory deduplication & atomic `inFlight = true` claim.
-        val fingerprint = sha256Hex("$cleanSender|$cleanBody")
+        // 2. Deterministic in-memory deduplication & cross-channel coordination:
+        // - If BROADCAST already captured this code within 30s, drop redundant NOTIFICATION silently.
+        // - If NOTIFICATION arrived first, ALLOW subsequent BROADCAST through so server enriches TTL/domainHints/SIM.
+        val fingerprint = sha256Hex("${source.name}|$cleanSender|$cleanBody")
         val claimedItem: PendingSmsItem = mutex.withLock {
             val latestCred = credentialStore.credentials.value
-            if (!isActiveGateOpen() ||
+            val gateOk = if (source == SmsCaptureSource.NOTIFICATION) {
+                isNotificationFallbackGateOpen()
+            } else {
+                isActiveGateOpen()
+            }
+            if (!gateOk ||
                 epochCounter.get() != activeEpoch ||
                 latestCred == null ||
                 latestCred.origin != expectedOrigin
@@ -317,11 +418,26 @@ class OtpRelayEngine(
                 return
             }
             evictExpiredFingerprintsLocked(captureElapsedMs)
+            evictExpiredRecentCodesLocked(captureElapsedMs)
             evictExpiredQueueItemsLocked(captureElapsedMs)
 
             if (seenFingerprints.containsKey(fingerprint)) {
                 return
             }
+            val recentCode = recentCodes[normCodeKey]
+            if (recentCode != null && captureElapsedMs - recentCode.capturedElapsedMs <= CROSS_CHANNEL_DEDUPE_MS) {
+                if (source == SmsCaptureSource.NOTIFICATION) {
+                    // Broadcast (or earlier notification) already handled this code; drop quietly.
+                    return
+                }
+                if (recentCode.source == SmsCaptureSource.BROADCAST) {
+                    // Already captured by broadcast within window.
+                    return
+                }
+                // Otherwise: earlier was NOTIFICATION, current is fuller BROADCAST -> allow enrichment push!
+            }
+            recentCodes[normCodeKey] = RecentCodeRecord(source = source, capturedElapsedMs = captureElapsedMs)
+
             val bucket = captureWallMs / 120_000L
             val messageId = sha256Hex("$fingerprint|$bucket").take(16)
             seenFingerprints[fingerprint] = messageId to captureElapsedMs
@@ -332,12 +448,14 @@ class OtpRelayEngine(
                 epoch = activeEpoch,
                 origin = cred.origin,
                 messageId = messageId,
+                source = source,
                 sender = cleanSender,
                 maskedSource = maskedSource,
                 simSlot = simSlot.coerceIn(0, 2),
                 body = if (currentRedacted) "" else cleanBody,
                 code = extracted.code,
                 issuer = extracted.issuer.take(128),
+                parsedTtlSec = extracted.ttlSeconds,
                 redacted = currentRedacted,
                 capturedWallMs = captureWallMs,
                 capturedElapsedMs = captureElapsedMs,
@@ -406,7 +524,7 @@ class OtpRelayEngine(
 
         val nowElapsed = clock.elapsedRealtimeMs()
         val elapsedSinceCaptureSec = ((nowElapsed - item.capturedElapsedMs) / 1_000L).toInt().coerceAtLeast(0)
-        if (elapsedSinceCaptureSec >= item.maxClientRetentionSec || elapsedSinceCaptureSec >= item.maxServerTtlSec) {
+        if (elapsedSinceCaptureSec >= item.effectiveRetentionSec()) {
             removeQueueItem(item)
             recordActivity(
                 RelayActivityItem(
@@ -445,6 +563,7 @@ class OtpRelayEngine(
                 issuer = item.issuer,
                 redacted = item.redacted,
                 ageSeconds = elapsedSinceCaptureSec,
+                ttlSeconds = item.parsedTtlSec,
                 receivedAt = DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(item.capturedWallMs)),
             ) to redEpoch
         }
@@ -471,7 +590,17 @@ class OtpRelayEngine(
                     statusSummary = "实时连接正常 · ${cred.origin}",
                     deliveredCountSession = cur.deliveredCountSession + 1,
                     lastSuccessEpochMs = nowWall,
+                    notificationRedactionAlert = if (item.source == SmsCaptureSource.NOTIFICATION) {
+                        null
+                    } else {
+                        cur.notificationRedactionAlert
+                    },
                 )
+                val channelLabel = if (item.source == SmsCaptureSource.NOTIFICATION) {
+                    "已通过系统信息通知兜底送达 (${outcome.latencyMs}ms)"
+                } else {
+                    "已通过短信广播送达 (${outcome.latencyMs}ms)"
+                }
                 recordActivity(
                     RelayActivityItem(
                         id = item.activityId,
@@ -480,7 +609,7 @@ class OtpRelayEngine(
                         simSlot = item.simSlot,
                         redacted = item.redacted,
                         status = RelayEventStatus.DELIVERED,
-                        detail = "已送达 (${outcome.latencyMs}ms)",
+                        detail = channelLabel,
                     )
                 )
             }
@@ -692,6 +821,20 @@ class OtpRelayEngine(
         }
     }
 
+    private fun evictExpiredRecentCodesLocked(nowElapsedMs: Long) {
+        val iter = recentCodes.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (nowElapsedMs - entry.value.capturedElapsedMs > CROSS_CHANNEL_DEDUPE_MS) {
+                iter.remove()
+            }
+        }
+        while (recentCodes.size > 64) {
+            val firstKey = recentCodes.keys.firstOrNull() ?: break
+            recentCodes.remove(firstKey)
+        }
+    }
+
     private fun recordActivity(item: RelayActivityItem) {
         val current = _recentActivity.value.toMutableList()
         val existingIdx = current.indexOfFirst { it.id == item.id }
@@ -714,11 +857,19 @@ class OtpRelayEngine(
         return credentialStore.credentials.value != null
     }
 
+    fun isNotificationFallbackGateOpen(): Boolean {
+        if (!isActiveGateOpen()) return false
+        return credentialStore.preferences.value.notificationFallbackEnabled
+    }
+
     companion object {
         const val MAX_QUEUE_ITEMS = 16
         const val MAX_ACTIVITY_ITEMS = 20
         const val MAX_CLIENT_RETENTION_SECONDS = 300
+        const val MAX_CLIENT_DYNAMIC_RETENTION_SECONDS = 3600
         private const val FINGERPRINT_TTL_MS = 10 * 60 * 1_000L
+        private const val CROSS_CHANNEL_DEDUPE_MS = 30_000L
+        private const val REDACTION_THROTTLE_MS = 15_000L
 
         fun sha256Hex(input: String): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(input.encodeToByteArray())

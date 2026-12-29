@@ -3,6 +3,7 @@ package com.fy1ng.fy1otp
 import android.Manifest
 import android.app.Application
 import android.app.ForegroundServiceStartNotAllowedException
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -13,15 +14,18 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.UserManager
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.fy1ng.fy1otp.core.AndroidFileStorageBackend
 import com.fy1ng.fy1otp.core.AndroidLanNetworkProvider
+import com.fy1ng.fy1otp.core.AppPreferences
 import com.fy1ng.fy1otp.core.CredentialStore
 import com.fy1ng.fy1otp.core.Fy1OtpApiClient
 import com.fy1ng.fy1otp.core.LanDiscoveryScanner
 import com.fy1ng.fy1otp.core.OtpRelayEngine
 import com.fy1ng.fy1otp.service.RelayForegroundService
 import com.fy1ng.fy1otp.service.SmsBroadcastReceiver
+import com.fy1ng.fy1otp.service.SmsNotificationListenerService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -124,6 +128,35 @@ class Fy1OtpApp : Application() {
             ) == PackageManager.PERMISSION_GRANTED
         }
 
+        fun hasNotificationListenerAccess(context: Context): Boolean {
+            val component = SmsNotificationListenerService.componentName(context)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                try {
+                    val nm = context.getSystemService(NotificationManager::class.java)
+                    if (nm != null) {
+                        return nm.isNotificationListenerAccessGranted(component)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            return try {
+                val flat = Settings.Secure.getString(
+                    context.contentResolver,
+                    "enabled_notification_listeners"
+                ).orEmpty()
+                flat.split(':').any { token ->
+                    ComponentName.unflattenFromString(token) == component
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun hasAnyActiveCapturePermission(context: Context, prefs: AppPreferences): Boolean {
+            if (hasReceiveSmsPermission(context)) return true
+            return prefs.notificationFallbackEnabled && hasNotificationListenerAccess(context)
+        }
+
         fun syncReceiverComponentState(context: Context, enabled: Boolean) {
             try {
                 val component = ComponentName(context, SmsBroadcastReceiver::class.java)
@@ -149,7 +182,8 @@ class Fy1OtpApp : Application() {
         fun syncMonitoringRuntime(context: Context, wantActive: Boolean) {
             val appCtx = context.applicationContext
             val container = containerOrNull(appCtx)
-            syncReceiverComponentState(appCtx, enabled = wantActive)
+            val prefs = container?.credentialStore?.preferences?.value
+            syncReceiverComponentState(appCtx, enabled = wantActive && hasReceiveSmsPermission(appCtx))
 
             if (!wantActive) {
                 try {
@@ -163,6 +197,11 @@ class Fy1OtpApp : Application() {
 
             if (container == null || container.credentialStore.credentials.value == null) {
                 return
+            }
+
+            // Re-sync NotificationListenerService binding if opt-in fallback is enabled & authorized.
+            if (prefs?.notificationFallbackEnabled == true && hasNotificationListenerAccess(appCtx)) {
+                SmsNotificationListenerService.requestRebindSafely(appCtx)
             }
 
             val intent = Intent(appCtx, RelayForegroundService::class.java)

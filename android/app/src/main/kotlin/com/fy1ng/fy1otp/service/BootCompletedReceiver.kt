@@ -26,7 +26,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
         val shouldStart = prefs.monitoringEnabled &&
             (action == Intent.ACTION_MY_PACKAGE_REPLACED || prefs.autoStartOnBoot) &&
             hasServer &&
-            Fy1OtpApp.hasReceiveSmsPermission(context)
+            Fy1OtpApp.hasAnyActiveCapturePermission(context, prefs)
 
         Fy1OtpApp.syncMonitoringRuntime(context, wantActive = shouldStart)
     }

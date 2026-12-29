@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -47,8 +48,10 @@ import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NetworkCheck
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Radar
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Visibility
@@ -83,6 +86,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -96,8 +100,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fy1ng.fy1otp.core.ConnectionHealthState
 import com.fy1ng.fy1otp.core.EndpointPolicy
 import com.fy1ng.fy1otp.core.EndpointValidationResult
+import com.fy1ng.fy1otp.core.NotificationRedactionKind
 import com.fy1ng.fy1otp.core.RelayActivityItem
 import com.fy1ng.fy1otp.core.RelayEventStatus
+import com.fy1ng.fy1otp.core.RomGuide
 import com.fy1ng.fy1otp.core.ThemeMode
 import com.fy1ng.fy1otp.ui.scanner.QrScannerSheet
 import com.fy1ng.fy1otp.ui.theme.Fy1OtpBrandLogo
@@ -241,6 +247,21 @@ fun MainScreen(
                     onToggleAutostartConfirmed = viewModel::setOemAutostartConfirmed,
                     onTogglePowerConfirmed = viewModel::setOemPowerUnrestrictedConfirmed,
                     onToggleRecentsLockConfirmed = viewModel::setRecentsLockConfirmed,
+                    onToggleNotificationFallback = viewModel::setNotificationFallbackEnabled,
+                    onOpenNotificationListenerSettings = {
+                        if (!RomGuide.openNotificationListenerSettings(context)) {
+                            viewModel.showInfoNotice("请在系统设置中搜索「通知使用权」并为 Fy1OTP 开启授权")
+                        }
+                    },
+                    onOpenEnhancedNotificationsSettings = {
+                        val openedDirect = RomGuide.openEnhancedNotificationsOrSettings(context)
+                        if (!openedDirect) {
+                            viewModel.showInfoNotice("当前系统隐藏了增强型通知入口, 已为你打开系统通知设置; 建议使用上方 Shizuku 或电脑 ADB 单应用授权")
+                        }
+                    },
+                    onRefreshNotificationBinding = viewModel::refreshNotificationListenerBinding,
+                    onDismissRedactionAlert = viewModel::dismissNotificationRedactionAlert,
+                    onCopiedNotice = { msg -> viewModel.showInfoNotice(msg) },
                     onOpenAppDetails = {
                         openAppDetailsSettings(context)
                     },
@@ -487,6 +508,12 @@ private fun StatusTabContent(
     onToggleAutostartConfirmed: (Boolean) -> Unit,
     onTogglePowerConfirmed: (Boolean) -> Unit,
     onToggleRecentsLockConfirmed: (Boolean) -> Unit,
+    onToggleNotificationFallback: (Boolean) -> Unit,
+    onOpenNotificationListenerSettings: () -> Unit,
+    onOpenEnhancedNotificationsSettings: () -> Unit,
+    onRefreshNotificationBinding: () -> Unit,
+    onDismissRedactionAlert: () -> Unit,
+    onCopiedNotice: (String) -> Unit,
     onOpenAppDetails: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onGoServerTab: () -> Unit,
@@ -497,12 +524,14 @@ private fun StatusTabContent(
     val p = LocalFy1OtpPalette.current
     val cred = state.pairedCredentials
     val smsGranted = state.permissions.receiveSmsGranted
-    val effectiveListening = cred != null && smsGranted && state.preferences.monitoringEnabled && state.keystoreError == null
+    val fallbackReady = state.preferences.notificationFallbackEnabled && state.permissions.notificationListenerGranted
+    val captureReady = smsGranted || fallbackReady
+    val effectiveListening = cred != null && captureReady && state.preferences.monitoringEnabled && state.keystoreError == null
 
     val (pillText, pillTone) = when {
         state.keystoreError != null -> "密钥库待恢复" to PillTone.DANGER
         cred == null -> "未配对" to PillTone.NEUTRAL
-        !smsGranted -> "待授予短信权限" to PillTone.WARN
+        !captureReady -> "待授予短信权限" to PillTone.WARN
         !state.preferences.monitoringEnabled -> "已暂停" to PillTone.NEUTRAL
         state.runtimeState.health == ConnectionHealthState.AUTH_ERROR -> "鉴权失败" to PillTone.DANGER
         state.runtimeState.health == ConnectionHealthState.DEGRADED_RETRYING -> "重试排队中" to PillTone.WARN
@@ -591,7 +620,7 @@ private fun StatusTabContent(
                 }
             }
 
-            !smsGranted -> {
+            !captureReady -> {
                 PrimaryActionButton(
                     text = "授予短信广播接收权限",
                     icon = Icons.Outlined.Shield,
@@ -638,6 +667,19 @@ private fun StatusTabContent(
         onTogglePowerConfirmed = onTogglePowerConfirmed,
         onToggleRecentsLockConfirmed = onToggleRecentsLockConfirmed,
         onOpenAppDetails = onOpenAppDetails,
+    )
+
+    // 2.5 Optional System SMS Notification Fallback Card (for OriginOS Smart Messaging / 5G Messaging / RCS)
+    NotificationFallbackCard(
+        enabled = state.preferences.notificationFallbackEnabled,
+        listenerGranted = state.permissions.notificationListenerGranted,
+        redactionAlert = state.runtimeState.notificationRedactionAlert,
+        onToggleEnabled = onToggleNotificationFallback,
+        onOpenListenerSettings = onOpenNotificationListenerSettings,
+        onOpenEnhancedSettings = onOpenEnhancedNotificationsSettings,
+        onRefreshBinding = onRefreshNotificationBinding,
+        onDismissAlert = onDismissRedactionAlert,
+        onCopiedNotice = onCopiedNotice,
     )
 
     // 3. RAM-Only Relay Activity Card
@@ -1034,6 +1076,204 @@ private fun ManualKeepAliveCheckRow(
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = if (confirmed) p.success else p.ink,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationFallbackCard(
+    enabled: Boolean,
+    listenerGranted: Boolean,
+    redactionAlert: NotificationRedactionKind?,
+    onToggleEnabled: (Boolean) -> Unit,
+    onOpenListenerSettings: () -> Unit,
+    onOpenEnhancedSettings: () -> Unit,
+    onRefreshBinding: () -> Unit,
+    onDismissAlert: () -> Unit,
+    onCopiedNotice: (String) -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val (shizukuCmd, adbCmd) = remember(context.packageName) {
+        RomGuide.buildSensitiveNotificationUnlockCommands(context.packageName)
+    }
+    var unlockGuideOpen by remember(redactionAlert) {
+        mutableStateOf(redactionAlert == NotificationRedactionKind.ANDROID_SENSITIVE)
+    }
+
+    val (pillLabel, pillTone) = when {
+        !enabled -> "默认关闭" to PillTone.NEUTRAL
+        !listenerGranted -> "待开启通知使用权" to PillTone.WARN
+        redactionAlert != null -> "系统打码待处理" to PillTone.WARN
+        else -> "兜底已就绪" to PillTone.SUCCESS
+    }
+
+    LinearCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.NotificationsActive,
+                        contentDescription = null,
+                        tint = if (enabled) p.accentStrong else p.inkMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "系统信息通知兜底",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = p.ink,
+                    )
+                    StatusPill(text = pillLabel, tone = pillTone)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "保留 vivo「智慧信息服务」或 5G 消息/RCS 时的可选通道; 严格仅读取系统信息应用通知, 绝不读取微信/支付宝等其他应用.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkMuted,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggleEnabled,
+                colors = fy1SwitchColors(),
+            )
+        }
+
+        if (enabled) {
+            Spacer(Modifier.height(10.dp))
+
+            if (!listenerGranted) {
+                PrimaryActionButton(
+                    text = "前往开启「通知使用权」",
+                    onClick = onOpenListenerSettings,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                if (redactionAlert == NotificationRedactionKind.ANDROID_SENSITIVE) {
+                    NoticeBanner(
+                        tone = BannerTone.WARN,
+                        text = "检测到 Android 15+ 隐藏了验证码通知正文, 请按下方 Shizuku (纯手机) 或电脑 ADB 任一方式放行后点击「刷新监听连接」.",
+                        onDismiss = onDismissAlert,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                } else if (redactionAlert == NotificationRedactionKind.ROM_STAR_MASKED) {
+                    NoticeBanner(
+                        tone = BannerTone.WARN,
+                        text = "检测到系统信息将通知内的验证码替换成了星号 (****), 请在系统「信息 -> 设置 -> 隐私保护」中关闭「验证码安全保护」与「锁屏时隐藏验证码」.",
+                        onDismiss = onDismissAlert,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button) { unlockGuideOpen = !unlockGuideOpen }
+                        .defaultMinSize(minHeight = 44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Android 15+ 敏感通知放行指引 (手机 Shizuku / 电脑 ADB)",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = p.accent,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = if (unlockGuideOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = if (unlockGuideOpen) "收起放行指引" else "展开放行指引",
+                        tint = p.inkFaint,
+                    )
+                }
+
+                if (unlockGuideOpen) {
+                    Spacer(Modifier.height(6.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(p.surfaceSubtle)
+                            .border(1.dp, p.border, RoundedCornerShape(8.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "1. 纯手机端 (无需电脑): 开启无线调试并通过 Shizuku 终端运行:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
+                        )
+                        Text(
+                            text = shizukuCmd,
+                            style = TabularMonoStyle,
+                            color = p.inkMuted,
+                        )
+                        SecondaryActionButton(
+                            text = "复制 Shizuku 本机命令",
+                            icon = Icons.Outlined.ContentCopy,
+                            onClick = {
+                                clipboard.setText(AnnotatedString(shizukuCmd))
+                                onCopiedNotice("已复制 Shizuku 本机放行命令")
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        HorizontalDivider(thickness = 1.dp, color = p.border)
+
+                        Text(
+                            text = "2. 连接电脑 (精准单应用放行): 在电脑终端执行:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.ink,
+                        )
+                        Text(
+                            text = adbCmd,
+                            style = TabularMonoStyle,
+                            color = p.inkMuted,
+                        )
+                        SecondaryActionButton(
+                            text = "复制电脑 ADB 命令",
+                            icon = Icons.Outlined.ContentCopy,
+                            onClick = {
+                                clipboard.setText(AnnotatedString(adbCmd))
+                                onCopiedNotice("已复制电脑 ADB 放行命令")
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        Text(
+                            text = "提示: 小米需开「USB 调试(安全设置)」, OPPO/一加需开「禁止权限监控」. 执行后点击下方「刷新监听连接」立即生效 (部分机型重启后需重授).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.inkFaint,
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SecondaryActionButton(
+                                text = "刷新监听连接",
+                                icon = Icons.Outlined.Refresh,
+                                onClick = onRefreshBinding,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SecondaryActionButton(
+                                text = "增强型通知设置",
+                                onClick = onOpenEnhancedSettings,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1515,7 +1755,7 @@ private fun SettingsTabContent(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "Fy1OTP Android 端仅监听实时到达短信广播, 不读取历史短信数据库、通讯录或通话记录; 验证码与待重试队列仅驻留进程内存 (最长 300 秒自动销毁), 关闭开关或解除绑定时立即清空.",
+            text = "Fy1OTP Android 端默认仅监听实时短信广播, 可选通知兜底仅过滤系统信息应用通知, 绝不读取历史短信库、聊天软件、通讯录或通话记录; 验证码与待重试队列仅驻留进程内存 (按短信正文有效期自动倒计时), 关闭开关或解除绑定时立即清空.",
             style = MaterialTheme.typography.bodySmall,
             color = p.inkMuted,
         )

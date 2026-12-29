@@ -35,6 +35,7 @@ const CONTEXT_MENU_FILL_ID = 'fy1otp-fill-focused';
 const OFFSCREEN_PATH = 'offscreen.html';
 
 const syncState = new OTPSyncState();
+const autoCopiedOtpIds = new Set<string>();
 let cachedSettings: ExtensionSettings | null = null;
 let restSnapshotAbort: AbortController | null = null;
 let settingsWriteQueue: Promise<unknown> = Promise.resolve();
@@ -216,9 +217,16 @@ const wsClient = new Fy1WSClient({
         res.newOtp &&
         !res.newOtp.simulated &&
         !res.newOtp.usedAt &&
-        Date.now() < Date.parse(res.newOtp.expiresAt)
+        Date.now() < Date.parse(res.newOtp.expiresAt) &&
+        !autoCopiedOtpIds.has(res.newOtp.id)
       ) {
+        const freshId = res.newOtp.id;
         const freshCode = res.newOtp.code;
+        autoCopiedOtpIds.add(freshId);
+        if (autoCopiedOtpIds.size > 128) {
+          const first = autoCopiedOtpIds.values().next().value;
+          if (first) autoCopiedOtpIds.delete(first);
+        }
         void getSettingsCached().then((settings) => {
           if (settings.autoCopyNewOtp && freshCode) {
             void copyTextViaOffscreen(freshCode).then((ok) => {

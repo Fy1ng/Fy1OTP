@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Process
 import android.provider.Settings
 
 data class OemComponentTarget(
@@ -80,9 +81,9 @@ object RomGuide {
                         OemComponentTarget("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"),
                     ),
                     smsTips = listOf(
-                        "若部分验证码(含大平台/金融/账单类)收不到且未出现在动态中: 打开系统「信息 -> 设置 -> 隐私保护」, 关闭「验证码安全保护」和「财务信息保护」开关.",
+                        "如需走零通知权限的标准短信广播: 打开系统「信息 -> 设置」, 关闭「智慧信息服务」「免费网络信息」「隐私保护 -> 验证码安全保护 / 财务信息保护」及「5G 消息」.",
+                        "如需保留「智慧信息服务」卡片短信或 5G 消息: 可开启下方「系统信息通知兜底」开关并授予通知使用权.",
                         "如仍个别拦截, 可在系统「信息 -> 设置」中检查「骚扰拦截规则」.",
-                        rcsTip,
                     ),
                 )
             }
@@ -184,6 +185,91 @@ object RomGuide {
             context.startActivity(fallback)
         } catch (_: Exception) {
         }
+        return false
+    }
+
+    /**
+     * Builds exact single-app sensitive-notification allow commands for both mobile-only Shizuku shell
+     * and PC ADB, using the active OS userId and packageName dynamically.
+     */
+    fun buildSensitiveNotificationUnlockCommands(
+        packageName: String,
+        userId: Int = currentUserId(),
+    ): Pair<String, String> {
+        val localCmd = "cmd appops set --user $userId $packageName RECEIVE_SENSITIVE_NOTIFICATIONS allow"
+        val adbCmd = "adb shell $localCmd"
+        return localCmd to adbCmd
+    }
+
+    private fun currentUserId(): Int {
+        return try {
+            Process.myUid() / 100_000
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    fun openNotificationListenerSettings(context: Context): Boolean {
+        val candidates = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                add(
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).apply {
+                        putExtra(
+                            Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                            com.fy1ng.fy1otp.service.SmsNotificationListenerService
+                                .componentName(context)
+                                .flattenToString(),
+                        )
+                    }
+                )
+            }
+            add(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            add(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                }
+            )
+        }
+        for (intent in candidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        return false
+    }
+
+    /**
+     * Safely attempts to open Android's Enhanced Notifications / Notification Assistant settings page,
+     * falling back cleanly to Notification Listener or App Notification settings if OEM ROM removed it.
+     */
+    fun openEnhancedNotificationsOrSettings(context: Context): Boolean {
+        val directTargets = listOf(
+            Intent("android.settings.NOTIFICATION_ASSISTANT_SETTINGS"),
+            Intent().setComponent(
+                ComponentName(
+                    "com.android.settings",
+                    "com.android.settings.Settings\$NotificationAssistantSettingsActivity",
+                )
+            ),
+            Intent().setComponent(
+                ComponentName(
+                    "com.android.settings",
+                    "com.android.settings.notification.ConfigureNotificationSettings",
+                )
+            ),
+        )
+        for (intent in directTargets) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        openNotificationListenerSettings(context)
         return false
     }
 }

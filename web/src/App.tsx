@@ -62,6 +62,12 @@ function stateLabel(st?: WorkerState, mode?: string): { text: string; cls: strin
 
 function formatRemaining(expiresAtISO: string, nowMs: number): string {
   const diffSec = Math.max(0, Math.floor((Date.parse(expiresAtISO) - nowMs) / 1000));
+  if (diffSec >= 3600) {
+    const h = Math.floor(diffSec / 3600);
+    const m = Math.floor((diffSec % 3600) / 60);
+    const s = diffSec % 60;
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
   const m = Math.floor(diffSec / 60);
   const s = diffSec % 60;
   return `${m}:${String(s).padStart(2, '0')}`;
@@ -1979,7 +1985,7 @@ export function App() {
                     </span>
                   </div>
                   <div className="field">
-                    <label htmlFor="set-ttl">验证码内存有效期 (60~900 秒)</label>
+                    <label htmlFor="set-ttl">默认验证码有效期 (正文未注明时生效, 60~900 秒)</label>
                     <input
                       id="set-ttl"
                       type="number"

@@ -762,6 +762,7 @@ type smsIngestPayload struct {
 	Issuer     string `json:"issuer"`
 	Redacted   bool   `json:"redacted"`
 	AgeSeconds int    `json:"ageSeconds"`
+	TTLSeconds int    `json:"ttlSeconds,omitempty"`
 	ReceivedAt string `json:"receivedAt"`
 }
 
@@ -835,6 +836,7 @@ func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request) {
 		DomainHints: res.DomainHints,
 		Sender:      p.Sender,
 		Snippet:     res.Snippet,
+		TTLSeconds:  res.TTLSeconds,
 		Simulated:   true,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -887,6 +889,7 @@ func (s *Server) processSMSIngest(w http.ResponseWriter, p smsIngestPayload, sim
 	issuer := strings.TrimSpace(p.Issuer)
 	var domainHints []string
 	snippet := ""
+	ttlSeconds := 0
 
 	if !p.Redacted {
 		ext := otp.Extract(otp.ExtractInput{
@@ -901,10 +904,16 @@ func (s *Server) processSMSIngest(w http.ResponseWriter, p smsIngestPayload, sim
 			}
 			domainHints = ext.DomainHints
 			snippet = ext.Snippet
+			ttlSeconds = ext.TTLSeconds
 		} else if !otp.ValidateClientCode(code) {
 			writeJSON(w, http.StatusOK, map[string]any{"accepted": false, "reason": "no_otp_detected"})
 			return
 		}
+		if ttlSeconds == 0 && p.TTLSeconds >= otp.MinParsedTTLSeconds {
+			ttlSeconds = p.TTLSeconds
+		}
+	} else if p.TTLSeconds >= otp.MinParsedTTLSeconds {
+		ttlSeconds = p.TTLSeconds
 	}
 
 	sourceLabel := strings.TrimSpace(p.DeviceName)
@@ -928,6 +937,7 @@ func (s *Server) processSMSIngest(w http.ResponseWriter, p smsIngestPayload, sim
 		Simulated:       simulated,
 		SourceTimestamp: srcTS,
 		AgeSeconds:      p.AgeSeconds,
+		TTLSeconds:      ttlSeconds,
 	})
 	if res.Accepted && deviceID != "webhook" && strings.TrimSpace(p.DeviceName) != "" {
 		s.recordDeviceActivity(deviceID, strings.TrimSpace(p.DeviceName), false)
@@ -945,7 +955,7 @@ func (s *Server) ingestAndBroadcast(req otp.IngestRequest) otp.AddResult {
 	var res otp.AddResult
 	seq := s.hub.Publish(func() (hub.Event, bool) {
 		res = s.otpStore.Add(req)
-		if res.Accepted && !res.Duplicate {
+		if res.Accepted && (!res.Duplicate || res.Upgraded) {
 			return hub.Event{
 				Type: "otp.new",
 				Data: res.Entry,

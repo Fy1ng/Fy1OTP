@@ -31,6 +31,7 @@ enum class ThemeMode(val storageKey: String, val label: String) {
 
 data class AppPreferences(
     val monitoringEnabled: Boolean = false,
+    val notificationFallbackEnabled: Boolean = false,
     val autoStartOnBoot: Boolean = true,
     val redactedMode: Boolean = false,
     val deviceId: String = "",
@@ -149,6 +150,7 @@ class AndroidFileStorageBackend(context: Context) : CredentialStorageBackend {
         val deviceName = rawName.ifEmpty { AppPreferences.defaultDeviceName() }
         return AppPreferences(
             monitoringEnabled = prefs.getBoolean("monitoring_enabled", false),
+            notificationFallbackEnabled = prefs.getBoolean("notification_fallback_enabled", false),
             autoStartOnBoot = prefs.getBoolean("auto_start_boot", true),
             redactedMode = prefs.getBoolean("redacted_mode", false),
             deviceId = deviceId,
@@ -163,6 +165,7 @@ class AndroidFileStorageBackend(context: Context) : CredentialStorageBackend {
     override fun savePreferences(prefs: AppPreferences) {
         this.prefs.edit()
             .putBoolean("monitoring_enabled", prefs.monitoringEnabled)
+            .putBoolean("notification_fallback_enabled", prefs.notificationFallbackEnabled)
             .putBoolean("auto_start_boot", prefs.autoStartOnBoot)
             .putBoolean("redacted_mode", prefs.redactedMode)
             .putString("device_id", prefs.deviceId)

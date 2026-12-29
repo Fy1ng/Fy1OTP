@@ -26,6 +26,7 @@ type ExtractResult struct {
 	Issuer           string
 	DomainHints      []string
 	Snippet          string
+	TTLSeconds       int // 0 when no explicit validity duration was parsed
 	Found            bool
 	AutoMarkEligible bool // true only when unambiguous OTP verification context is confirmed
 }
@@ -352,6 +353,15 @@ func extractFromBody(in ExtractInput, plain, allRepresentations string) ExtractR
 	}
 
 	issuer, hints := ExtractIssuerAndDomains(in, combined)
+	resolveTTL := func() int {
+		if sec := ExtractTTLSeconds(combined); sec > 0 {
+			return sec
+		}
+		if allRepresentations != combined {
+			return ExtractTTLSeconds(allRepresentations)
+		}
+		return 0
+	}
 
 	// 1. Check subject first if it contains a clear direct match.
 	if in.Subject != "" {
@@ -361,6 +371,7 @@ func extractFromBody(in ExtractInput, plain, allRepresentations string) ExtractR
 				Issuer:           issuer,
 				DomainHints:      hints,
 				Snippet:          makeSnippet(in.Subject, plain),
+				TTLSeconds:       resolveTTL(),
 				Found:            true,
 				AutoMarkEligible: isAutoMarkEligible(allRepresentations, in.Subject, code, strong),
 			}
@@ -374,6 +385,7 @@ func extractFromBody(in ExtractInput, plain, allRepresentations string) ExtractR
 			Issuer:           issuer,
 			DomainHints:      hints,
 			Snippet:          makeSnippet(in.Subject, plain),
+			TTLSeconds:       resolveTTL(),
 			Found:            true,
 			AutoMarkEligible: isAutoMarkEligible(allRepresentations, combined, code, strong),
 		}
@@ -389,6 +401,7 @@ func extractFromBody(in ExtractInput, plain, allRepresentations string) ExtractR
 			Issuer:           issuer,
 			DomainHints:      hints,
 			Snippet:          makeSnippet(in.Subject, plain),
+			TTLSeconds:       resolveTTL(),
 			Found:            true,
 			AutoMarkEligible: isAutoMarkEligible(allRepresentations, combined, code, false),
 		}

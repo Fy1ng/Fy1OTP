@@ -1191,9 +1191,15 @@ func (w *Worker) syncTargetMailbox(
 
 	now := time.Now()
 	ttl := w.mgr.otpStore.TTL()
-	catchupWindow := ttl
-	if isStartup && catchupWindow > maxStartupCatchupDur {
-		catchupWindow = maxStartupCatchupDur
+	// On startup keep the tight catchup cap so historical inbox messages are never flooded;
+	// during live delta sync allow up to MaxParsedTTLSeconds before parsing so emails with explicit
+	// longer validity (e.g. "valid for 30 minutes") survive reconnects; Store.Add enforces exact effectiveTTL.
+	catchupWindow := time.Duration(otp.MaxParsedTTLSeconds) * time.Second
+	if isStartup {
+		catchupWindow = ttl
+		if catchupWindow > maxStartupCatchupDur {
+			catchupWindow = maxStartupCatchupDur
+		}
 	}
 
 	type freshItem struct {
@@ -1372,6 +1378,7 @@ func (w *Worker) ingestRawEmail(
 		FromSpam:        isSpam,
 		SourceTimestamp: srcTime,
 		AgeSeconds:      ageSec,
+		TTLSeconds:      res.TTLSeconds,
 		MailRef:         mailRef,
 	})
 

@@ -22,6 +22,7 @@ import com.fy1ng.fy1otp.core.RomGuide
 import com.fy1ng.fy1otp.core.RomTroubleshootingGuide
 import com.fy1ng.fy1otp.core.SmsIngestRequest
 import com.fy1ng.fy1otp.core.ThemeMode
+import com.fy1ng.fy1otp.service.SmsNotificationListenerService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -58,6 +59,7 @@ data class SystemPermissionSnapshot(
     val receiveSmsGranted: Boolean = false,
     val notificationsGranted: Boolean = true,
     val ignoringBatteryOptimizations: Boolean = false,
+    val notificationListenerGranted: Boolean = false,
 )
 
 /**
@@ -216,7 +218,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val prefs = container.credentialStore.preferences.value
-            if (prefs.monitoringEnabled && initialCred != null && Fy1OtpApp.hasReceiveSmsPermission(appContext)) {
+            if (prefs.monitoringEnabled && initialCred != null && Fy1OtpApp.hasAnyActiveCapturePermission(appContext, prefs)) {
                 Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = true)
             }
         }
@@ -229,13 +231,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (_: Exception) {
             false
         }
+        val listenerGranted = Fy1OtpApp.hasNotificationListenerAccess(appContext)
         val snap = SystemPermissionSnapshot(
             receiveSmsGranted = Fy1OtpApp.hasReceiveSmsPermission(appContext),
             notificationsGranted = Fy1OtpApp.hasNotificationPermission(appContext),
             ignoringBatteryOptimizations = ignoringBattery,
+            notificationListenerGranted = listenerGranted,
         )
         _uiState.update { it.copy(permissions = snap) }
-        container?.relayEngine?.refreshBaselineState()
+        val c = container
+        if (c != null) {
+            val prefs = c.credentialStore.preferences.value
+            if (prefs.monitoringEnabled &&
+                prefs.notificationFallbackEnabled &&
+                listenerGranted &&
+                c.credentialStore.credentials.value != null
+            ) {
+                SmsNotificationListenerService.requestRebindSafely(appContext)
+            }
+            c.relayEngine.refreshBaselineState()
+        }
     }
 
     fun selectTab(tab: NavTab) {
@@ -276,7 +291,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return
             }
-            if (!Fy1OtpApp.hasReceiveSmsPermission(appContext)) {
+            val curPrefs = c.credentialStore.preferences.value
+            if (!Fy1OtpApp.hasAnyActiveCapturePermission(appContext, curPrefs)) {
                 onNeedSmsPermission()
                 return
             }
@@ -358,8 +374,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
 
                         refreshPermissions()
-                        val smsGranted = Fy1OtpApp.hasReceiveSmsPermission(appContext)
-                        if (smsGranted) {
+                        val curPrefs = c.credentialStore.preferences.value
+                        val captureReady = Fy1OtpApp.hasAnyActiveCapturePermission(appContext, curPrefs)
+                        if (captureReady) {
                             c.credentialStore.updatePreferences { it.copy(monitoringEnabled = true) }
                             Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = true)
                         } else {
@@ -373,7 +390,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 draft = DraftConnectionState(url = outcome.credentials.origin),
                                 notice = InlineNotice(
                                     BannerTone.SUCCESS,
-                                    if (smsGranted) {
+                                    if (captureReady) {
                                         "配对成功 (${outcome.credentials.origin}, ${outcome.latencyMs}ms), 短信实时转发已开启"
                                     } else {
                                         "已成功配对 ${outcome.credentials.origin}, 请继续授予短信接收权限以启动监听"
@@ -592,8 +609,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 refreshPermissions()
-                val smsGranted = Fy1OtpApp.hasReceiveSmsPermission(appContext)
-                if (smsGranted && c.credentialStore.preferences.value.monitoringEnabled) {
+                val curPrefs = c.credentialStore.preferences.value
+                if (Fy1OtpApp.hasAnyActiveCapturePermission(appContext, curPrefs) && curPrefs.monitoringEnabled) {
                     Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = true)
                 } else {
                     c.relayEngine.refreshBaselineState()
@@ -686,6 +703,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 issuer = ext.issuer,
                 redacted = prefs.redactedMode,
                 ageSeconds = 0,
+                ttlSeconds = ext.ttlSeconds,
                 receivedAt = DateTimeFormatter.ISO_INSTANT.format(Instant.now()),
             )
 
@@ -773,6 +791,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAutoStartOnBoot(enabled: Boolean) {
         container?.credentialStore?.updatePreferences { it.copy(autoStartOnBoot = enabled) }
+    }
+
+    fun setNotificationFallbackEnabled(enabled: Boolean) {
+        val c = container ?: return
+        val next = c.credentialStore.updatePreferences { it.copy(notificationFallbackEnabled = enabled) }
+        refreshPermissions()
+        val hasAccess = Fy1OtpApp.hasNotificationListenerAccess(appContext)
+        if (!enabled) {
+            c.relayEngine.clearNotificationRedactionAlert()
+            if (next.monitoringEnabled && !Fy1OtpApp.hasReceiveSmsPermission(appContext)) {
+                c.credentialStore.updatePreferences { it.copy(monitoringEnabled = false) }
+                Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = false)
+            }
+            return
+        }
+        if (hasAccess) {
+            SmsNotificationListenerService.requestRebindSafely(appContext)
+            if (c.credentialStore.credentials.value != null && next.monitoringEnabled) {
+                Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = true)
+            }
+            _uiState.update {
+                it.copy(
+                    notice = InlineNotice(
+                        BannerTone.SUCCESS,
+                        "已开启系统信息通知兜底 (仅读取系统信息应用通知, 自动去重)"
+                    )
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    notice = InlineNotice(
+                        BannerTone.INFO,
+                        "请点击「前往开启通知使用权」为 Fy1OTP 授权后即可生效"
+                    )
+                )
+            }
+        }
+    }
+
+    fun refreshNotificationListenerBinding() {
+        refreshPermissions()
+        val granted = Fy1OtpApp.hasNotificationListenerAccess(appContext)
+        if (!granted) {
+            _uiState.update {
+                it.copy(notice = InlineNotice(BannerTone.WARN, "尚未授予系统通知使用权, 请先前往系统设置开启"))
+            }
+            return
+        }
+        val c = container
+        c?.relayEngine?.clearNotificationRedactionAlert()
+        // Run unbind -> delay -> finally { requestRebind } on process-scoped appScope (never viewModelScope!)
+        // so exiting the UI mid-refresh can NEVER leave the listener stranded in mSnoozing.
+        if (c != null) {
+            c.appScope.launch {
+                val rebound = SmsNotificationListenerService.forceRebindForTrustRefresh(appContext)
+                _uiState.update {
+                    it.copy(
+                        notice = InlineNotice(
+                            if (rebound) BannerTone.SUCCESS else BannerTone.INFO,
+                            if (rebound) {
+                                "已强制重置并重新绑定通知监听连接; 如已通过 Shizuku / ADB 授权, 请重发一条测试验证码验证"
+                            } else {
+                                "请重发一条验证码验证, 若仍被系统隐藏请重启手机后生效"
+                            }
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissNotificationRedactionAlert() {
+        container?.relayEngine?.clearNotificationRedactionAlert()
     }
 
     fun setOemAutostartConfirmed(confirmed: Boolean) {

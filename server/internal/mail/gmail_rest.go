@@ -602,9 +602,14 @@ func (w *Worker) fetchAndProcessGmailMsg(ctx context.Context, httpClient *http.C
 
 	now := time.Now()
 	ttl := w.mgr.otpStore.TTL()
-	catchupWindow := ttl
-	if isStartup && catchupWindow > maxStartupCatchupDur {
-		catchupWindow = maxStartupCatchupDur
+	// On startup keep the tight catchup cap; during live delta sync allow up to MaxParsedTTLSeconds
+	// before body extraction so long-validity OTP emails (e.g. 30 min) are not dropped before TTL parsing.
+	catchupWindow := time.Duration(otp.MaxParsedTTLSeconds) * time.Second
+	if isStartup {
+		catchupWindow = ttl
+		if catchupWindow > maxStartupCatchupDur {
+			catchupWindow = maxStartupCatchupDur
+		}
 	}
 
 	var internalDate time.Time
@@ -676,6 +681,7 @@ func (w *Worker) fetchAndProcessGmailMsg(ctx context.Context, httpClient *http.C
 		FromSpam:        isSpam,
 		SourceTimestamp: srcTime,
 		AgeSeconds:      ageSec,
+		TTLSeconds:      res.TTLSeconds,
 		MailRef:         mailRef,
 	})
 

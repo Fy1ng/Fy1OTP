@@ -49,6 +49,7 @@ type Entry struct {
 	MatchConfidence string     `json:"matchConfidence,omitempty"` // "high" | "medium" | "none"
 	MatchScore      int        `json:"matchScore,omitempty"`
 	MailRef         *MailRef   `json:"-"`
+	effectiveTTL    time.Duration
 }
 
 // IngestRequest is the normalized input to Store.Add.
@@ -66,6 +67,7 @@ type IngestRequest struct {
 	FromSpam        bool
 	SourceTimestamp *time.Time
 	AgeSeconds      int // monotonic age reported by device or mail server date delta
+	TTLSeconds      int // optional per-OTP validity parsed from SMS/email body (0 -> use Store default TTL)
 	MailRef         *MailRef
 }
 
@@ -75,6 +77,7 @@ type AddResult struct {
 	Seq       uint64
 	Accepted  bool
 	Duplicate bool
+	Upgraded  bool // true when a duplicate short-window SMS enriched an existing entry in place
 	Reason    string
 }
 
@@ -197,14 +200,26 @@ func (s *Store) Add(req IngestRequest) AddResult {
 	now := s.now().UTC()
 	s.evictLocked(now)
 
+	// Resolve per-OTP effective TTL: honor explicitly parsed validity when present, else server default TTL.
+	effectiveTTL := s.ttl
+	if parsedSec, ok := ClampParsedTTL(req.TTLSeconds); ok {
+		effectiveTTL = time.Duration(parsedSec) * time.Second
+	}
+
 	// Clamp monotonic age to prevent skewed clocks from extending TTL.
 	age := time.Duration(req.AgeSeconds) * time.Second
 	if age < 0 {
 		age = 0
 	}
-	if age >= s.ttl {
+	if age >= effectiveTTL {
 		return AddResult{Accepted: false, Reason: "expired", Seq: s.seq}
 	}
+
+	tbDur := effectiveTTL
+	if tbDur < 10*time.Minute {
+		tbDur = 10 * time.Minute
+	}
+	candidateExpiresAt := now.Add(effectiveTTL - age)
 
 	if req.DedupeKey != "" {
 		if tb, exists := s.tombstones[req.DedupeKey]; exists && now.Before(tb.expiresAt) {
@@ -218,31 +233,79 @@ func (s *Store) Add(req IngestRequest) AddResult {
 		}
 	}
 
-	// Short-window semantic merge applies to SMS/simulated pushes (e.g. dual-SIM or retry without messageId),
-	// NOT to real email messages, which carry exact mailbox/UID/messageID identity and independent MailRef.
+	// Short-window semantic merge applies to SMS/simulated pushes (e.g. dual-SIM, retry without messageId,
+	// or notification-fallback followed by full SMS broadcast), NOT to real email messages which carry
+	// exact mailbox/UID/messageID identity and independent MailRef.
 	if req.Channel != "email" || req.Simulated {
-		normIssuer := strings.ToLower(strings.TrimSpace(req.Issuer))
-		for _, it := range s.items {
-			if it.Code == req.Code && it.Channel == req.Channel &&
+		cleanCode := strings.TrimSpace(req.Code)
+		cleanIssuer := strings.TrimSpace(req.Issuer)
+		cleanSource := strings.TrimSpace(req.SourceLabel)
+		for i := range s.items {
+			it := &s.items[i]
+			if it.Code == cleanCode && it.Channel == req.Channel &&
 				it.Simulated == req.Simulated &&
-				strings.ToLower(strings.TrimSpace(it.Issuer)) == normIssuer &&
-				now.Sub(it.ReceivedAt) <= 30*time.Second {
-				if req.DedupeKey != "" {
-					tbDur := s.ttl
-					if tbDur < 10*time.Minute {
-						tbDur = 10 * time.Minute
-					}
-					s.tombstones[req.DedupeKey] = tombstone{
-						entryID:   it.ID,
-						expiresAt: now.Add(tbDur),
+				now.Sub(it.ReceivedAt) <= 30*time.Second &&
+				issuersCompatibleForMerge(it.Issuer, cleanIssuer) {
+				upgraded := false
+				if effectiveTTL > it.effectiveTTL && candidateExpiresAt.After(it.ExpiresAt) {
+					it.effectiveTTL = effectiveTTL
+					it.ExpiresAt = candidateExpiresAt
+					upgraded = true
+				}
+				if !isRichBrandIssuer(it.Issuer) && isRichBrandIssuer(cleanIssuer) {
+					it.Issuer = cleanIssuer
+					upgraded = true
+				}
+				if (!strings.Contains(it.SourceLabel, "(SIM") && strings.Contains(cleanSource, "(SIM")) ||
+					(it.SourceLabel == "" && cleanSource != "") {
+					it.SourceLabel = cleanSource
+					upgraded = true
+				}
+				if len(req.DomainHints) > 0 {
+					mergedHints, hintsChanged := mergeUniqueStrings(it.DomainHints, req.DomainHints)
+					if hintsChanged {
+						it.DomainHints = mergedHints
+						upgraded = true
 					}
 				}
-				return AddResult{Entry: cloneEntry(it), Seq: s.seq, Accepted: true, Duplicate: true}
+				if !it.Redacted && !req.Redacted && len(req.Snippet) > len(it.Snippet) {
+					it.Snippet = req.Snippet
+					upgraded = true
+				}
+
+				tbExp := now.Add(tbDur)
+				if it.ExpiresAt.After(tbExp) {
+					tbExp = it.ExpiresAt
+				}
+				if req.DedupeKey != "" {
+					s.tombstones[req.DedupeKey] = tombstone{
+						entryID:   it.ID,
+						expiresAt: tbExp,
+					}
+				}
+				if it.DedupeKey != "" {
+					if prev, ok := s.tombstones[it.DedupeKey]; !ok || tbExp.After(prev.expiresAt) {
+						s.tombstones[it.DedupeKey] = tombstone{
+							entryID:   it.ID,
+							expiresAt: tbExp,
+						}
+					}
+				}
+				if upgraded {
+					s.seq++
+				}
+				return AddResult{
+					Entry:     cloneEntry(*it),
+					Seq:       s.seq,
+					Accepted:  true,
+					Duplicate: true,
+					Upgraded:  upgraded,
+				}
 			}
 		}
 	}
 
-	expiresAt := now.Add(s.ttl - age)
+	expiresAt := candidateExpiresAt
 	snippet := req.Snippet
 	if req.Redacted {
 		snippet = ""
@@ -273,6 +336,7 @@ func (s *Store) Add(req IngestRequest) AddResult {
 		ExpiresAt:       expiresAt,
 		UsedAt:          nil,
 		MailRef:         mailRefCopy,
+		effectiveTTL:    effectiveTTL,
 	}
 
 	s.items = append(s.items, entry)
@@ -282,10 +346,6 @@ func (s *Store) Add(req IngestRequest) AddResult {
 	}
 
 	if req.DedupeKey != "" {
-		tbDur := s.ttl
-		if tbDur < 10*time.Minute {
-			tbDur = 10 * time.Minute
-		}
 		s.tombstones[req.DedupeKey] = tombstone{
 			entryID:   entry.ID,
 			expiresAt: now.Add(tbDur),
@@ -454,4 +514,63 @@ func newID() string {
 	var b [10]byte
 	_, _ = rand.Read(b[:])
 	return "otp_" + hex.EncodeToString(b[:])
+}
+
+var genericSMSIssuerPlaceholders = map[string]bool{
+	"信息": true, "短信": true, "短消息": true, "验证消息": true, "验证码": true,
+	"服务信息": true, "服务通知": true, "系统信息": true, "通知信息": true, "手机短信": true,
+	"messages": true, "messaging": true, "sms": true, "message": true, "verification": true,
+}
+
+func isRichBrandIssuer(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if genericSMSIssuerPlaceholders[strings.ToLower(s)] {
+		return false
+	}
+	digitsOnly := true
+	for _, r := range s {
+		if (r >= '0' && r <= '9') || r == '+' || r == '-' || r == ' ' {
+			continue
+		}
+		digitsOnly = false
+		break
+	}
+	return !digitsOnly
+}
+
+func issuersCompatibleForMerge(existing, incoming string) bool {
+	a := strings.ToLower(strings.TrimSpace(existing))
+	b := strings.ToLower(strings.TrimSpace(incoming))
+	if a == b {
+		return true
+	}
+	if !isRichBrandIssuer(existing) || !isRichBrandIssuer(incoming) {
+		return true
+	}
+	return strings.Contains(a, b) || strings.Contains(b, a)
+}
+
+func mergeUniqueStrings(existing, incoming []string) ([]string, bool) {
+	seen := make(map[string]bool, len(existing)+len(incoming))
+	out := make([]string, 0, len(existing)+len(incoming))
+	for _, s := range existing {
+		low := strings.ToLower(strings.TrimSpace(s))
+		if low != "" && !seen[low] {
+			seen[low] = true
+			out = append(out, s)
+		}
+	}
+	changed := false
+	for _, s := range incoming {
+		low := strings.ToLower(strings.TrimSpace(s))
+		if low != "" && !seen[low] {
+			seen[low] = true
+			out = append(out, s)
+			changed = true
+		}
+	}
+	return out, changed
 }

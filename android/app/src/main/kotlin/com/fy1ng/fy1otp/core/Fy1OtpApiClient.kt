@@ -105,6 +105,7 @@ data class SmsIngestRequest(
     val issuer: String,
     val redacted: Boolean,
     val ageSeconds: Int,
+    val ttlSeconds: Int? = null,
     val receivedAt: String,
 )
 

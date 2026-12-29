@@ -611,6 +611,12 @@ function svgSliders(): SVGSVGElement {
 
 function formatRemaining(expiresAt: string): string {
   const sec = Math.max(0, Math.floor((Date.parse(expiresAt) - Date.now()) / 1000));
+  if (sec >= 3600) {
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${m}:${String(s).padStart(2, '0')}`;

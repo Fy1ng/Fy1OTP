@@ -5,6 +5,7 @@ data class OtpExtractResult(
     val outboundEligible: Boolean,
     val code: String = "",
     val issuer: String = "",
+    val ttlSeconds: Int? = null,
 )
 
 /**
@@ -123,12 +124,62 @@ object OtpExtractor {
         "验证代码", "安全代码", "确认代码", "一次性代码", "認證碼", "驗證碼", "驗證代碼",
         "verification", "passcode", "otp", "2fa", "code", "pin", "token", "password"
     )
+    private val genericSmsTitles = setOf(
+        "信息", "短信", "短消息", "验证消息", "验证码", "服务信息", "服务通知",
+        "系统信息", "通知信息", "手机短信", "messages", "messaging", "sms", "message", "verification"
+    )
 
-    fun extractSms(sender: String, body: String): OtpExtractResult {
+    const val MIN_PARSED_TTL_SECONDS = 30
+    const val MAX_PARSED_TTL_SECONDS = 86400
+
+    private val reTtlClauseSplit = Regex("""[。！？!?；;，,\r\n]+""")
+    private val ttlDisqualifiers = listOf(
+        "最多", "上限", "次数", "次數", "限发", "限發", "限制",
+        "重发", "重發", "重新获取", "重新獲取", "重新发送", "重新發送", "再次获取", "再次獲取",
+        "客服", "致电", "致電", "拨打", "撥打", "冻结", "凍結", "挂失", "掛失",
+        "会员", "會員", "体验", "體驗", "跳转", "跳轉",
+        "resend", "re-send", "request another", "request a new", "requesting another", "requesting a new",
+        "try again", "wait ", "maximum", "at most", "contact support", "call us", "freeze",
+        "redirect", "membership", "trial"
+    )
+    private val reTtlCompoundCn = Regex(
+        """(\d{1,2}|[一二两兩三四五六七八九十]+)\s*(?:个|個)?\s*(?:小时|小時|時|時間|hr|hrs|hour|hours)\s*(?:零|又)?\s*(\d{1,2}|[一二两兩三四五六七八九十]+)\s*(?:分钟|分鐘|分|min|mins|minute|minutes)"""
+    )
+    private val reTtlCompoundEn = Regex(
+        """(?i)\b(\d{1,2}|an|a|one|two|three)\s*(?:hours?|hrs?)\s*(?:and\s+)?(\d{1,2})\s*(?:minutes?|mins?)\b"""
+    )
+    private val reTtlHalfHourCn = Regex(
+        """(?:(?:有效期|有效时间|有效時間|有效期限|有効期限)\s*(?:(?:为|是|為|は)\s*)?(?:[:：]\s*)?半\s*(?:个|個)?\s*(?:小时|小時|時間)|半\s*(?:个|個)?\s*(?:小时|小時|時間)\s*(?:内|內|以内|以內|間)?\s*(?:有效|输入|輸入|使用|验证|驗證|完成|失效|过期|過期|有効|入力))"""
+    )
+    private val reTtlPrefixCn = Regex(
+        """(?:有效期|有效时间|有效時間|有效期限|有効期限)\s*(?:(?:为|是|為|は)\s*)?(?:[:：]\s*)?(\d{1,5}|[一二两兩三四五六七八九十]+)\s*(?:个|個)?\s*(小时|小時|時間|分钟|分鐘|分間|分|秒钟|秒鐘|秒)"""
+    )
+    private val reTtlSuffixCn = Regex(
+        """(\d{1,5}|[一二两兩三四五六七八九十]+)\s*(?:个|個)?\s*(小时|小時|時間|分钟|分鐘|分間|分|秒钟|秒鐘|秒)\s*(?:(?:内|內|以内|以內|間)\s*(?:有效|输入|輸入|使用|验证|驗證|完成|有効|入力)|(?:后|後)\s*(?:失效|过期|過期)|有效|有効)"""
+    )
+    private val reTtlHalfHourEn = Regex(
+        """(?i)\b(?:valid(?:\s+only)?\s+for|expires?\s+(?:in|after)|good\s+for|active\s+for|usable\s+for|within(?:\s+the\s+next)?)\s+(?:about\s+|approximately\s+)?half\s+(?:an\s+)?hour\b"""
+    )
+    private val reTtlPrefixEn = Regex(
+        """(?i)\b(?:valid(?:\s+only)?\s+for|expires?\s+(?:in|after)|good\s+for|active\s+for|usable\s+for|within(?:\s+the\s+next)?)\s+(?:up\s+to\s+|about\s+|approximately\s+)?(\d{1,5}|an|a|one|two|three|five|ten|fifteen|twenty|thirty)\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)\b"""
+    )
+    private val reTtlSuffixEn = Regex(
+        """(?i)\b(\d{1,5}|an|a|one|two|three|five|ten|fifteen|twenty|thirty)\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)\s+(?:validity|before\s+(?:it\s+|this\s+code\s+)?expir(?:es|ing))\b"""
+    )
+    private val reTtlHasValidityAnchor = Regex(
+        """(?i)(?:有效期|有效时间|有效時間|有效期限|有効期限|内有效|內有效|内输入|內輸入|内使用|內使用|内验证|內驗證|内完成|內完成|后失效|後失效|后过期|後過期|分間有効|時間有効|以内有効|valid(?:\s+only)?\s+for|expires?\s+(?:in|after)|good\s+for|active\s+for|usable\s+for|within(?:\s+the\s+next)?|validity|before\s+(?:it\s+|this\s+code\s+)?expir)"""
+    )
+
+    fun extractSms(
+        sender: String,
+        body: String,
+        allowSenderAsIssuer: Boolean = false,
+    ): OtpExtractResult {
         val plain = cleanInvisibleChars(body).trim()
         if (plain.isEmpty()) return OtpExtractResult(found = false, outboundEligible = false)
 
         val issuer = extractIssuer(sender, plain)
+        val parsedTtl = extractTtlSeconds(plain)
 
         val direct = matchDirect(plain)
         if (direct != null) {
@@ -138,7 +189,8 @@ object OtpExtractor {
                 found = true,
                 outboundEligible = eligible,
                 code = code,
-                issuer = sanitizeIssuer(issuer, sender, code),
+                issuer = sanitizeIssuer(issuer, sender, code, allowSenderAsIssuer),
+                ttlSeconds = parsedTtl,
             )
         }
 
@@ -153,11 +205,138 @@ object OtpExtractor {
                 found = true,
                 outboundEligible = eligible,
                 code = candidate,
-                issuer = sanitizeIssuer(issuer, sender, candidate),
+                issuer = sanitizeIssuer(issuer, sender, candidate, allowSenderAsIssuer),
+                ttlSeconds = parsedTtl,
             )
         }
 
         return OtpExtractResult(found = false, outboundEligible = false)
+    }
+
+    /**
+     * Parses an explicit OTP validity duration from SMS text (1:1 port of server/internal/otp/ttl.go).
+     * Returns null when no unambiguous duration is found or when < 30s (never clamps sub-30s up to 30s).
+     */
+    fun extractTtlSeconds(text: String): Int? {
+        val clean = normalizeTtlText(text)
+        if (clean.isEmpty()) return null
+
+        for (rawClause in reTtlClauseSplit.split(clean)) {
+            val clause = rawClause.trim()
+            if (clause.isEmpty() || hasTtlDisqualifier(clause)) continue
+            val sec = parseTtlFromClause(clause)
+            if (sec >= MIN_PARSED_TTL_SECONDS) {
+                return sec.coerceAtMost(MAX_PARSED_TTL_SECONDS)
+            }
+        }
+        return null
+    }
+
+    private fun normalizeTtlText(text: String): String {
+        val stripped = cleanInvisibleChars(text)
+        if (stripped.isEmpty()) return ""
+        val sb = StringBuilder(stripped.length)
+        for (ch in stripped) {
+            if (ch in '０'..'９') {
+                sb.append(('0'.code + (ch.code - '０'.code)).toChar())
+            } else {
+                sb.append(ch)
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    private fun hasTtlDisqualifier(clause: String): Boolean {
+        val lower = clause.lowercase()
+        return ttlDisqualifiers.any { kw -> containsKeyword(lower, kw) }
+    }
+
+    private fun parseTtlFromClause(clause: String): Int {
+        if (reTtlHasValidityAnchor.containsMatchIn(clause)) {
+            reTtlCompoundCn.find(clause)?.let { m ->
+                val h = parseNumberToken(m.groupValues[1])
+                val mins = parseNumberToken(m.groupValues[2])
+                if (h > 0 && mins in 0..59) return h * 3600 + mins * 60
+            }
+            reTtlCompoundEn.find(clause)?.let { m ->
+                val h = parseNumberToken(m.groupValues[1])
+                val mins = parseNumberToken(m.groupValues[2])
+                if (h > 0 && mins in 0..59) return h * 3600 + mins * 60
+            }
+        }
+        if (reTtlHalfHourCn.containsMatchIn(clause) || reTtlHalfHourEn.containsMatchIn(clause)) {
+            return 1800
+        }
+        reTtlPrefixCn.find(clause)?.let { m ->
+            val sec = durationToSeconds(parseNumberToken(m.groupValues[1]), m.groupValues[2])
+            if (sec >= MIN_PARSED_TTL_SECONDS) return sec
+        }
+        reTtlSuffixCn.find(clause)?.let { m ->
+            val sec = durationToSeconds(parseNumberToken(m.groupValues[1]), m.groupValues[2])
+            if (sec >= MIN_PARSED_TTL_SECONDS) return sec
+        }
+        reTtlPrefixEn.find(clause)?.let { m ->
+            val sec = durationToSeconds(parseNumberToken(m.groupValues[1]), m.groupValues[2])
+            if (sec >= MIN_PARSED_TTL_SECONDS) return sec
+        }
+        reTtlSuffixEn.find(clause)?.let { m ->
+            val sec = durationToSeconds(parseNumberToken(m.groupValues[1]), m.groupValues[2])
+            if (sec >= MIN_PARSED_TTL_SECONDS) return sec
+        }
+        return 0
+    }
+
+    private fun durationToSeconds(value: Int, rawUnit: String): Int {
+        if (value <= 0) return 0
+        val u = rawUnit.trim().lowercase()
+        return when {
+            u.startsWith("小时") || u.startsWith("小時") || u.startsWith("時間") ||
+                u.startsWith("hour") || u.startsWith("hr") ->
+                if (value > 72) MAX_PARSED_TTL_SECONDS + 1 else value * 3600
+            u.startsWith("分") || u.startsWith("min") ->
+                if (value > 2880) MAX_PARSED_TTL_SECONDS + 1 else value * 60
+            u.startsWith("秒") || u.startsWith("sec") -> value
+            else -> 0
+        }
+    }
+
+    private fun parseNumberToken(raw: String): Int {
+        val s = raw.trim().lowercase()
+        if (s.isEmpty()) return 0
+        s.toIntOrNull()?.let { return it }
+        return when (s) {
+            "a", "an", "one" -> 1
+            "two" -> 2
+            "three" -> 3
+            "five" -> 5
+            "ten" -> 10
+            "fifteen" -> 15
+            "twenty" -> 20
+            "thirty" -> 30
+            else -> parseSimpleChineseInt(s)
+        }
+    }
+
+    private fun parseSimpleChineseInt(s: String): Int {
+        val digits = mapOf(
+            '一' to 1, '二' to 2, '两' to 2, '兩' to 2, '三' to 3, '四' to 4,
+            '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9,
+        )
+        if (s.isEmpty() || s.length > 3) return 0
+        if (s.length == 1) {
+            return if (s[0] == '十') 10 else digits[s[0]] ?: 0
+        }
+        if (s.length == 2) {
+            if (s[0] == '十') return digits[s[1]]?.let { 10 + it } ?: 0
+            if (s[1] == '十') return digits[s[0]]?.let { it * 10 } ?: 0
+            return 0
+        }
+        if (s[1] == '十') {
+            val d1 = digits[s[0]] ?: return 0
+            val d2 = digits[s[2]] ?: return 0
+            return d1 * 10 + d2
+        }
+        return 0
     }
 
     fun extractIssuer(sender: String, body: String): String {
@@ -211,9 +390,16 @@ object OtpExtractor {
         return true
     }
 
-    private fun sanitizeIssuer(rawIssuer: String, sender: String, extractedCode: String): String {
+    private fun sanitizeIssuer(
+        rawIssuer: String,
+        sender: String,
+        extractedCode: String,
+        allowSenderAsIssuer: Boolean = false,
+    ): String {
         val clean = rawIssuer.trim()
-        if (clean.isNotEmpty() && clean != sender.trim() && isSafeBrandIssuer(clean, extractedCode)) {
+        if (clean.isEmpty()) return ""
+        if (genericSmsTitles.contains(clean.lowercase())) return ""
+        if ((allowSenderAsIssuer || clean != sender.trim()) && isSafeBrandIssuer(clean, extractedCode)) {
             return clean
         }
         return ""
