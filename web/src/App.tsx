@@ -4,11 +4,13 @@ import {
   Check,
   ChevronDown,
   Copy,
+  GripVertical,
   KeyRound,
   Mail,
   Plus,
   QrCode,
   RefreshCw,
+  Search,
   Send,
   Settings,
   ShieldCheck,
@@ -16,8 +18,17 @@ import {
   Trash2,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { APIError, api, humanizeConnectionError, wsURL } from './api';
+import {
+  buildAccountSubline,
+  collectPlatformCounts,
+  filterAndSortAccounts,
+  moveAccountIdByStep,
+  reorderAccountIds,
+  type AccountSortMode,
+} from './components/accountListUtils';
 import { BrandLogo } from './components/BrandLogo';
 import { CustomScrollArea } from './components/CustomScrollArea';
 import { CustomSelect } from './components/CustomSelect';
@@ -111,11 +122,36 @@ export function App() {
   const [unlockError, setUnlockError] = useState('');
   const [unlockBusy, setUnlockBusy] = useState(false);
 
-  // Account modal state
+  // Account modal & list filter/sort/drag state
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<EmailAccount | null>(null);
   const [testingId, setTestingId] = useState('');
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }>>({});
+  const [accountPlatformFilter, setAccountPlatformFilter] = useState<string>('all');
+  const [accountSearchQuery, setAccountSearchQuery] = useState<string>('');
+  const [accountSortMode, setAccountSortMode] = useState<AccountSortMode>(() => {
+    try {
+      const saved = window.localStorage.getItem('fy1otp_accounts_sort_mode');
+      if (saved === 'custom' || saved === 'created_desc' || saved === 'created_asc' || saved === 'platform') {
+        return saved;
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+    return 'custom';
+  });
+  const [dragState, setDragState] = useState<{
+    draggedId: string;
+    targetId: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const accountListRef = useRef<HTMLDivElement | null>(null);
+  const activeDragPointerRef = useRef<{
+    pointerId: number;
+    draggedId: string;
+    targetId: string;
+    position: 'before' | 'after';
+  } | null>(null);
 
   // OAuth modal state
   const [oauthAccount, setOAuthAccount] = useState<EmailAccount | null>(null);
@@ -285,6 +321,187 @@ export function App() {
   const handleWindowClose = useCallback(() => {
     void api.closeDesktopWindow().catch(() => {});
   }, []);
+
+  const handleSortModeChange = useCallback((next: string) => {
+    const mode: AccountSortMode =
+      next === 'created_desc' || next === 'created_asc' || next === 'platform' ? next : 'custom';
+    setAccountSortMode(mode);
+    try {
+      window.localStorage.setItem('fy1otp_accounts_sort_mode', mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const accountPlatformBuckets = useMemo(() => collectPlatformCounts(accounts), [accounts]);
+
+  useEffect(() => {
+    if (
+      accountPlatformFilter !== 'all' &&
+      !accountPlatformBuckets.some((b) => b.id === accountPlatformFilter)
+    ) {
+      setAccountPlatformFilter('all');
+    }
+  }, [accountPlatformBuckets, accountPlatformFilter]);
+
+  const visibleAccounts = useMemo(
+    () =>
+      filterAndSortAccounts(accounts, {
+        platform: accountPlatformFilter,
+        query: accountSearchQuery,
+        sortMode: accountSortMode,
+      }),
+    [accounts, accountPlatformFilter, accountSearchQuery, accountSortMode]
+  );
+
+  const commitAccountReorder = useCallback(
+    async (nextIds: string[]) => {
+      const prevAccounts = accounts;
+      const prevIds = prevAccounts.map((a) => a.id);
+      if (nextIds.length === prevIds.length && nextIds.every((id, i) => id === prevIds[i])) {
+        return;
+      }
+      const byId = new Map(prevAccounts.map((a) => [a.id, a]));
+      const optimistic = nextIds
+        .map((id) => byId.get(id))
+        .filter((a): a is EmailAccount => Boolean(a));
+      if (optimistic.length !== prevAccounts.length) return;
+
+      setAccounts(optimistic);
+      try {
+        const res = await api.reorderAccounts(nextIds);
+        if (Array.isArray(res.accounts)) {
+          setAccounts(res.accounts);
+        }
+      } catch (err) {
+        setAccounts(prevAccounts);
+        flashNotice('error', err instanceof Error ? err.message : '保存邮箱排序失败');
+      }
+    },
+    [accounts, flashNotice]
+  );
+
+  const cancelAccountDrag = useCallback(() => {
+    if (!activeDragPointerRef.current) return;
+    activeDragPointerRef.current = null;
+    document.body.classList.remove('cscroll-dragging');
+    setDragState(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (activeDragPointerRef.current) {
+        activeDragPointerRef.current = null;
+        document.body.classList.remove('cscroll-dragging');
+      }
+    };
+  }, []);
+
+  const handleAccountDragStart = useCallback(
+    (accountId: string, e: React.PointerEvent<HTMLButtonElement>) => {
+      if (e.button !== 0 || accountSortMode !== 'custom' || accounts.length < 2) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const initial = {
+        pointerId: e.pointerId,
+        draggedId: accountId,
+        targetId: accountId,
+        position: 'before' as const,
+      };
+      activeDragPointerRef.current = initial;
+      document.body.classList.add('cscroll-dragging');
+      setDragState({ draggedId: accountId, targetId: accountId, position: 'before' });
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore synthetic pointer capture failures
+      }
+    },
+    [accountSortMode, accounts.length]
+  );
+
+  const handleAccountDragMove = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
+    const cur = activeDragPointerRef.current;
+    if (!cur || cur.pointerId !== e.pointerId) return;
+    const container = accountListRef.current;
+    if (!container) return;
+
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('.account-row[data-account-id]'));
+    if (rows.length === 0) return;
+
+    let nextTarget = rows[rows.length - 1].dataset.accountId ?? cur.targetId;
+    let nextPos: 'before' | 'after' = 'after';
+
+    for (const row of rows) {
+      const rid = row.dataset.accountId;
+      if (!rid) continue;
+      const rect = row.getBoundingClientRect();
+      const midY = rect.top + rect.height / 2;
+      if (e.clientY < midY) {
+        nextTarget = rid;
+        nextPos = 'before';
+        break;
+      }
+      nextTarget = rid;
+      nextPos = 'after';
+    }
+
+    if (nextTarget !== cur.targetId || nextPos !== cur.position) {
+      cur.targetId = nextTarget;
+      cur.position = nextPos;
+      setDragState({
+        draggedId: cur.draggedId,
+        targetId: nextTarget,
+        position: nextPos,
+      });
+    }
+  }, []);
+
+  const handleAccountDragEnd = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      const cur = activeDragPointerRef.current;
+      if (!cur || cur.pointerId !== e.pointerId) return;
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore release errors
+      }
+      activeDragPointerRef.current = null;
+      document.body.classList.remove('cscroll-dragging');
+      setDragState(null);
+
+      if (cur.targetId && cur.targetId !== cur.draggedId) {
+        const nextIds = reorderAccountIds(
+          accounts.map((a) => a.id),
+          cur.draggedId,
+          cur.targetId,
+          cur.position
+        );
+        void commitAccountReorder(nextIds);
+      }
+    },
+    [accounts, commitAccountReorder]
+  );
+
+  const handleAccountHandleKeyDown = useCallback(
+    (accountId: string, e: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (accountSortMode !== 'custom') return;
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const delta = e.key === 'ArrowUp' ? -1 : 1;
+        const nextIds = moveAccountIdByStep(
+          accounts.map((a) => a.id),
+          visibleAccounts.map((a) => a.id),
+          accountId,
+          delta
+        );
+        void commitAccountReorder(nextIds);
+      }
+    },
+    [accountSortMode, accounts, commitAccountReorder, visibleAccounts]
+  );
 
   // Escape closes active modal unless already handled by an open popover/dropdown.
   useEffect(() => {
@@ -1297,26 +1514,37 @@ export function App() {
       </aside>
 
       <div className="main-area">
-        <header className={`topbar ${hasCustomTitleBar ? 'topbar-frameless' : ''}`}>
-          <div
-            className={`topbar-drag-zone ${hasCustomTitleBar ? 'is-draggable' : ''}`}
-            data-nc-region={hasCustomTitleBar ? 'caption' : undefined}
-            onDoubleClick={hasCustomTitleBar ? handleWindowToggleMaximize : undefined}
-          >
-            <h2 className="page-title">
-              {tab === 'otps' && '实时验证码'}
-              {tab === 'accounts' && '多邮箱监听'}
-              {tab === 'pairing' && '手机配对'}
-              {tab === 'settings' && '系统设置与运行模式'}
-            </h2>
-            {customWindowBadge && (
-              <span className="win-test-badge" title={bootstrap?.windowTitle}>
-                {customWindowBadge}
-              </span>
-            )}
+        {hasCustomTitleBar && (
+          <div className="window-titlebar">
+            <div
+              className="topbar-drag-zone is-draggable"
+              data-nc-region="caption"
+              onDoubleClick={handleWindowToggleMaximize}
+            >
+              {customWindowBadge && (
+                <span className="win-test-badge" title={bootstrap?.windowTitle}>
+                  {customWindowBadge}
+                </span>
+              )}
+            </div>
+            <WindowControls
+              maximized={windowMaximized}
+              onMinimize={handleWindowMinimize}
+              onToggleMaximize={handleWindowToggleMaximize}
+              onClose={handleWindowClose}
+            />
           </div>
+        )}
+
+        <header className={`page-header ${hasCustomTitleBar ? 'page-header-below-chrome' : ''}`}>
+          <h2 className="page-title">
+            {tab === 'otps' && '实时验证码'}
+            {tab === 'accounts' && '多邮箱监听'}
+            {tab === 'pairing' && '手机配对'}
+            {tab === 'settings' && '系统设置与运行模式'}
+          </h2>
           {hasTopbarActions && (
-            <div className="topbar-actions">
+            <div className="page-header-actions">
               {tab === 'otps' && (
                 <button
                   type="button"
@@ -1335,17 +1563,6 @@ export function App() {
                 </button>
               )}
             </div>
-          )}
-          {hasCustomTitleBar && (
-            <>
-              {hasTopbarActions && <span className="win-controls-divider" aria-hidden="true" />}
-              <WindowControls
-                maximized={windowMaximized}
-                onMinimize={handleWindowMinimize}
-                onToggleMaximize={handleWindowToggleMaximize}
-                onClose={handleWindowClose}
-              />
-            </>
           )}
         </header>
 
@@ -1475,9 +1692,96 @@ export function App() {
             <>
               <div className="card">
                 <div className="card-header">
-                  <h3 className="card-title">已配置邮箱 ({accounts.length})</h3>
-                  <span className="field-hint">默认只读监测不改未读状态; 开启自动已读后仅标记含验证码邮件</span>
+                  <h3 className="card-title">
+                    已配置邮箱 (
+                    {accountPlatformFilter !== 'all' || accountSearchQuery.trim()
+                      ? `${visibleAccounts.length} / ${accounts.length}`
+                      : accounts.length}
+                    )
+                  </h3>
+                  <span className="field-hint">
+                    {accountSortMode === 'custom' && accounts.length > 1
+                      ? '拖动左侧手柄调整顺序 · 默认只读不改未读状态'
+                      : '默认只读监测不改未读状态; 开启自动已读后仅标记含验证码邮件'}
+                  </span>
                 </div>
+
+                {accounts.length > 0 && (
+                  <div className="accounts-controls">
+                    <div className="accounts-toolbar">
+                      <div className="accounts-search">
+                        <Search size={14} className="accounts-search-icon" aria-hidden="true" />
+                        <input
+                          type="text"
+                          aria-label="搜索邮箱"
+                          placeholder="搜索邮箱名称、地址或平台…"
+                          value={accountSearchQuery}
+                          onChange={(e) => setAccountSearchQuery(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape' && accountSearchQuery) {
+                              e.stopPropagation();
+                              setAccountSearchQuery('');
+                            }
+                          }}
+                        />
+                        {accountSearchQuery && (
+                          <button
+                            type="button"
+                            className="accounts-search-clear"
+                            aria-label="清除搜索"
+                            onClick={() => setAccountSearchQuery('')}
+                          >
+                            <X size={13} aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                      <div className="accounts-sort">
+                        <CustomSelect
+                          id="accounts-sort-select"
+                          ariaLabel="邮箱排序方式"
+                          value={accountSortMode}
+                          options={[
+                            { value: 'custom', label: '自定义排序 (拖拽)' },
+                            { value: 'created_desc', label: '按创建时间 (最新)' },
+                            { value: 'created_asc', label: '按创建时间 (最早)' },
+                            { value: 'platform', label: '按平台排序' },
+                          ]}
+                          onChange={handleSortModeChange}
+                        />
+                      </div>
+                    </div>
+
+                    {accountPlatformBuckets.length > 0 && (
+                      <div className="platform-filter-row" role="group" aria-label="按平台筛选邮箱">
+                        <button
+                          type="button"
+                          className={`filter-chip ${accountPlatformFilter === 'all' ? 'active' : ''}`}
+                          aria-pressed={accountPlatformFilter === 'all'}
+                          onClick={() => setAccountPlatformFilter('all')}
+                        >
+                          <span>全部</span>
+                          <span className="filter-chip-count">{accounts.length}</span>
+                        </button>
+                        {accountPlatformBuckets.map((b) => (
+                          <button
+                            key={b.id}
+                            type="button"
+                            className={`filter-chip ${accountPlatformFilter === b.id ? 'active' : ''}`}
+                            aria-pressed={accountPlatformFilter === b.id}
+                            onClick={() =>
+                              setAccountPlatformFilter((prev) => (prev === b.id ? 'all' : b.id))
+                            }
+                          >
+                            <ProviderLogo provider={b.id} size={14} />
+                            <span>{b.label}</span>
+                            <span className="filter-chip-count">{b.count}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {accounts.length === 0 ? (
                   <div className="empty-state">
                     <div className="empty-icon-wrap" aria-hidden="true">
@@ -1489,101 +1793,160 @@ export function App() {
                       添加第一个邮箱
                     </button>
                   </div>
+                ) : visibleAccounts.length === 0 ? (
+                  <div className="empty-state">
+                    <div className="empty-icon-wrap" aria-hidden="true">
+                      <Search size={20} />
+                    </div>
+                    <h3>没有匹配的邮箱</h3>
+                    <p>当前筛选或搜索条件下暂无符合的邮箱账号.</p>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setAccountPlatformFilter('all');
+                        setAccountSearchQuery('');
+                      }}
+                    >
+                      清除筛选条件
+                    </button>
+                  </div>
                 ) : (
-                  accounts.map((acc) => {
-                    const st = stateLabel(acc.status?.state, acc.status?.mode);
-                    const testRes = testResults[acc.id];
-                    return (
-                      <div key={acc.id} className="account-row">
-                        <div className="account-info">
-                          <div className="account-title">
-                            <ProviderLogo provider={acc.provider} size={22} />
-                            <span>{acc.name}</span>
-                            <span className={`pill ${st.cls}`}>{st.text}</span>
-                            {acc.markReadMode === 'on_extract' && (
-                              <span className="pill blue">提取后已读</span>
-                            )}
-                            {acc.markReadMode === 'on_used' && (
-                              <span className="pill blue">使用后已读</span>
-                            )}
-                            {acc.authType !== 'password' && (
-                              <span className={`pill ${acc.hasOAuthToken ? 'ok' : 'warn'}`}>
-                                {acc.hasOAuthToken ? 'OAuth 已授权' : '待 OAuth 授权'}
-                              </span>
-                            )}
-                          </div>
-                          <div className="account-sub" translate="no">
-                            {acc.email} ·{' '}
-                            {acc.authType === 'oauth_google'
-                              ? 'Gmail REST API'
-                              : `${acc.imapHost}:${acc.imapPort}`}
-                            {acc.proxyUrl ? ` · 代理: ${acc.proxyUrl}` : ''}
-                          </div>
-                          {acc.status?.lastError && (
-                            <div className="account-err">监听异常: {acc.status.lastError}</div>
-                          )}
-                          {testRes && (
-                            <div
-                              className="account-sub"
-                              style={{ color: testRes.ok ? 'var(--success)' : 'var(--danger)', marginTop: 4 }}
-                            >
-                              连接测试: {testRes.message}
-                            </div>
-                          )}
-                        </div>
-                        <div className="account-actions">
-                          {acc.authType !== 'password' && (
+                  <div ref={accountListRef} className="accounts-list">
+                    {visibleAccounts.map((acc) => {
+                      const st = stateLabel(acc.status?.state, acc.status?.mode);
+                      const testRes = testResults[acc.id];
+                      const subline = buildAccountSubline(acc);
+                      const canDrag = accountSortMode === 'custom' && accounts.length > 1;
+                      const isDraggingSelf = dragState?.draggedId === acc.id;
+                      const isDropBefore =
+                        Boolean(dragState) &&
+                        dragState?.draggedId !== acc.id &&
+                        dragState?.targetId === acc.id &&
+                        dragState?.position === 'before';
+                      const isDropAfter =
+                        Boolean(dragState) &&
+                        dragState?.draggedId !== acc.id &&
+                        dragState?.targetId === acc.id &&
+                        dragState?.position === 'after';
+
+                      return (
+                        <div
+                          key={acc.id}
+                          data-account-id={acc.id}
+                          className={[
+                            'account-row',
+                            isDraggingSelf ? 'is-dragging' : '',
+                            isDropBefore ? 'drop-before' : '',
+                            isDropAfter ? 'drop-after' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
+                        >
+                          {canDrag && (
                             <button
                               type="button"
-                              className="btn btn-primary"
-                              onClick={() =>
-                                void openOAuthModal(
-                                  acc,
-                                  acc.authType === 'oauth_microsoft' ||
-                                    (acc.authType === 'oauth_google' && Boolean(acc.oauthClientId))
-                                )
-                              }
+                              className="account-drag-handle"
+                              aria-label={`拖拽调整 ${acc.name} 排序 (聚焦后可用上下方向键移动)`}
+                              title="按住拖拽排序 (聚焦后也可用上下方向键)"
+                              onPointerDown={(e) => handleAccountDragStart(acc.id, e)}
+                              onPointerMove={handleAccountDragMove}
+                              onPointerUp={handleAccountDragEnd}
+                              onPointerCancel={cancelAccountDrag}
+                              onLostPointerCapture={cancelAccountDrag}
+                              onKeyDown={(e) => handleAccountHandleKeyDown(acc.id, e)}
                             >
-                              {acc.hasOAuthToken ? '重新授权' : 'OAuth 授权'}
+                              <GripVertical size={15} aria-hidden="true" />
                             </button>
                           )}
-                          <button
-                            type="button"
-                            className="btn"
-                            disabled={testingId === acc.id}
-                            onClick={() => handleTestAccount(acc.id)}
-                          >
-                            {testingId === acc.id ? '测试中…' : '测试连接'}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn"
-                            disabled={!acc.enabled}
-                            onClick={async () => {
-                              await api.checkAccountNow(acc.id);
-                              flashNotice('info', `已触发 ${acc.name} 立即检查最新邮件.`);
-                            }}
-                          >
-                            <RefreshCw size={13} aria-hidden="true" />
-                            <span>立即检查</span>
-                          </button>
-                          <button type="button" className="btn" onClick={() => openEditAccountModal(acc)}>
-                            编辑
-                          </button>
-                          <button type="button" className="btn" onClick={() => handleToggleAccount(acc)}>
-                            {acc.enabled ? '停用' : '启用'}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-danger"
-                            onClick={() => handleDeleteAccount(acc)}
-                          >
-                            删除
-                          </button>
+                          <div className="account-info">
+                            <div className="account-title">
+                              <ProviderLogo provider={acc.provider} size={22} />
+                              <span>{acc.name}</span>
+                              <span className={`pill ${st.cls}`}>{st.text}</span>
+                              {acc.markReadMode === 'on_extract' && (
+                                <span className="pill blue">提取后已读</span>
+                              )}
+                              {acc.markReadMode === 'on_used' && (
+                                <span className="pill blue">使用后已读</span>
+                              )}
+                              {acc.authType !== 'password' && (
+                                <span className={`pill ${acc.hasOAuthToken ? 'ok' : 'warn'}`}>
+                                  {acc.hasOAuthToken ? 'OAuth 已授权' : '待 OAuth 授权'}
+                                </span>
+                              )}
+                            </div>
+                            {subline && (
+                              <div className="account-sub" translate="no">
+                                {subline}
+                              </div>
+                            )}
+                            {acc.status?.lastError && (
+                              <div className="account-err">监听异常: {acc.status.lastError}</div>
+                            )}
+                            {testRes && (
+                              <div
+                                className="account-sub"
+                                style={{ color: testRes.ok ? 'var(--success)' : 'var(--danger)', marginTop: 4 }}
+                              >
+                                连接测试: {testRes.message}
+                              </div>
+                            )}
+                          </div>
+                          <div className="account-actions">
+                            {acc.authType !== 'password' && (
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={() =>
+                                  void openOAuthModal(
+                                    acc,
+                                    acc.authType === 'oauth_microsoft' ||
+                                      (acc.authType === 'oauth_google' && Boolean(acc.oauthClientId))
+                                  )
+                                }
+                              >
+                                {acc.hasOAuthToken ? '重新授权' : 'OAuth 授权'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={testingId === acc.id}
+                              onClick={() => handleTestAccount(acc.id)}
+                            >
+                              {testingId === acc.id ? '测试中…' : '测试连接'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={!acc.enabled}
+                              onClick={async () => {
+                                await api.checkAccountNow(acc.id);
+                                flashNotice('info', `已触发 ${acc.name} 立即检查最新邮件.`);
+                              }}
+                            >
+                              <RefreshCw size={13} aria-hidden="true" />
+                              <span>立即检查</span>
+                            </button>
+                            <button type="button" className="btn" onClick={() => openEditAccountModal(acc)}>
+                              编辑
+                            </button>
+                            <button type="button" className="btn" onClick={() => handleToggleAccount(acc)}>
+                              {acc.enabled ? '停用' : '启用'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger"
+                              onClick={() => handleDeleteAccount(acc)}
+                            >
+                              删除
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             </>

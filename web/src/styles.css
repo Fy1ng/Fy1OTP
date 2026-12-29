@@ -241,22 +241,13 @@ a:focus-visible {
   overflow: hidden;
 }
 
-.topbar {
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  height: 56px;
-  padding: 0 24px;
+.window-titlebar {
+  height: 36px;
+  padding-left: 24px;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-shrink: 0;
-}
-
-.topbar.topbar-frameless {
-  padding: 0 0 0 24px;
   align-items: stretch;
-  gap: 0;
+  flex-shrink: 0;
+  background: var(--bg);
 }
 
 .topbar-drag-zone {
@@ -267,11 +258,25 @@ a:focus-visible {
   gap: 10px;
 }
 
+.page-header {
+  padding: 18px 24px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-shrink: 0;
+  background: var(--bg);
+}
+
+.page-header.page-header-below-chrome {
+  padding: 4px 24px 12px;
+}
+
 .page-title {
   margin: 0;
-  font-size: 16.5px;
+  font-size: 18px;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
@@ -284,7 +289,7 @@ a:focus-visible {
   font-size: 11px;
   font-weight: 600;
   line-height: 1.4;
-  padding: 2px 8px;
+  padding: 1px 8px;
   border-radius: 999px;
   background: var(--accent-soft);
   border: 1px solid var(--accent-border);
@@ -293,26 +298,11 @@ a:focus-visible {
   flex-shrink: 0;
 }
 
-.topbar-actions {
+.page-header-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
-  app-region: no-drag;
-  -webkit-app-region: no-drag;
-}
-
-.topbar-frameless .topbar-actions {
-  padding: 0 12px 0 8px;
-}
-
-.win-controls-divider {
-  align-self: center;
-  width: 1px;
-  height: 18px;
-  background: var(--border);
-  flex-shrink: 0;
-  margin-right: 4px;
 }
 
 .win-controls {
@@ -369,7 +359,7 @@ a:focus-visible {
   top: 0;
   left: 0;
   right: 0;
-  height: 46px;
+  height: 36px;
   padding-left: 16px;
   display: flex;
   align-items: stretch;
@@ -387,7 +377,7 @@ a:focus-visible {
 }
 
 .content {
-  padding: 20px 24px 28px;
+  padding: 4px 24px 28px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -1089,18 +1079,195 @@ textarea::-webkit-scrollbar-thumb:hover,
   accent-color: var(--accent-strong);
 }
 
+.accounts-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.accounts-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.accounts-search {
+  position: relative;
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.accounts-search-icon {
+  position: absolute;
+  left: 11px;
+  color: var(--ink-faint);
+  pointer-events: none;
+}
+
+.accounts-search input {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 32px 7px 33px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 13px;
+  transition: border-color 120ms, background-color 120ms, box-shadow 120ms;
+}
+
+.accounts-search input:focus {
+  background: var(--surface);
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: none;
+}
+
+.accounts-search-clear {
+  position: absolute;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.accounts-search-clear:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.accounts-sort {
+  width: 196px;
+  flex-shrink: 0;
+}
+
+.platform-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 29px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 110ms, border-color 110ms, color 110ms;
+}
+
+.filter-chip:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.filter-chip.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.filter-chip-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+
+.accounts-list {
+  display: flex;
+  flex-direction: column;
+}
+
 .account-row {
+  position: relative;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
-  padding: 14px 0;
+  gap: 12px;
+  padding: 14px 4px;
   border-top: 1px solid var(--border);
+  border-radius: 8px;
+  transition: background-color 110ms, opacity 110ms;
 }
 
 .account-row:first-of-type {
   border-top: none;
-  padding-top: 4px;
+  padding-top: 6px;
+}
+
+.account-row.is-dragging {
+  opacity: 0.52;
+  background: var(--surface-subtle);
+}
+
+.account-row.drop-before::before,
+.account-row.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--accent-strong);
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.account-row.drop-before::before {
+  top: -1px;
+}
+
+.account-row.drop-after::after {
+  bottom: -1px;
+}
+
+.account-drag-handle {
+  width: 24px;
+  height: 28px;
+  margin-top: -1px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: grab;
+  touch-action: none;
+  transition: background-color 110ms, color 110ms;
+}
+
+.account-drag-handle:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.account-drag-handle:active {
+  cursor: grabbing;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .account-info {
@@ -1751,6 +1918,9 @@ textarea::-webkit-scrollbar-thumb:hover,
   .cscroll-track,
   .cscroll-pill,
   .win-btn,
+  .filter-chip,
+  .account-row,
+  .account-drag-handle,
   .cselect-chevron,
   .advanced-chevron,
   .cselect-trigger,

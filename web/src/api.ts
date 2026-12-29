@@ -254,6 +254,13 @@ export const api = {
     });
   },
 
+  reorderAccounts(ids: string[]) {
+    return req<{ accounts: EmailAccount[] }>('/api/v1/accounts/reorder', {
+      method: 'PUT',
+      body: JSON.stringify({ ids }),
+    });
+  },
+
   testAccount(id: string) {
     return req<{ ok: boolean; message: string }>(`/api/v1/accounts/${encodeURIComponent(id)}/test`, {
       method: 'POST',

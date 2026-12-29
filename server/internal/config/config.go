@@ -70,6 +70,7 @@ type EmailAccount struct {
 	OAuthClientID string       `json:"oauthClientId,omitempty"`
 	MarkReadMode  MarkReadMode `json:"markReadMode,omitempty"`
 	Enabled       bool         `json:"enabled"`
+	CreatedAt     int64        `json:"createdAt,omitempty"` // unix ms (legacy accounts backfilled with 1..N)
 
 	// Runtime-only plaintext secrets (never serialized directly to disk or API responses).
 	Password          string `json:"-"`
@@ -102,6 +103,7 @@ type PublicAccount struct {
 	OAuthClientID        string       `json:"oauthClientId,omitempty"`
 	MarkReadMode         MarkReadMode `json:"markReadMode"`
 	Enabled              bool         `json:"enabled"`
+	CreatedAt            int64        `json:"createdAt,omitempty"`
 	HasPassword          bool         `json:"hasPassword"`
 	HasOAuthClientSecret bool         `json:"hasOAuthClientSecret"`
 	HasOAuthToken        bool         `json:"hasOAuthToken"`
@@ -125,6 +127,7 @@ func (a EmailAccount) Public() PublicAccount {
 		OAuthClientID:        a.OAuthClientID,
 		MarkReadMode:         NormalizeMarkReadMode(a.MarkReadMode),
 		Enabled:              a.Enabled,
+		CreatedAt:            a.CreatedAt,
 		HasPassword:          a.Password != "",
 		HasOAuthClientSecret: a.OAuthClientSecret != "",
 		HasOAuthToken:        a.RefreshToken != "" || a.AccessToken != "",
@@ -306,6 +309,11 @@ func normalizeServerConfig(cfg *ServerConfig) {
 		}
 		if cfg.Accounts[i].Version == 0 {
 			cfg.Accounts[i].Version = 1
+		}
+		if cfg.Accounts[i].CreatedAt == 0 {
+			// Assign deterministic low monotonic baseline for legacy accounts so creation order
+			// stays stable even after the user later reorders accounts via drag-and-drop.
+			cfg.Accounts[i].CreatedAt = int64(i + 1)
 		}
 		cfg.Accounts[i].MarkReadMode = NormalizeMarkReadMode(cfg.Accounts[i].MarkReadMode)
 	}

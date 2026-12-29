@@ -300,6 +300,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.Handle("GET /api/v1/accounts", s.requireAuth(http.HandlerFunc(s.handleListAccounts)))
 	mux.Handle("POST /api/v1/accounts", s.requireAuth(http.HandlerFunc(s.handleCreateAccount)))
+	mux.Handle("PUT /api/v1/accounts/reorder", s.requireAuth(http.HandlerFunc(s.handleReorderAccounts)))
 	mux.Handle("PUT /api/v1/accounts/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateAccount)))
 	mux.Handle("DELETE /api/v1/accounts/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteAccount)))
 	mux.Handle("POST /api/v1/accounts/{id}/test", s.requireAuth(http.HandlerFunc(s.handleTestAccount)))
@@ -1678,6 +1679,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 		OAuthClientSecret: oauthSecret,
 		MarkReadMode:      markRead,
 		Enabled:           enabled,
+		CreatedAt:         time.Now().UnixMilli(),
 	}
 	if acc.Name == "" {
 		acc.Name = acc.Email
@@ -1830,6 +1832,79 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 		PublicAccount: updated.Public(),
 		Status:        s.mailMgr.StatusOf(updated.ID),
 	})
+}
+
+func (s *Server) handleReorderAccounts(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(body.IDs) == 0 {
+		writeError(w, http.StatusBadRequest, "ids must not be empty")
+		return
+	}
+	seen := make(map[string]struct{}, len(body.IDs))
+	cleaned := make([]string, 0, len(body.IDs))
+	for _, raw := range body.IDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			writeError(w, http.StatusBadRequest, "ids must not contain empty values")
+			return
+		}
+		if _, dup := seen[id]; dup {
+			writeError(w, http.StatusBadRequest, "duplicate account id in reorder payload")
+			return
+		}
+		seen[id] = struct{}{}
+		cleaned = append(cleaned, id)
+	}
+
+	var unknownID string
+	cfg, err := s.cfgStore.Update(func(cfg *config.ServerConfig) error {
+		byID := make(map[string]config.EmailAccount, len(cfg.Accounts))
+		for _, a := range cfg.Accounts {
+			byID[a.ID] = a
+		}
+		reordered := make([]config.EmailAccount, 0, len(cfg.Accounts))
+		placed := make(map[string]struct{}, len(cfg.Accounts))
+		for _, id := range cleaned {
+			acc, ok := byID[id]
+			if !ok {
+				unknownID = id
+				return fmt.Errorf("unknown account id: %s", id)
+			}
+			reordered = append(reordered, acc)
+			placed[id] = struct{}{}
+		}
+		// Preserve any concurrently added account not yet present in the client's reorder snapshot.
+		for _, a := range cfg.Accounts {
+			if _, ok := placed[a.ID]; !ok {
+				reordered = append(reordered, a)
+			}
+		}
+		cfg.Accounts = reordered
+		return nil
+	})
+	if unknownID != "" {
+		writeError(w, http.StatusBadRequest, "unknown account id: "+unknownID)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	out := make([]accountWithStatus, 0, len(cfg.Accounts))
+	for _, a := range cfg.Accounts {
+		out = append(out, accountWithStatus{
+			PublicAccount: a.Public(),
+			Status:        s.mailMgr.StatusOf(a.ID),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accounts": out})
 }
 
 func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {

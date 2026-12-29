@@ -54,6 +54,7 @@ export interface EmailAccount {
   oauthClientId?: string;
   markReadMode: MarkReadMode;
   enabled: boolean;
+  createdAt?: number;
   hasPassword: boolean;
   hasOAuthClientSecret: boolean;
   hasOAuthToken: boolean;
