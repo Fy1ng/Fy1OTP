@@ -1,27 +1,17 @@
 import { parseAndValidateServerUrl } from '../shared/domain';
 import { loadSessionSecret } from '../shared/storage';
 import {
-  applyExtensionTheme,
-  bootCachedExtensionTheme,
-  sanitizeThemeMode,
-  watchSystemThemeChange,
-} from '../shared/theme';
-import {
   DEFAULT_SETTINGS,
   type AutofillMode,
   type ExtensionSettings,
   type PopupStateResponse,
   type TestConnectionResponse,
-  type ThemeMode,
   type TriggerPosition,
   type TrustedUIToSWMessage,
 } from '../shared/types';
 import { LanDiscoveryController } from './lan-controller';
 import type { DiscoveredServer } from './lan-scanner';
 import { wireSpamAutofillConfirmation } from './spam-confirm';
-
-let selectedThemeMode: ThemeMode = bootCachedExtensionTheme();
-watchSystemThemeChange(() => selectedThemeMode);
 
 const form = document.getElementById('settings-form') as HTMLFormElement;
 const serverUrlInput = document.getElementById('server-url') as HTMLInputElement;
@@ -52,17 +42,6 @@ const autoCopyCheck = document.getElementById('auto-copy-new-otp') as HTMLInputE
 const disabledHostsText = document.getElementById('disabled-hosts') as HTMLTextAreaElement;
 const trustedOriginsText = document.getElementById('trusted-origins') as HTMLTextAreaElement;
 const formBanner = document.getElementById('form-banner') as HTMLDivElement;
-const themeChoiceBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]'));
-
-function syncThemeSegmentUI(mode: ThemeMode): void {
-  selectedThemeMode = sanitizeThemeMode(mode);
-  applyExtensionTheme(selectedThemeMode);
-  for (const btn of themeChoiceBtns) {
-    const choice = btn.getAttribute('data-theme-choice');
-    btn.setAttribute('aria-pressed', String(choice === selectedThemeMode));
-  }
-}
-syncThemeSegmentUI(selectedThemeMode);
 
 let initialized = false;
 let lastSavedSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
@@ -308,7 +287,6 @@ async function performAutoSave(opts: AutoSaveOptions): Promise<boolean> {
   const nextSettings: ExtensionSettings = {
     serverUrl: effectiveServerUrl,
     autofillMode: getSelectedMode(),
-    themeMode: selectedThemeMode,
     autoSubmit: autoSubmitCheck.checked,
     triggerPosition: getSelectedTriggerPosition(),
     allowSpamAutofill: allowSpamAutofillCheck.checked,
@@ -504,7 +482,6 @@ const lanController = new LanDiscoveryController({
 async function loadInitial(): Promise<void> {
   const st = await sendToSW<PopupStateResponse>({ type: 'UI_GET_STATE' });
   lastSavedSettings = { ...st.settings };
-  syncThemeSegmentUI(st.settings.themeMode || 'system');
   serverUrlInput.value = st.settings.serverUrl;
   const radio = form.querySelector<HTMLInputElement>(
     `input[name="autofillMode"][value="${st.settings.autofillMode}"]`
@@ -557,15 +534,6 @@ btnLanConfirm.addEventListener('click', () => {
 });
 
 // Instant auto-save controls
-themeChoiceBtns.forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const choice = sanitizeThemeMode(btn.getAttribute('data-theme-choice'));
-    if (choice === selectedThemeMode) return;
-    syncThemeSegmentUI(choice);
-    void queueAutoSave();
-  });
-});
-
 form.querySelectorAll<HTMLInputElement>('input[name="autofillMode"]').forEach((r) => {
   r.addEventListener('change', () => {
     updateModeVisibility();

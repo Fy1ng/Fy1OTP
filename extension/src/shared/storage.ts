@@ -3,7 +3,6 @@ import {
   DEFAULT_SETTINGS,
   type AutofillMode,
   type ExtensionSettings,
-  type ThemeMode,
   type TriggerPosition,
 } from './types';
 
@@ -18,11 +17,6 @@ interface OriginBoundSecret {
 function sanitizeAutofillMode(raw: unknown): AutofillMode {
   if (raw === 'auto' || raw === 'dropdown') return raw;
   return DEFAULT_SETTINGS.autofillMode;
-}
-
-function sanitizeThemeMode(raw: unknown): ThemeMode {
-  if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
-  return DEFAULT_SETTINGS.themeMode;
 }
 
 function sanitizeTriggerPosition(raw: unknown): TriggerPosition {
@@ -51,7 +45,6 @@ export async function loadSettings(): Promise<ExtensionSettings> {
   return {
     serverUrl: urlCheck.ok ? urlCheck.normalizedUrl : DEFAULT_SETTINGS.serverUrl,
     autofillMode: sanitizeAutofillMode(raw.autofillMode),
-    themeMode: sanitizeThemeMode(raw.themeMode),
     autoSubmit: Boolean(raw.autoSubmit),
     triggerPosition: sanitizeTriggerPosition(raw.triggerPosition),
     allowSpamAutofill: raw.allowSpamAutofill === true,
@@ -126,7 +119,6 @@ export async function saveSettingsWithSecretHygiene(
   const sanitized: ExtensionSettings = {
     serverUrl: nextParsed.normalizedUrl,
     autofillMode: sanitizeAutofillMode(next.autofillMode),
-    themeMode: sanitizeThemeMode(next.themeMode),
     autoSubmit: Boolean(next.autoSubmit),
     triggerPosition: sanitizeTriggerPosition(next.triggerPosition),
     allowSpamAutofill: next.allowSpamAutofill === true,

@@ -85,18 +85,14 @@ describe('storage migration for removed confirm mode & allowSpamAutofill', () =>
     const loaded = await loadSettings();
     expect(loaded.autofillMode).toBe('auto');
     expect(loaded.allowSpamAutofill).toBe(true);
-    expect(loaded.themeMode).toBe('system');
 
-    await saveSettingsWithSecretHygiene({
-      ...loaded,
-      themeMode: 'dark',
-    });
-    expect((await loadSettings()).themeMode).toBe('dark');
-
+    // Legacy persisted themeMode from older builds is cleanly ignored without breaking loadSettings.
     await chromeMock.storage.local.set({
-      fy1otp_settings_v1: { ...loaded, themeMode: 'neon-invalid' },
+      fy1otp_settings_v1: { ...loaded, themeMode: 'dark' },
     });
-    expect((await loadSettings()).themeMode).toBe('system');
+    const migrated = await loadSettings();
+    expect(migrated.autofillMode).toBe('auto');
+    expect('themeMode' in migrated).toBe(false);
   });
 
   it('binds session secret strictly to origin and clears it when server origin changes', async () => {

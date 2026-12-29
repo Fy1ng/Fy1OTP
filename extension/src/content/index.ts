@@ -7,7 +7,6 @@ import type {
   DesensitizedCandidate,
   MarkReadBatchResponse,
   SWToContentMessage,
-  ThemeMode,
   TriggerPosition,
 } from '../shared/types';
 import {
@@ -31,7 +30,6 @@ interface LocalContentState {
   connectionState: ConnectionState;
   lastError: string;
   autofillMode: AutofillMode;
-  themeMode: ThemeMode;
   autoSubmit: boolean;
   triggerPosition: TriggerPosition;
   allowSpamAutofill: boolean;
@@ -45,7 +43,6 @@ let state: LocalContentState = {
   connectionState: 'disconnected',
   lastError: '',
   autofillMode: 'dropdown',
-  themeMode: 'system',
   autoSubmit: false,
   triggerPosition: 'auto',
   allowSpamAutofill: false,
@@ -214,7 +211,6 @@ function syncOverlay(openDropdown?: boolean): void {
     candidates: liveCandidates,
     target: activeTarget,
     triggerPosition: state.triggerPosition,
-    themeMode: state.themeMode,
     dropdownOpen: openDropdown !== undefined ? openDropdown : overlay.isDropdownOpen,
   });
 }
@@ -237,7 +233,6 @@ function applyStateUpdate(next: Omit<ContentStateResponse, 'ok'>): void {
     connectionState: next.connectionState,
     lastError: next.lastError,
     autofillMode: next.autofillMode,
-    themeMode: next.themeMode || 'system',
     autoSubmit: next.autoSubmit,
     triggerPosition: next.triggerPosition || 'auto',
     allowSpamAutofill: Boolean(next.allowSpamAutofill),

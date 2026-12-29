@@ -1,20 +1,9 @@
-import {
-  applyExtensionTheme,
-  bootCachedExtensionTheme,
-  nextThemeMode,
-  themeModeLabel,
-  watchSystemThemeChange,
-} from '../shared/theme';
 import type {
   AutofillMode,
   MarkReadBatchResponse,
   PopupStateResponse,
-  ThemeMode,
   TrustedUIToSWMessage,
 } from '../shared/types';
-
-let activeThemeMode: ThemeMode = bootCachedExtensionTheme();
-watchSystemThemeChange(() => activeThemeMode);
 
 const connDot = document.getElementById('conn-dot') as HTMLSpanElement;
 const connLabel = document.getElementById('conn-label') as HTMLSpanElement;
@@ -22,10 +11,6 @@ const authBox = document.getElementById('auth-box') as HTMLElement;
 const errorBox = document.getElementById('error-box') as HTMLElement;
 const secretInput = document.getElementById('session-secret-input') as HTMLInputElement;
 const btnSaveSecret = document.getElementById('btn-save-secret') as HTMLButtonElement;
-const btnTheme = document.getElementById('btn-theme') as HTMLButtonElement;
-const themeIconSystem = document.getElementById('theme-icon-system') as HTMLElement;
-const themeIconLight = document.getElementById('theme-icon-light') as HTMLElement;
-const themeIconDark = document.getElementById('theme-icon-dark') as HTMLElement;
 const btnReconnect = document.getElementById('btn-reconnect') as HTMLButtonElement;
 const btnDashboard = document.getElementById('btn-dashboard') as HTMLButtonElement;
 const btnOptions = document.getElementById('btn-options') as HTMLButtonElement;
@@ -90,21 +75,7 @@ async function refresh(): Promise<void> {
   }
 }
 
-function renderThemeButton(mode: ThemeMode): void {
-  activeThemeMode = mode;
-  applyExtensionTheme(mode);
-  themeIconSystem.hidden = mode !== 'system';
-  themeIconLight.hidden = mode !== 'light';
-  themeIconDark.hidden = mode !== 'dark';
-  const lbl = themeModeLabel(mode);
-  btnTheme.title = `外观主题: ${lbl} (点击切换)`;
-  btnTheme.setAttribute('aria-label', `切换外观主题 (当前: ${lbl})`);
-}
-renderThemeButton(activeThemeMode);
-
 function render(st: PopupStateResponse): void {
-  renderThemeButton(st.settings.themeMode || 'system');
-
   // Connection pill
   connDot.className =
     st.status.connectionState === 'connected'
@@ -298,17 +269,6 @@ async function switchMode(mode: AutofillMode): Promise<void> {
 
 modeDropdown.addEventListener('click', () => void switchMode('dropdown'));
 modeAuto.addEventListener('click', () => void switchMode('auto'));
-
-btnTheme.addEventListener('click', async () => {
-  const next = nextThemeMode(activeThemeMode);
-  renderThemeButton(next);
-  if (!currentState) return;
-  await sendToSW({
-    type: 'UI_SAVE_SETTINGS',
-    settings: { ...currentState.settings, themeMode: next },
-  });
-  await refresh();
-});
 
 btnToggleSite.addEventListener('click', async () => {
   if (!currentState?.activeTabHost) return;

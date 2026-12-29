@@ -1,4 +1,4 @@
-import type { ConnectionState, DesensitizedCandidate, ThemeMode, TriggerPosition } from '../shared/types';
+import type { ConnectionState, DesensitizedCandidate, TriggerPosition } from '../shared/types';
 import { getTargetBoundingRect, type OTPTarget } from './detector';
 
 export interface OverlayCallbacks {
@@ -16,7 +16,6 @@ export interface OverlayRenderState {
   target: OTPTarget | null;
   dropdownOpen: boolean;
   triggerPosition: TriggerPosition;
-  themeMode: ThemeMode;
   markingRead?: boolean;
 }
 
@@ -61,32 +60,6 @@ const SHADOW_CSS = `
   --toast-btn-fg: #090d14;
   --pill-shadow: 0 1px 3px rgba(13, 16, 23, 0.12);
   --float-shadow: 0 16px 38px rgba(13, 16, 23, 0.16), 0 2px 6px rgba(13, 16, 23, 0.06);
-}
-:host([data-theme="dark"]) {
-  --surface: #151a26;
-  --surface-subtle: #111520;
-  --surface-hover: #1e2536;
-  --border: #252d3e;
-  --border-strong: #323c52;
-  --ink: #f1f5f9;
-  --ink-muted: #94a3b8;
-  --ink-faint: #8492a6;
-  --accent: #38bdf8;
-  --accent-strong: #38bdf8;
-  --accent-soft: rgba(56, 189, 248, 0.15);
-  --accent-border: rgba(56, 189, 248, 0.38);
-  --brand-dot: #38bdf8;
-  --sms-bg: rgba(34, 197, 94, 0.15);
-  --sms-fg: #4ade80;
-  --warn-bg: rgba(245, 158, 11, 0.15);
-  --warn-fg: #fbbf24;
-  --warn-border: rgba(251, 191, 36, 0.34);
-  --toast-bg: #181e2c;
-  --toast-fg: #f1f5f9;
-  --toast-btn-bg: #38bdf8;
-  --toast-btn-fg: #090d14;
-  --pill-shadow: 0 2px 6px rgba(0, 0, 0, 0.42);
-  --float-shadow: 0 20px 44px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.05);
 }
 :host([data-elevated="true"]) {
   z-index: ${ACTIVE_HOST_Z_INDEX};
@@ -947,7 +920,6 @@ export class OTPOverlay {
   private ttlTimer: ReturnType<typeof setInterval> | null = null;
   private rafId: number | null = null;
   private activeIdx = 0;
-  private mqCleanup: (() => void) | null = null;
 
   private state: OverlayRenderState = {
     connectionState: 'disconnected',
@@ -956,23 +928,11 @@ export class OTPOverlay {
     target: null,
     dropdownOpen: false,
     triggerPosition: 'auto',
-    themeMode: 'system',
     markingRead: false,
   };
 
   constructor(callbacks: OverlayCallbacks) {
     this.callbacks = callbacks;
-  }
-
-  private syncHostTheme(): void {
-    if (!this.host) return;
-    const mode = this.state.themeMode;
-    const isDark =
-      mode === 'dark' ||
-      (mode !== 'light' &&
-        typeof window !== 'undefined' &&
-        Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches));
-    this.host.setAttribute('data-theme', isDark ? 'dark' : 'light');
   }
 
   private syncHostZIndex(): void {
@@ -991,12 +951,9 @@ export class OTPOverlay {
 
   private ensureMounted(): ShadowRoot {
     if (this.shadow && this.host?.isConnected) {
-      this.syncHostTheme();
       this.syncHostZIndex();
       return this.shadow;
     }
-    this.mqCleanup?.();
-    this.mqCleanup = null;
     // Remove any stale host left over by extension reload.
     document.querySelectorAll(`[${HOST_ATTR}="true"]`).forEach((n) => n.remove());
 
@@ -1013,15 +970,7 @@ export class OTPOverlay {
 
     this.host = host;
     this.shadow = shadow;
-    this.syncHostTheme();
     this.syncHostZIndex();
-
-    if (typeof window !== 'undefined' && window.matchMedia) {
-      const mq = window.matchMedia('(prefers-color-scheme: dark)');
-      const onChange = () => this.syncHostTheme();
-      mq.addEventListener('change', onChange);
-      this.mqCleanup = () => mq.removeEventListener('change', onChange);
-    }
     return shadow;
   }
 
@@ -1037,7 +986,6 @@ export class OTPOverlay {
 
   update(next: Partial<OverlayRenderState>): void {
     this.state = { ...this.state, ...next };
-    this.syncHostTheme();
     if (this.activeIdx >= this.state.candidates.length) {
       this.activeIdx = 0;
     }
@@ -1141,8 +1089,6 @@ export class OTPOverlay {
   destroy(): void {
     this.hideAll();
     this.clearToast();
-    this.mqCleanup?.();
-    this.mqCleanup = null;
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
