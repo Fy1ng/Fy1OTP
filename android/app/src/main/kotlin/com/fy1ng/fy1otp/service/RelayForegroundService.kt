@@ -14,6 +14,8 @@ import androidx.core.app.ServiceCompat
 import com.fy1ng.fy1otp.Fy1OtpApp
 import com.fy1ng.fy1otp.MainActivity
 import com.fy1ng.fy1otp.R
+import com.fy1ng.fy1otp.core.ConnectionHealthState
+import com.fy1ng.fy1otp.core.RelayRuntimeState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,8 +23,66 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+data class ForegroundNotificationContent(
+    val title: String,
+    val body: String?,
+)
+
+/**
+ * Formats the persistent foreground notification using the minimalist quiet style:
+ * - Healthy/idle runtime shows only a clean single-line title (no status summary, no IP/port, no OTP).
+ * - Secondary body text appears only for genuine actionable faults (retrying queue, auth error, keystore lock, FGS restriction).
+ */
+internal fun formatForegroundNotificationContent(
+    state: RelayRuntimeState?,
+): ForegroundNotificationContent {
+    if (state == null) {
+        return ForegroundNotificationContent(
+            title = "Fy1OTP 后台运行中",
+            body = null,
+        )
+    }
+    return when {
+        state.health == ConnectionHealthState.KEYSTORE_LOCKED_OR_ERROR ->
+            ForegroundNotificationContent(
+                title = "Fy1OTP 监听受限",
+                body = "系统密钥库需解锁或重新配对, 点击处理",
+            )
+
+        state.health == ConnectionHealthState.AUTH_ERROR ->
+            ForegroundNotificationContent(
+                title = "Fy1OTP 连接鉴权失效",
+                body = "请打开应用重新配对或更新访问凭据",
+            )
+
+        state.health == ConnectionHealthState.DEGRADED_RETRYING || state.pendingQueueCount > 0 ->
+            ForegroundNotificationContent(
+                title = "Fy1OTP 等待网络重发",
+                body = if (state.pendingQueueCount > 0) {
+                    "待重试 ${state.pendingQueueCount} 条, 网络恢复后自动补发"
+                } else {
+                    "连接暂时中断, 网络恢复后自动补发"
+                },
+            )
+
+        !state.fgsRestrictedNotice.isNullOrBlank() ->
+            ForegroundNotificationContent(
+                title = "Fy1OTP 后台运行受限",
+                body = "点击打开应用恢复常驻保活",
+            )
+
+        else ->
+            ForegroundNotificationContent(
+                title = "Fy1OTP 后台运行中",
+                body = null,
+            )
+    }
+}
 
 /**
  * Low-noise foreground keepalive service using Android 14/15/16 `remoteMessaging` type.
@@ -45,12 +105,10 @@ class RelayForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureNotificationChannel()
 
-        // Always fulfill Android's 5-second startForeground() contract immediately using live in-memory status
-        // (never overwriting an already-ready notification with a stale "initializing" placeholder on repeat starts).
+        // Always fulfill Android's 5-second startForeground() contract immediately using live in-memory state
+        // (minimalist quiet style: clean single-line title when healthy, never exposing LAN IP/port or OTPs).
         val container = Fy1OtpApp.containerOrNull(this)
-        val initialText = container?.relayEngine?.runtimeState?.value?.statusSummary
-            ?.takeIf { it.isNotBlank() }
-            ?: "短信验证码实时监听就绪"
+        val initialContent = formatForegroundNotificationContent(container?.relayEngine?.runtimeState?.value)
 
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
@@ -61,7 +119,7 @@ class RelayForegroundService : Service() {
             ServiceCompat.startForeground(
                 this,
                 NOTIFICATION_ID,
-                buildStatusNotification(initialText),
+                buildStatusNotification(initialContent),
                 fgsType
             )
         } catch (_: Exception) {
@@ -94,17 +152,22 @@ class RelayForegroundService : Service() {
 
         if (stateCollectorJob == null) {
             stateCollectorJob = serviceScope.launch {
-                container.relayEngine.runtimeState.collectLatest { state ->
-                    val nm = getSystemService(NotificationManager::class.java)
-                    nm?.notify(NOTIFICATION_ID, buildStatusNotification(state.statusSummary))
-                }
+                container.relayEngine.runtimeState
+                    .map { formatForegroundNotificationContent(it) }
+                    .distinctUntilChanged()
+                    .collectLatest { content ->
+                        val nm = getSystemService(NotificationManager::class.java)
+                        nm?.notify(NOTIFICATION_ID, buildStatusNotification(content))
+                    }
             }
         } else {
             // Re-sync live status immediately on repeat startForegroundService() calls.
             val nm = getSystemService(NotificationManager::class.java)
             nm?.notify(
                 NOTIFICATION_ID,
-                buildStatusNotification(container.relayEngine.runtimeState.value.statusSummary)
+                buildStatusNotification(
+                    formatForegroundNotificationContent(container.relayEngine.runtimeState.value)
+                )
             )
         }
 
@@ -175,7 +238,7 @@ class RelayForegroundService : Service() {
         nm.createNotificationChannel(channel)
     }
 
-    private fun buildStatusNotification(statusText: String): Notification {
+    private fun buildStatusNotification(content: ForegroundNotificationContent): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -196,10 +259,9 @@ class RelayForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_fy1otp)
-            .setContentTitle("Fy1OTP 短信监听运行中")
-            .setContentText(statusText)
+            .setContentTitle(content.title)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
@@ -207,7 +269,10 @@ class RelayForegroundService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openPending)
             .addAction(0, "暂停监听", pausePending)
-            .build()
+        if (!content.body.isNullOrBlank()) {
+            builder.setContentText(content.body)
+        }
+        return builder.build()
     }
 
     companion object {
