@@ -1,0 +1,9 @@
+Third-Party Audio Asset Notice
+==============================
+
+File: chime_o3.wav
+Source: Zulip (https://github.com/zulip/zulip/blob/main/static/audio/notification_sounds/chime.mp3)
+Author: Stefan Mertens (2021)
+License: CC0 1.0 Universal (Public Domain)
+Upstream License Declaration: https://github.com/zulip/zulip/blob/main/docs/THIRDPARTY
+Modification: Transcoded from 48 kHz mono MP3 to 48 kHz mono 16-bit PCM WAV (metadata stripped) for zero-dependency in-memory playback via Windows PlaySoundW.

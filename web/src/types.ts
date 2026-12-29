@@ -82,12 +82,20 @@ export interface ServerInfo {
   wsClients: number;
 }
 
+export type DesktopNotifyMode = 'custom' | 'native' | 'off';
+export type DesktopNotifyTrigger = 'when_no_otp_input' | 'always';
+
 export interface DesktopPrefs {
   mode: 'local' | 'remote';
   remoteUrl: string;
   hasRemoteToken: boolean;
   startHidden: boolean;
   autoStart: boolean;
+  notifyMode: DesktopNotifyMode;
+  notifyTrigger: DesktopNotifyTrigger;
+  notifyDurationSec: number;
+  notifySound: boolean;
+  notifyHideCodeInNative: boolean;
 }
 
 export type FirewallStatus =
@@ -105,6 +113,8 @@ export interface DesktopBootstrap {
   localError: string;
   firewallStatus?: FirewallStatus;
   firewallError?: string;
+  nativeNotifyAvailable?: boolean;
+  nativeNotifyError?: string;
   customTitleBar?: boolean;
   windowTitle?: string;
   windowMaximized?: boolean;

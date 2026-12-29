@@ -121,6 +121,9 @@ export type SWToContentMessage =
       otpId?: string;
       preferFocused?: boolean;
       directFillLatest?: boolean;
+    }
+  | {
+      type: 'SW_PROBE_OTP_FIELD';
     };
 
 export type TrustedUIToSWMessage =

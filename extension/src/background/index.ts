@@ -13,6 +13,12 @@ import {
   saveSettingsWithSecretHygiene,
 } from '../shared/storage';
 import { markOtpsReadBatch, normalizeMarkReadIds, type SingleMarkReadResult } from '../shared/mark-read';
+import {
+  buildClientPresenceFrame,
+  canMutateTrackedFrame,
+  detectBrowserFamily,
+  isWindowActivelyFocused,
+} from '../shared/presence';
 import { OTPSyncState } from '../shared/sync-state';
 import type {
   ClaimOTPResponse,
@@ -181,9 +187,119 @@ interface TrackedFrame {
   isTopFrame: boolean;
 }
 const trackedFrames = new Map<string, TrackedFrame>();
+const browserFamily = detectBrowserFamily(typeof navigator !== 'undefined' ? navigator.userAgent : '');
+let presenceSyncSeq = 0;
 
 function frameKey(tabId: number, frameId: number): string {
   return `${tabId}:${frameId}`;
+}
+
+function clearTrackedFramesForTab(tabId: number): void {
+  for (const [k, f] of trackedFrames) {
+    if (f.tabId === tabId) trackedFrames.delete(k);
+  }
+}
+
+async function probeTabForLiveOtpField(tabId: number): Promise<boolean> {
+  const frameIds: number[] = [0];
+  for (const f of trackedFrames.values()) {
+    if (f.tabId === tabId && !frameIds.includes(f.frameId)) {
+      frameIds.push(f.frameId);
+    }
+  }
+  let foundAny = false;
+  for (const fid of frameIds) {
+    const key = frameKey(tabId, fid);
+    const prev = trackedFrames.get(key);
+    try {
+      const target: chrome.tabs.MessageSendOptions = { frameId: fid };
+      if (prev?.documentId) {
+        target.documentId = prev.documentId;
+      }
+      const res = (await chrome.tabs.sendMessage(
+        tabId,
+        { type: 'SW_PROBE_OTP_FIELD' } satisfies SWToContentMessage,
+        target
+      )) as { ok?: boolean; hasOtpField?: boolean } | undefined;
+      if (res?.ok && res.hasOtpField) {
+        foundAny = true;
+      } else if (prev) {
+        const cur = trackedFrames.get(key);
+        if (cur && canMutateTrackedFrame(cur.documentId, prev.documentId)) {
+          trackedFrames.delete(key);
+        }
+      }
+    } catch {
+      if (prev) {
+        const cur = trackedFrames.get(key);
+        if (cur && canMutateTrackedFrame(cur.documentId, prev.documentId)) {
+          trackedFrames.delete(key);
+        }
+      }
+    }
+  }
+  return foundAny;
+}
+
+/**
+ * Computes authoritative browser focus + active-tab OTP-field presence and pushes it over WS.
+ * Uses a monotonic sequence guard so stale async probes never overwrite newer focus/tab transitions.
+ */
+async function syncBrowserPresence(liveProbe = true): Promise<void> {
+  if (!wsClient.isLoopbackOpen) return;
+  const seq = ++presenceSyncSeq;
+
+  let focusedWin: chrome.windows.Window | null = null;
+  try {
+    if (chrome.windows?.getLastFocused) {
+      focusedWin = await chrome.windows.getLastFocused({ populate: false });
+    }
+  } catch {
+    focusedWin = null;
+  }
+  if (seq !== presenceSyncSeq || !wsClient.isLoopbackOpen) return;
+
+  if (!isWindowActivelyFocused(focusedWin) || focusedWin?.id === undefined) {
+    wsClient.sendLoopbackPresence(buildClientPresenceFrame(browserFamily, false, false));
+    return;
+  }
+
+  let activeTab: chrome.tabs.Tab | undefined;
+  try {
+    const tabs = await chrome.tabs.query({ active: true, windowId: focusedWin.id });
+    activeTab = tabs[0];
+  } catch {
+    activeTab = undefined;
+  }
+  if (seq !== presenceSyncSeq || !wsClient.isLoopbackOpen) return;
+
+  const parsedOrigin = activeTab?.url ? parseTrustedHttpOrigin(activeTab.url) : null;
+  if (!activeTab?.id || !parsedOrigin) {
+    wsClient.sendLoopbackPresence(buildClientPresenceFrame(browserFamily, true, false));
+    return;
+  }
+
+  const settings = await getSettingsCached();
+  if (seq !== presenceSyncSeq || !wsClient.isLoopbackOpen) return;
+  if (isHostDisabled(parsedOrigin.host, settings.disabledHosts)) {
+    wsClient.sendLoopbackPresence(buildClientPresenceFrame(browserFamily, true, false));
+    return;
+  }
+
+  let hasOtpField = false;
+  if (liveProbe) {
+    hasOtpField = await probeTabForLiveOtpField(activeTab.id);
+    if (seq !== presenceSyncSeq || !wsClient.isLoopbackOpen) return;
+  } else {
+    for (const f of trackedFrames.values()) {
+      if (f.tabId === activeTab.id) {
+        hasOtpField = true;
+        break;
+      }
+    }
+  }
+
+  wsClient.sendLoopbackPresence(buildClientPresenceFrame(browserFamily, true, hasOtpField));
 }
 
 async function getSettingsCached(): Promise<ExtensionSettings> {
@@ -204,6 +320,12 @@ const wsClient = new Fy1WSClient({
     void refreshBadge();
     void pushUpdatesToTrackedFrames();
     notifyOpenPopups();
+  },
+  onConnected: () => {
+    void syncBrowserPresence(true);
+  },
+  onHeartbeat: () => {
+    void syncBrowserPresence(true);
   },
   onEvent: (ev) => {
     const res = syncState.applyEvent(ev);
@@ -284,9 +406,37 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  for (const [k, f] of trackedFrames) {
-    if (f.tabId === tabId) trackedFrames.delete(k);
+  clearTrackedFramesForTab(tabId);
+  void syncBrowserPresence(true);
+});
+
+chrome.tabs.onReplaced?.addListener((_addedTabId, removedTabId) => {
+  clearTrackedFramesForTab(removedTabId);
+  void syncBrowserPresence(true);
+});
+
+chrome.tabs.onActivated?.addListener(() => {
+  void syncBrowserPresence(true);
+});
+
+chrome.tabs.onUpdated?.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === 'loading') {
+    clearTrackedFramesForTab(tabId);
+    if (tab?.active) {
+      void syncBrowserPresence(false);
+    }
+  } else if (changeInfo.status === 'complete' && tab?.active) {
+    void syncBrowserPresence(true);
   }
+});
+
+chrome.windows?.onFocusChanged?.addListener((windowId) => {
+  if (windowId === chrome.windows.WINDOW_ID_NONE) {
+    presenceSyncSeq++;
+    wsClient.sendLoopbackPresence(buildClientPresenceFrame(browserFamily, false, false));
+    return;
+  }
+  void syncBrowserPresence(true);
 });
 
 async function sendManualFillToTab(
@@ -494,7 +644,10 @@ async function pushUpdatesToTrackedFrames(): Promise<void> {
       }
       await chrome.tabs.sendMessage(frame.tabId, msg, target);
     } catch {
-      trackedFrames.delete(key);
+      const current = trackedFrames.get(key);
+      if (current && canMutateTrackedFrame(current.documentId, frame.documentId)) {
+        trackedFrames.delete(key);
+      }
     }
   }
 }
@@ -910,11 +1063,14 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
         wsClient.ensureConnected();
 
         if (rawMsg.type === 'CONTENT_GET_STATE') {
+          const key = frameKey(frame.tabId, frame.frameId);
+          const existing = trackedFrames.get(key);
           if (rawMsg.hasDetectedField) {
-            trackedFrames.set(frameKey(frame.tabId, frame.frameId), frame);
-          } else {
-            trackedFrames.delete(frameKey(frame.tabId, frame.frameId));
+            trackedFrames.set(key, frame);
+          } else if (existing && canMutateTrackedFrame(existing.documentId, frame.documentId)) {
+            trackedFrames.delete(key);
           }
+          void syncBrowserPresence(false);
           if (wsClient.state === 'connecting') {
             await fetchRestSnapshotIfDisconnected(true);
           }
@@ -1036,6 +1192,7 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
             });
             cachedSettings = settings;
             await pushUpdatesToTrackedFrames();
+            void syncBrowserPresence(true);
             return { ok: true, settings };
           });
           sendResponse(result);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  Bell,
   Check,
   ChevronDown,
   Copy,
@@ -39,6 +40,8 @@ import { WindowControls } from './components/WindowControls';
 import type {
   AccountStatus,
   DesktopBootstrap,
+  DesktopNotifyMode,
+  DesktopNotifyTrigger,
   DiscoveredLANServer,
   EmailAccount,
   OAuthCapability,
@@ -194,6 +197,21 @@ export function App() {
     startHidden: false,
     autoStart: false,
   });
+  const [notifyForm, setNotifyForm] = useState<{
+    notifyMode: DesktopNotifyMode;
+    notifyTrigger: DesktopNotifyTrigger;
+    notifyDurationSec: number;
+    notifySound: boolean;
+    notifyHideCodeInNative: boolean;
+  }>({
+    notifyMode: 'custom',
+    notifyTrigger: 'when_no_otp_input',
+    notifyDurationSec: 12,
+    notifySound: true,
+    notifyHideCodeInNative: true,
+  });
+  const [notifySaveBusy, setNotifySaveBusy] = useState(false);
+  const [notifyTestBusy, setNotifyTestBusy] = useState(false);
   const [lanScanBusy, setLanScanBusy] = useState(false);
   const [lanScanStatus, setLanScanStatus] = useState('');
   const [lanScanItems, setLanScanItems] = useState<DiscoveredLANServer[]>([]);
@@ -535,6 +553,13 @@ export function App() {
           startHidden: boot.prefs.startHidden,
           autoStart: boot.prefs.autoStart,
         });
+        setNotifyForm({
+          notifyMode: boot.prefs.notifyMode ?? 'custom',
+          notifyTrigger: boot.prefs.notifyTrigger ?? 'when_no_otp_input',
+          notifyDurationSec: boot.prefs.notifyDurationSec ?? 12,
+          notifySound: boot.prefs.notifySound ?? true,
+          notifyHideCodeInNative: boot.prefs.notifyHideCodeInNative ?? true,
+        });
       }
 
       const [otpRes, accRes, setRes, infoRes, oauthRes, devRes] = await Promise.all([
@@ -839,6 +864,14 @@ export function App() {
       window.setTimeout(() => setCopiedId((cur) => (cur === entry.id ? '' : cur)), 1500);
     } catch {
       flashNotice('error', '复制失败, 请选中验证码手动复制.');
+      return;
+    }
+    if (!entry.usedAt) {
+      try {
+        await api.markUsed(entry.id);
+      } catch {
+        flashNotice('info', '验证码已复制, 但自动标记已读失败, 请稍后手动标记.');
+      }
     }
   }
 
@@ -1357,6 +1390,47 @@ export function App() {
     }
   }
 
+  async function handleSaveNotifyPrefs(e: React.FormEvent) {
+    e.preventDefault();
+    setNotifySaveBusy(true);
+    try {
+      const boot = await api.updateDesktopPrefs({
+        notifyMode: notifyForm.notifyMode,
+        notifyTrigger: notifyForm.notifyTrigger,
+        notifyDurationSec: notifyForm.notifyDurationSec,
+        notifySound: notifyForm.notifySound,
+        notifyHideCodeInNative: notifyForm.notifyHideCodeInNative,
+      });
+      setBootstrap(boot);
+      flashNotice('success', '桌面通知设置已保存.');
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : '保存桌面通知设置失败');
+    } finally {
+      setNotifySaveBusy(false);
+    }
+  }
+
+  async function handleTestDesktopNotify() {
+    if (notifyForm.notifyMode === 'off') {
+      flashNotice('info', '请先选择「自绘制悬浮通知」或「Windows 原生通知」再发送测试提醒.');
+      return;
+    }
+    setNotifyTestBusy(true);
+    try {
+      await api.testDesktopNotification({
+        notifyMode: notifyForm.notifyMode,
+        notifyTrigger: notifyForm.notifyTrigger,
+        notifyDurationSec: notifyForm.notifyDurationSec,
+        notifySound: notifyForm.notifySound,
+      });
+      flashNotice('success', '已按当前选择发送测试通知 (不修改已保存配置).');
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : '发送测试通知失败');
+    } finally {
+      setNotifyTestBusy(false);
+    }
+  }
+
   async function switchBackToLocalQuick() {
     try {
       epochRef.current++;
@@ -1615,18 +1689,43 @@ export function App() {
                     <ShieldCheck size={22} />
                   </div>
                   <h3>暂无有效验证码</h3>
-                  <p>
-                    验证码仅在内存短时留存 (默认 {settings?.otpTtlSeconds ?? 300} 秒自动销毁, 绝不落盘).
-                    可先添加邮箱账号, 或前往「手机配对」绑定安卓手机.
-                  </p>
-                  <div style={{ display: 'inline-flex', gap: 10 }}>
-                    <button type="button" className="btn btn-primary" onClick={() => switchTab('accounts')}>
-                      去配置邮箱监听
-                    </button>
-                    <button type="button" className="btn" onClick={() => switchTab('pairing')}>
-                      去配对手机
-                    </button>
-                  </div>
+                  {(() => {
+                    const hasEmail = accounts.length > 0;
+                    const hasPhone = devices.length > 0;
+                    const ttlText = `验证码仅在内存短时留存 (默认 ${settings?.otpTtlSeconds ?? 300} 秒自动销毁, 绝不落盘).`;
+                    const guideText = !hasEmail && !hasPhone
+                      ? '可先添加邮箱账号, 或前往「手机配对」绑定安卓手机.'
+                      : !hasEmail
+                        ? '手机短信监听已就绪, 如需同步接收邮箱验证码可前往配置邮箱.'
+                        : !hasPhone
+                          ? '邮箱监听已就绪, 如需同步接收短信验证码可前往绑定手机.'
+                          : '邮箱与手机监听均已就绪, 新验证码到达后将自动显示.';
+                    return (
+                      <>
+                        <p>
+                          {ttlText} {guideText}
+                        </p>
+                        {(!hasEmail || !hasPhone) && (
+                          <div style={{ display: 'inline-flex', gap: 10 }}>
+                            {!hasEmail && (
+                              <button type="button" className="btn btn-primary" onClick={() => switchTab('accounts')}>
+                                去配置邮箱监听
+                              </button>
+                            )}
+                            {!hasPhone && (
+                              <button
+                                type="button"
+                                className={hasEmail ? 'btn btn-primary' : 'btn'}
+                                onClick={() => switchTab('pairing')}
+                              >
+                                去配对手机
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               ) : (
                 <div className="otp-list">
@@ -2266,6 +2365,120 @@ export function App() {
                     <button type="submit" className="btn btn-primary">
                       应用桌面设置
                     </button>
+                  </div>
+                </form>
+              )}
+
+              {bootstrap?.isDesktop && (
+                <form className="card" onSubmit={handleSaveNotifyPrefs}>
+                  <div className="card-header">
+                    <h3 className="card-title">桌面通知与提醒 (仅保存在本机)</h3>
+                    <span className={`pill ${notifyForm.notifyMode === 'off' ? '' : 'blue'}`}>
+                      <Bell size={12} aria-hidden="true" />
+                      {notifyForm.notifyMode === 'custom'
+                        ? '自绘制悬浮通知'
+                        : notifyForm.notifyMode === 'native'
+                          ? 'Windows 原生通知'
+                          : '已关闭'}
+                    </span>
+                  </div>
+                  <div className="form-grid">
+                    <div className="field">
+                      <label htmlFor="desk-notify-mode">提醒方式</label>
+                      <CustomSelect
+                        id="desk-notify-mode"
+                        ariaLabel="提醒方式"
+                        value={notifyForm.notifyMode}
+                        options={[
+                          { value: 'custom', label: '自绘制悬浮通知 (推荐 · 不抢焦点不落盘)' },
+                          { value: 'native', label: 'Windows 原生通知 (系统通知中心)' },
+                          { value: 'off', label: '关闭桌面通知' },
+                        ]}
+                        onChange={(val) =>
+                          setNotifyForm((prev) => ({ ...prev, notifyMode: val as DesktopNotifyMode }))
+                        }
+                      />
+                    </div>
+                    {notifyForm.notifyMode !== 'off' && (
+                      <div className="field">
+                        <label htmlFor="desk-notify-trigger">触发时机</label>
+                        <CustomSelect
+                          id="desk-notify-trigger"
+                          ariaLabel="触发时机"
+                          value={notifyForm.notifyTrigger}
+                          options={[
+                            { value: 'when_no_otp_input', label: '仅当前页存在验证码输入框时静默 (推荐)' },
+                            { value: 'always', label: '始终提醒 (桌面主窗口未在前台时)' },
+                          ]}
+                          onChange={(val) =>
+                            setNotifyForm((prev) => ({
+                              ...prev,
+                              notifyTrigger: val as DesktopNotifyTrigger,
+                            }))
+                          }
+                        />
+                      </div>
+                    )}
+                    {notifyForm.notifyMode === 'custom' && (
+                      <div className="field">
+                        <label htmlFor="desk-notify-dur">自动停留时长</label>
+                        <CustomSelect
+                          id="desk-notify-dur"
+                          ariaLabel="自动停留时长"
+                          value={String(notifyForm.notifyDurationSec)}
+                          options={[
+                            { value: '8', label: '8 秒 (悬停暂停)' },
+                            { value: '12', label: '12 秒 (推荐 · 悬停暂停)' },
+                            { value: '20', label: '20 秒 (悬停暂停)' },
+                            { value: '0', label: '手动关闭 (验证码过期时自动关闭)' },
+                          ]}
+                          onChange={(val) =>
+                            setNotifyForm((prev) => ({ ...prev, notifyDurationSec: Number(val) }))
+                          }
+                        />
+                      </div>
+                    )}
+                    {notifyForm.notifyMode !== 'off' && (
+                      <div className="field full" style={{ gap: 10 }}>
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={notifyForm.notifySound}
+                            onChange={(e) =>
+                              setNotifyForm((prev) => ({ ...prev, notifySound: e.target.checked }))
+                            }
+                          />
+                          <span>弹出提醒时播放轻提示音 (Zulip · Chime)</span>
+                        </label>
+                        {notifyForm.notifyMode === 'native' && (
+                          <>
+                            <div className="notify-status-note">
+                              为严格满足验证码零落盘，Windows 原生通知正文始终隐藏明文验证码，点击通知内「复制」即可直接从内存复制并标已读；如需在通知中直接查看明文验证码，请使用「自绘制悬浮通知」。
+                            </div>
+                            {bootstrap.nativeNotifyAvailable === false && (
+                              <div className="notify-status-note">
+                                {bootstrap.nativeNotifyError || '当前实例未启用 Windows 原生通知，建议改用「自绘制悬浮通知」。'}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ marginTop: 14, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                    <button type="submit" className="btn btn-primary" disabled={notifySaveBusy}>
+                      {notifySaveBusy ? '保存中…' : '保存通知设置'}
+                    </button>
+                    {notifyForm.notifyMode !== 'off' && (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={notifyTestBusy}
+                        onClick={() => void handleTestDesktopNotify()}
+                      >
+                        {notifyTestBusy ? '发送中…' : '发送测试通知'}
+                      </button>
+                    )}
                   </div>
                 </form>
               )}

@@ -7,6 +7,7 @@ export interface WSClientHooks {
   onStateChange: (state: ConnectionState, lastError: string, authRequired: boolean) => void;
   onEvent: (ev: WSEventEnvelope) => void;
   onConnected?: () => void;
+  onHeartbeat?: () => void;
 }
 
 const PING_INTERVAL_MS = 20_000;
@@ -34,6 +35,7 @@ export class Fy1WSClient {
   private currentState: ConnectionState = 'disconnected';
   private lastError = '';
   private authRequired = false;
+  private currentIsLoopback = false;
 
   constructor(hooks: WSClientHooks) {
     this.hooks = hooks;
@@ -53,6 +55,22 @@ export class Fy1WSClient {
 
   get isOpen(): boolean {
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  }
+
+  get isLoopbackOpen(): boolean {
+    return this.isOpen && this.currentIsLoopback;
+  }
+
+  sendLoopbackPresence(payload: object): boolean {
+    if (!this.isLoopbackOpen || !this.ws) {
+      return false;
+    }
+    try {
+      this.ws.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private setState(state: ConnectionState, lastError = '', authRequired = this.authRequired): void {
@@ -87,6 +105,7 @@ export class Fy1WSClient {
   disconnect(): void {
     this.generation++;
     this.connecting = false;
+    this.currentIsLoopback = false;
     this.clearTimers();
     if (this.ws) {
       try {
@@ -228,6 +247,7 @@ export class Fy1WSClient {
       // Step 3: Establish single WebSocket instance.
       const ws = new WebSocket(wsUrl);
       this.ws = ws;
+      const targetIsLoopback = parsed.isLoopback;
 
       ws.onopen = () => {
         if (gen !== this.generation) {
@@ -235,6 +255,7 @@ export class Fy1WSClient {
           return;
         }
         this.connecting = false;
+        this.currentIsLoopback = targetIsLoopback;
         this.backoffMs = INITIAL_BACKOFF_MS;
         this.setState('connected', '', authReq);
         this.startHeartbeat(gen, ws);
@@ -261,6 +282,7 @@ export class Fy1WSClient {
       ws.onclose = () => {
         if (gen !== this.generation) return;
         this.connecting = false;
+        this.currentIsLoopback = false;
         this.clearTimers();
         this.ws = null;
         // Schedule backoff timer BEFORE emitting state change so any re-entrant ensureConnected() respects backoff!
@@ -270,6 +292,7 @@ export class Fy1WSClient {
     } catch (err) {
       if (gen !== this.generation) return;
       this.connecting = false;
+      this.currentIsLoopback = false;
       this.clearTimers();
       this.ws = null;
       const msg = err instanceof Error ? err.message : '无法连接到 Fy1OTP 服务';
@@ -295,6 +318,7 @@ export class Fy1WSClient {
         }
         return;
       }
+      this.hooks.onHeartbeat?.();
       if (this.pongTimer === null) {
         this.pongTimer = setTimeout(() => {
           this.pongTimer = null;

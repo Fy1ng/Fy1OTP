@@ -1,5 +1,7 @@
 import type {
   DesktopBootstrap,
+  DesktopNotifyMode,
+  DesktopNotifyTrigger,
   DiscoveredLANServer,
   EmailAccount,
   OAuthCapability,
@@ -126,10 +128,27 @@ export const api = {
     clearRemoteToken?: boolean;
     startHidden?: boolean;
     autoStart?: boolean;
+    notifyMode?: DesktopNotifyMode;
+    notifyTrigger?: DesktopNotifyTrigger;
+    notifyDurationSec?: number;
+    notifySound?: boolean;
+    notifyHideCodeInNative?: boolean;
   }) {
     return req<DesktopBootstrap>('/_desktop/prefs', {
       method: 'PUT',
       body: JSON.stringify(body),
+    });
+  },
+
+  testDesktopNotification(preview?: {
+    notifyMode?: DesktopNotifyMode;
+    notifyTrigger?: DesktopNotifyTrigger;
+    notifyDurationSec?: number;
+    notifySound?: boolean;
+  }) {
+    return req<{ ok: boolean }>('/_desktop/notify/test', {
+      method: 'POST',
+      body: JSON.stringify(preview ?? {}),
     });
   },
 

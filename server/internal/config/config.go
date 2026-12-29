@@ -179,33 +179,105 @@ type PublicSettings struct {
 	HasSecret     bool     `json:"hasSecret"`
 }
 
+// Desktop notification mode and trigger constants.
+const (
+	NotifyModeCustom = "custom"
+	NotifyModeNative = "native"
+	NotifyModeOff    = "off"
+
+	NotifyTriggerWhenNoOTPInput = "when_no_otp_input"
+	NotifyTriggerAlways         = "always"
+
+	DefaultNotifyDurationSec = 12
+)
+
+// NormalizeNotifyMode validates mode and defaults invalid/empty values to custom.
+func NormalizeNotifyMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case NotifyModeNative:
+		return NotifyModeNative
+	case NotifyModeOff:
+		return NotifyModeOff
+	default:
+		return NotifyModeCustom
+	}
+}
+
+// NormalizeNotifyTrigger validates trigger mode and defaults invalid/empty values to when_no_otp_input.
+func NormalizeNotifyTrigger(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case NotifyTriggerAlways:
+		return NotifyTriggerAlways
+	default:
+		return NotifyTriggerWhenNoOTPInput
+	}
+}
+
+// NormalizeNotifyDurationSec clamps desktop toast display duration to supported presets (0=manual, 8/12/20s).
+func NormalizeNotifyDurationSec(sec int) int {
+	switch sec {
+	case 0, 8, 12, 20:
+		return sec
+	default:
+		return DefaultNotifyDurationSec
+	}
+}
+
 // DesktopPrefs is persisted locally as <desktopDir>/desktop.json (never stored on server).
 type DesktopPrefs struct {
-	Version        int    `json:"version"`
-	Mode           string `json:"mode"` // "local" | "remote"
-	RemoteURL      string `json:"remoteUrl"`
-	RemoteToken    string `json:"-"`
-	EncRemoteToken string `json:"encRemoteToken,omitempty"`
-	StartHidden    bool   `json:"startHidden"`
-	AutoStart      bool   `json:"autoStart"`
+	Version                int    `json:"version"`
+	Mode                   string `json:"mode"` // "local" | "remote"
+	RemoteURL              string `json:"remoteUrl"`
+	RemoteToken            string `json:"-"`
+	EncRemoteToken         string `json:"encRemoteToken,omitempty"`
+	StartHidden            bool   `json:"startHidden"`
+	AutoStart              bool   `json:"autoStart"`
+	NotifyMode             string `json:"notifyMode"`             // "custom" | "native" | "off"
+	NotifyTrigger          string `json:"notifyTrigger"`          // "when_no_otp_input" | "always"
+	NotifyDurationSec      int    `json:"notifyDurationSec"`      // 8 | 12 | 20 | 0 (manual close, still closes on expiry)
+	NotifySound            bool   `json:"notifySound"`            // play O3 chime on desktop notification
+	NotifyHideCodeInNative bool   `json:"notifyHideCodeInNative"` // privacy shield for Windows Action Center
+}
+
+// DefaultDesktopPrefs returns the canonical safe defaults for fresh and upgraded configs.
+func DefaultDesktopPrefs() DesktopPrefs {
+	return DesktopPrefs{
+		Version:                1,
+		Mode:                   "local",
+		NotifyMode:             NotifyModeCustom,
+		NotifyTrigger:          NotifyTriggerWhenNoOTPInput,
+		NotifyDurationSec:      DefaultNotifyDurationSec,
+		NotifySound:            true,
+		NotifyHideCodeInNative: true,
+	}
 }
 
 // PublicDesktopPrefs is the safe desktop API view (never exposes raw remoteToken).
 type PublicDesktopPrefs struct {
-	Mode           string `json:"mode"`
-	RemoteURL      string `json:"remoteUrl"`
-	HasRemoteToken bool   `json:"hasRemoteToken"`
-	StartHidden    bool   `json:"startHidden"`
-	AutoStart      bool   `json:"autoStart"`
+	Mode                   string `json:"mode"`
+	RemoteURL              string `json:"remoteUrl"`
+	HasRemoteToken         bool   `json:"hasRemoteToken"`
+	StartHidden            bool   `json:"startHidden"`
+	AutoStart              bool   `json:"autoStart"`
+	NotifyMode             string `json:"notifyMode"`
+	NotifyTrigger          string `json:"notifyTrigger"`
+	NotifyDurationSec      int    `json:"notifyDurationSec"`
+	NotifySound            bool   `json:"notifySound"`
+	NotifyHideCodeInNative bool   `json:"notifyHideCodeInNative"`
 }
 
 func (p DesktopPrefs) Public() PublicDesktopPrefs {
 	return PublicDesktopPrefs{
-		Mode:           p.Mode,
-		RemoteURL:      p.RemoteURL,
-		HasRemoteToken: p.RemoteToken != "",
-		StartHidden:    p.StartHidden,
-		AutoStart:      p.AutoStart,
+		Mode:                   p.Mode,
+		RemoteURL:              p.RemoteURL,
+		HasRemoteToken:         p.RemoteToken != "",
+		StartHidden:            p.StartHidden,
+		AutoStart:              p.AutoStart,
+		NotifyMode:             NormalizeNotifyMode(p.NotifyMode),
+		NotifyTrigger:          NormalizeNotifyTrigger(p.NotifyTrigger),
+		NotifyDurationSec:      NormalizeNotifyDurationSec(p.NotifyDurationSec),
+		NotifySound:            p.NotifySound,
+		NotifyHideCodeInNative: p.NotifyHideCodeInNative,
 	}
 }
 
@@ -464,12 +536,9 @@ func OpenDesktopPrefsStore(dataDir string) (*DesktopPrefsStore, error) {
 	}
 	path := filepath.Join(dataDir, "desktop.json")
 	st := &DesktopPrefsStore{
-		path:   path,
-		sealer: sealer,
-		current: DesktopPrefs{
-			Version: 1,
-			Mode:    "local",
-		},
+		path:    path,
+		sealer:  sealer,
+		current: DefaultDesktopPrefs(),
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -478,7 +547,9 @@ func OpenDesktopPrefsStore(dataDir string) (*DesktopPrefsStore, error) {
 		}
 		return nil, err
 	}
-	var p DesktopPrefs
+	// Pre-populate defaults BEFORE json.Unmarshal so legacy desktop.json files inherit safe privacy/sound defaults,
+	// while explicit false or 0 values present in JSON are preserved intact.
+	p := DefaultDesktopPrefs()
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, fmt.Errorf("parse desktop prefs: %w", err)
 	}
@@ -491,6 +562,9 @@ func OpenDesktopPrefsStore(dataDir string) (*DesktopPrefsStore, error) {
 	if p.Mode != "local" && p.Mode != "remote" {
 		p.Mode = "local"
 	}
+	p.NotifyMode = NormalizeNotifyMode(p.NotifyMode)
+	p.NotifyTrigger = NormalizeNotifyTrigger(p.NotifyTrigger)
+	p.NotifyDurationSec = NormalizeNotifyDurationSec(p.NotifyDurationSec)
 	st.current = p
 	return st, nil
 }
@@ -512,6 +586,9 @@ func (d *DesktopPrefsStore) Update(fn func(p *DesktopPrefs) error) (DesktopPrefs
 	if draft.Mode != "local" && draft.Mode != "remote" {
 		return DesktopPrefs{}, errors.New("desktop mode must be 'local' or 'remote'")
 	}
+	draft.NotifyMode = NormalizeNotifyMode(draft.NotifyMode)
+	draft.NotifyTrigger = NormalizeNotifyTrigger(draft.NotifyTrigger)
+	draft.NotifyDurationSec = NormalizeNotifyDurationSec(draft.NotifyDurationSec)
 	var err error
 	draft.EncRemoteToken, err = d.sealer.Seal(draft.RemoteToken)
 	if err != nil {

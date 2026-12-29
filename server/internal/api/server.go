@@ -264,6 +264,41 @@ func (s *Server) LatestOTP() (otp.Entry, bool) {
 	return s.otpStore.Latest()
 }
 
+// GetOTPByID returns an active (non-expired) OTP by exact ID (never falls back to latest).
+func (s *Server) GetOTPByID(id string) (otp.Entry, bool) {
+	return s.otpStore.Get(id)
+}
+
+// MarkOTPUsed atomically marks an OTP as used, broadcasts otp.used via Hub,
+// and enqueues mail mark-read when configured (shared by HTTP API and Desktop host).
+func (s *Server) MarkOTPUsed(id string) (entry otp.Entry, seq uint64, changed bool, found bool) {
+	seq = s.hub.Publish(func() (hub.Event, bool) {
+		entry, _, changed, found = s.otpStore.MarkUsed(id)
+		if !found || !changed {
+			return hub.Event{}, false
+		}
+		return hub.Event{
+			Type: "otp.used",
+			Data: map[string]any{"id": entry.ID, "usedAt": entry.UsedAt},
+		}, true
+	})
+	if changed && entry.MailRef != nil && s.mailMgr != nil {
+		s.mailMgr.EnqueueMarkRead(*entry.MailRef)
+	}
+	return entry, seq, changed, found
+}
+
+// HasLoopbackBrowserOtpFocus reports whether a verified loopback browser extension
+// currently reports a focused browser window whose active tab contains an OTP input field.
+func (s *Server) HasLoopbackBrowserOtpFocus(foregroundBrowserFamily string) bool {
+	return s.hub.HasLoopbackBrowserOtpFocus(time.Now().UTC(), 50*time.Second, foregroundBrowserFamily)
+}
+
+// SubscribeEvents returns an in-process ordered channel of Hub events (otp.new/used/deleted/cleared).
+func (s *Server) SubscribeEvents() (<-chan hub.Event, func()) {
+	return s.hub.SubscribeLocal()
+}
+
 // ConfigStore exposes the server config store.
 func (s *Server) ConfigStore() *config.Store {
 	return s.cfgStore
@@ -396,12 +431,16 @@ func (s *Server) isAllowedHost(rawHost string) bool {
 	return false
 }
 
+func isExtensionOrigin(origin string) bool {
+	low := strings.ToLower(strings.TrimSpace(origin))
+	return strings.HasPrefix(low, "chrome-extension://") ||
+		strings.HasPrefix(low, "moz-extension://") ||
+		strings.HasPrefix(low, "safari-web-extension://")
+}
+
 func (s *Server) isAllowedOrigin(origin string) bool {
 	low := strings.ToLower(origin)
-	if strings.HasPrefix(low, "chrome-extension://") ||
-		strings.HasPrefix(low, "moz-extension://") ||
-		strings.HasPrefix(low, "safari-web-extension://") ||
-		strings.HasPrefix(low, "wails://") {
+	if isExtensionOrigin(low) || strings.HasPrefix(low, "wails://") {
 		return true
 	}
 	u, err := url.Parse(origin)
@@ -737,28 +776,10 @@ func (s *Server) handleListOTPs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMarkOTPUsed(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var (
-		entry   otp.Entry
-		changed bool
-		found   bool
-	)
-	seq := s.hub.Publish(func() (hub.Event, bool) {
-		entry, _, changed, found = s.otpStore.MarkUsed(id)
-		if !found || !changed {
-			return hub.Event{}, false
-		}
-		return hub.Event{
-			Type: "otp.used",
-			Data: map[string]any{"id": entry.ID, "usedAt": entry.UsedAt},
-		}, true
-	})
+	entry, seq, changed, found := s.MarkOTPUsed(id)
 	if !found {
 		writeError(w, http.StatusNotFound, "otp not found or expired")
 		return
-	}
-	// Enqueue generation-safe mark-read OUTSIDE hub.Publish so Hub/HTTP never block on mail I/O.
-	if changed && entry.MailRef != nil && s.mailMgr != nil {
-		s.mailMgr.EnqueueMarkRead(*entry.MailRef)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"changed": changed,
@@ -2358,9 +2379,11 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.hub.RegisterAndSnapshotWithPeer(
+	extOrigin := isExtensionOrigin(r.Header.Get("Origin"))
+	s.hub.RegisterAndSnapshotWithMeta(
 		conn,
 		isLoopbackPeer,
+		extOrigin,
 		func() bool {
 			if s.authEpoch.Load() != boundEpoch {
 				return false

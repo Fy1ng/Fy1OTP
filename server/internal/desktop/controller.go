@@ -21,9 +21,30 @@ import (
 	"github.com/fy1ng/fy1otp/internal/api"
 	"github.com/fy1ng/fy1otp/internal/config"
 	"github.com/fy1ng/fy1otp/internal/discovery"
+	"github.com/fy1ng/fy1otp/internal/hub"
 	"github.com/fy1ng/fy1otp/internal/netutil"
 	"github.com/fy1ng/fy1otp/internal/otp"
 )
+
+// OTPEventKind classifies lifecycle events emitted to Desktop tray and notification managers.
+type OTPEventKind string
+
+const (
+	OTPEventNew     OTPEventKind = "new"
+	OTPEventUsed    OTPEventKind = "used"
+	OTPEventDeleted OTPEventKind = "deleted"
+	OTPEventCleared OTPEventKind = "cleared"
+	OTPEventReset   OTPEventKind = "reset"
+)
+
+// OTPEvent carries an ordered OTP lifecycle event bound to a specific Controller targetEpoch.
+type OTPEvent struct {
+	Epoch    uint64
+	Kind     OTPEventKind
+	ID       string
+	Entry    *otp.Entry
+	IsUpdate bool // true when an existing OTP entry is enriched in-place (should refresh UI without replaying sound)
+}
 
 // ControllerOptions allows deterministic testing of firewall & lifecycle hooks without OS prompts.
 type ControllerOptions struct {
@@ -31,6 +52,7 @@ type ControllerOptions struct {
 	AutoPromptFirewallOnStartup bool // true ONLY on primary interactive GUI launch (not --start-hidden or unit tests)
 	InspectFirewall             func(tcpPort int) FirewallStatus
 	ElevateFirewall             func(tcpPort int) (FirewallStatus, error)
+	OnOTPEvent                  func(OTPEvent)
 }
 
 // WindowControls exposes host desktop window actions (frameless custom titlebar) to the loopback bridge.
@@ -42,36 +64,51 @@ type WindowControls struct {
 	Close          func()
 }
 
+// TestNotifyPreviewPrefs carries optional transient preview settings for POST /_desktop/notify/test
+// without mutating persisted DesktopPrefs on disk.
+type TestNotifyPreviewPrefs struct {
+	NotifyMode        *string `json:"notifyMode,omitempty"`
+	NotifyTrigger     *string `json:"notifyTrigger,omitempty"`
+	NotifyDurationSec *int    `json:"notifyDurationSec,omitempty"`
+	NotifySound       *bool   `json:"notifySound,omitempty"`
+}
+
 // Controller coordinates desktop Local vs Remote mode lifecycle and serves the
 // loopback-only UI bridge so WebView JS never sees raw remoteToken or hits CORS issues.
 type Controller struct {
-	dataDir    string
-	webFS      fs.FS
-	prefsStore *config.DesktopPrefsStore
-	lanScanner *discovery.CoalescedScanner
-	onNewOTP   func(otp.Entry)
-	openURL    func(string) error
-	winCtrl    WindowControls
-	opts       ControllerOptions
+	dataDir      string
+	webFS        fs.FS
+	prefsStore   *config.DesktopPrefsStore
+	lanScanner   *discovery.CoalescedScanner
+	onNewOTP     func(otp.Entry)
+	onOTPEvent   func(OTPEvent)
+	onTestNotify func(*TestNotifyPreviewPrefs) error
+	openURL        func(string) error
+	winCtrl        WindowControls
+	opts           ControllerOptions
 
-	modeMu        sync.Mutex // serializes mode/target transitions, start/stop, and listener hot-rebind commits
-	mu            sync.Mutex
-	localCore     *api.Server
-	localLn       net.Listener
-	localHTTP     *http.Server
-	localListen   string
-	localErr      string
-	firewallState FirewallStatus
-	firewallErr   string
-	uacDeclined   bool
-	remoteTr      *http.Transport
-	remoteTrFor   string
-	bridgeLn      net.Listener
-	bridgeHTTP    *http.Server
-	bridgeBaseURL string
-	proxyConns    map[*websocket.Conn]struct{}
-	targetEpoch   uint64
-	closed        bool
+	modeMu          sync.Mutex // serializes mode/target transitions, start/stop, and listener hot-rebind commits
+	mu              sync.Mutex
+	localCore       *api.Server
+	localLn         net.Listener
+	localHTTP       *http.Server
+	localListen     string
+	localErr        string
+	localSubCancel  func()
+	remoteObsCancel context.CancelFunc
+	firewallState   FirewallStatus
+	firewallErr     string
+	uacDeclined     bool
+	nativeNotifyOK  bool
+	nativeNotifyErr string
+	remoteTr        *http.Transport
+	remoteTrFor     string
+	bridgeLn        net.Listener
+	bridgeHTTP      *http.Server
+	bridgeBaseURL   string
+	proxyConns      map[*websocket.Conn]struct{}
+	targetEpoch     uint64
+	closed          bool
 }
 
 // NewController initializes DesktopPrefsStore and starts the loopback UI bridge.
@@ -93,14 +130,16 @@ func NewControllerWithOptions(dataDir string, webFS fs.FS, onNewOTP func(otp.Ent
 	}
 
 	c := &Controller{
-		dataDir:       dataDir,
-		webFS:         webFS,
-		prefsStore:    prefsStore,
-		lanScanner:    discovery.NewCoalescedScanner(discovery.ScanOptions{}),
-		onNewOTP:      onNewOTP,
-		opts:          opts,
-		firewallState: FirewallNotNeeded,
-		proxyConns:    make(map[*websocket.Conn]struct{}),
+		dataDir:        dataDir,
+		webFS:          webFS,
+		prefsStore:     prefsStore,
+		lanScanner:     discovery.NewCoalescedScanner(discovery.ScanOptions{}),
+		onNewOTP:       onNewOTP,
+		onOTPEvent:     opts.OnOTPEvent,
+		opts:           opts,
+		firewallState:  FirewallNotNeeded,
+		nativeNotifyOK: true,
+		proxyConns:     make(map[*websocket.Conn]struct{}),
 	}
 
 	// Start loopback-only desktop bridge server on an ephemeral port.
@@ -142,6 +181,58 @@ func (c *Controller) SetWindowControls(wc WindowControls) {
 	c.mu.Lock()
 	c.winCtrl = wc
 	c.mu.Unlock()
+}
+
+// SetOTPEventHandler sets or updates the ordered OTP lifecycle event callback.
+func (c *Controller) SetOTPEventHandler(fn func(OTPEvent)) {
+	c.mu.Lock()
+	c.onOTPEvent = fn
+	c.mu.Unlock()
+}
+
+// SetTestNotifyHandler registers the callback executed when the user clicks "发送测试通知" in Settings.
+func (c *Controller) SetTestNotifyHandler(fn func(*TestNotifyPreviewPrefs) error) {
+	c.mu.Lock()
+	c.onTestNotify = fn
+	c.mu.Unlock()
+}
+
+// SetNativeNotifyStatus records whether OS native Toast notifications initialized cleanly.
+func (c *Controller) SetNativeNotifyStatus(available bool, errMsg string) {
+	c.mu.Lock()
+	c.nativeNotifyOK = available
+	c.nativeNotifyErr = strings.TrimSpace(errMsg)
+	c.mu.Unlock()
+}
+
+// CurrentTargetEpoch returns the monotonic target generation (bumped on every mode/target change or close).
+func (c *Controller) CurrentTargetEpoch() uint64 {
+	return c.currentTargetEpoch()
+}
+
+// HasLoopbackBrowserOtpFocus reports whether a verified local browser extension on this machine
+// currently has browser focus AND an OTP input field on its active tab.
+// In remote mode, returns false (fail-open to notify) because remote servers cannot attest local loopback browser focus.
+func (c *Controller) HasLoopbackBrowserOtpFocus(foregroundBrowserFamily string) bool {
+	if c.prefsStore.Get().Mode != "local" {
+		return false
+	}
+	c.mu.Lock()
+	core := c.localCore
+	c.mu.Unlock()
+	if core == nil {
+		return false
+	}
+	return core.HasLoopbackBrowserOtpFocus(foregroundBrowserFamily)
+}
+
+func (c *Controller) emitOTPEvent(ev OTPEvent) {
+	c.mu.Lock()
+	fn := c.onOTPEvent
+	c.mu.Unlock()
+	if fn != nil {
+		fn(ev)
+	}
 }
 
 // BridgeURL returns the loopback HTTP URL the Wails WebView loads directly.
@@ -214,6 +305,148 @@ func (c *Controller) LatestOTP(ctx context.Context) (otp.Entry, bool, error) {
 	return payload.Items[0], true, nil
 }
 
+// GetOTPByID retrieves a specific active (non-expired) OTP by exact ID, bound to expectedEpoch when > 0.
+// Never falls back to LatestOTP so expired or old-target notification buttons can never copy the wrong code.
+func (c *Controller) GetOTPByID(ctx context.Context, expectedEpoch uint64, id string) (otp.Entry, bool, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return otp.Entry{}, false, errors.New("empty otp id")
+	}
+	if expectedEpoch > 0 && c.currentTargetEpoch() != expectedEpoch {
+		return otp.Entry{}, false, errors.New("目标服务已切换, 该通知已失效")
+	}
+	prefs := c.prefsStore.Get()
+	if prefs.Mode == "local" {
+		c.mu.Lock()
+		core := c.localCore
+		c.mu.Unlock()
+		if core == nil {
+			return otp.Entry{}, false, errors.New("本地服务未启动")
+		}
+		e, ok := core.GetOTPByID(id)
+		return e, ok, nil
+	}
+
+	remoteBase := strings.TrimRight(strings.TrimSpace(prefs.RemoteURL), "/")
+	if remoteBase == "" {
+		return otp.Entry{}, false, errors.New("未配置远程服务器地址")
+	}
+	target := remoteBase + "/api/v1/otps?includeUsed=true"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return otp.Entry{}, false, err
+	}
+	if prefs.RemoteToken != "" {
+		req.Header.Set("Authorization", "Bearer "+prefs.RemoteToken)
+	}
+	tr := netutil.NewRemoteClientTransport(remoteBase)
+	defer tr.CloseIdleConnections()
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return otp.Entry{}, false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode <= 399 {
+		return otp.Entry{}, false, errors.New("远程服务器返回重定向响应, 已按安全策略拦截")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return otp.Entry{}, false, fmt.Errorf("远程服务器返回状态 %d", resp.StatusCode)
+	}
+	var payload struct {
+		Items []otp.Entry `json:"items"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&payload); err != nil {
+		return otp.Entry{}, false, err
+	}
+	if expectedEpoch > 0 && c.currentTargetEpoch() != expectedEpoch {
+		return otp.Entry{}, false, errors.New("目标服务已切换, 该通知已失效")
+	}
+	now := time.Now().UTC()
+	for _, it := range payload.Items {
+		if it.ID == id {
+			if !it.ExpiresAt.IsZero() && !now.Before(it.ExpiresAt) {
+				return otp.Entry{}, false, nil
+			}
+			return it, true, nil
+		}
+	}
+	return otp.Entry{}, false, nil
+}
+
+// MarkOTPUsed marks an OTP as used in Local or Remote mode, strictly bound to expectedEpoch when > 0.
+// In Local mode it uses Server.MarkOTPUsed so WS broadcast and email mark-read stay consistent.
+func (c *Controller) MarkOTPUsed(ctx context.Context, expectedEpoch uint64, id string) (bool, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false, errors.New("empty otp id")
+	}
+	if expectedEpoch > 0 && c.currentTargetEpoch() != expectedEpoch {
+		return false, errors.New("目标服务已切换, 该操作已失效")
+	}
+	prefs := c.prefsStore.Get()
+	if prefs.Mode == "local" {
+		c.mu.Lock()
+		core := c.localCore
+		c.mu.Unlock()
+		if core == nil {
+			return false, errors.New("本地服务未启动")
+		}
+		_, _, changed, found := core.MarkOTPUsed(id)
+		if !found {
+			return false, nil
+		}
+		return changed, nil
+	}
+
+	remoteBase := strings.TrimRight(strings.TrimSpace(prefs.RemoteURL), "/")
+	if remoteBase == "" {
+		return false, errors.New("未配置远程服务器地址")
+	}
+	target := remoteBase + "/api/v1/otps/" + url.PathEscape(id) + "/used"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, nil)
+	if err != nil {
+		return false, err
+	}
+	if prefs.RemoteToken != "" {
+		req.Header.Set("Authorization", "Bearer "+prefs.RemoteToken)
+	}
+	tr := netutil.NewRemoteClientTransport(remoteBase)
+	defer tr.CloseIdleConnections()
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode <= 399 {
+		return false, errors.New("远程服务器返回重定向响应, 已按安全策略拦截")
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("远程服务器返回状态 %d", resp.StatusCode)
+	}
+	var payload struct {
+		Changed bool `json:"changed"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&payload)
+	return payload.Changed, nil
+}
+
 // Close shuts down local core/server (if running), proxied WS connections, and the loopback bridge cleanly.
 // Releases modeMu BEFORE awaiting bridgeHTTP.Shutdown so an in-flight settings handler waiting on modeMu
 // can never deadlock with Close().
@@ -229,9 +462,11 @@ func (c *Controller) Close() {
 	if oldRemoteTr != nil {
 		oldRemoteTr.CloseIdleConnections()
 	}
+	c.stopRemoteObserverLocked()
 	c.closeAllProxyWS()
 	c.stopLocalLocked()
 	c.modeMu.Unlock()
+	c.emitOTPEvent(OTPEvent{Epoch: c.currentTargetEpoch(), Kind: OTPEventReset})
 
 	if c.bridgeHTTP != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -303,7 +538,10 @@ func (c *Controller) remoteTransportFor(remoteURL string) *http.Transport {
 
 func (c *Controller) applyCurrentModeLocked() error {
 	prefs := c.prefsStore.Get()
+	c.stopRemoteObserverLocked()
 	c.closeAllProxyWS()
+	epoch := c.currentTargetEpoch()
+	c.emitOTPEvent(OTPEvent{Epoch: epoch, Kind: OTPEventReset})
 	if prefs.Mode == "remote" {
 		c.stopLocalLocked()
 		c.mu.Lock()
@@ -311,9 +549,228 @@ func (c *Controller) applyCurrentModeLocked() error {
 		c.firewallState = FirewallNotNeeded
 		c.firewallErr = ""
 		c.mu.Unlock()
+		c.startRemoteObserverLocked(epoch, prefs.RemoteURL, prefs.RemoteToken)
 		return nil
 	}
-	return c.startLocalLocked()
+	return c.startLocalLocked(epoch)
+}
+
+func buildRemoteWSURL(rawBase string) (string, *url.URL, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(rawBase), "/")
+	target, err := url.Parse(trimmed)
+	if err != nil || target.Host == "" {
+		return "", nil, errors.New("远程服务器地址无效")
+	}
+	wsScheme := "ws"
+	if target.Scheme == "https" {
+		wsScheme = "wss"
+	}
+	wsURL := *target
+	wsURL.Scheme = wsScheme
+	wsURL.Path = strings.TrimRight(target.Path, "/") + "/ws"
+	wsURL.RawQuery = ""
+	wsURL.Fragment = ""
+	return wsURL.String(), target, nil
+}
+
+func (c *Controller) stopRemoteObserverLocked() {
+	c.mu.Lock()
+	cancel := c.remoteObsCancel
+	c.remoteObsCancel = nil
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// startRemoteObserverLocked maintains a single background WebSocket subscription in Remote mode
+// so tray tooltips and desktop notifications stay live even when the main window is closed or hidden.
+func (c *Controller) startRemoteObserverLocked(epoch uint64, remoteURL, remoteToken string) {
+	cleanURL := strings.TrimRight(strings.TrimSpace(remoteURL), "/")
+	if cleanURL == "" {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		cancel()
+		return
+	}
+	c.remoteObsCancel = cancel
+	c.mu.Unlock()
+
+	go c.runRemoteObserver(ctx, epoch, cleanURL, remoteToken)
+}
+
+func (c *Controller) runRemoteObserver(ctx context.Context, epoch uint64, remoteURL, remoteToken string) {
+	wsURL, target, err := buildRemoteWSURL(remoteURL)
+	if err != nil {
+		return
+	}
+	seenIDs := make(map[string]struct{})
+	activeRemoteIDs := make(map[string]struct{})
+	backoff := 2 * time.Second
+	const maxBackoff = 30 * time.Second
+
+	for {
+		if ctx.Err() != nil || c.currentTargetEpoch() != epoch {
+			return
+		}
+		hdr := http.Header{}
+		if remoteToken != "" {
+			hdr.Set("Authorization", "Bearer "+remoteToken)
+		}
+		wsDialer := websocket.Dialer{
+			HandshakeTimeout: 10 * time.Second,
+			Proxy:            nil,
+			NetDialContext: func(dCtx context.Context, network, addr string) (net.Conn, error) {
+				if netutil.IsLocalOrPrivateHost(target.Host) {
+					d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+					return d.DialContext(dCtx, network, addr)
+				}
+				return netutil.DialUpstreamTCP(dCtx, addr, "", target.Scheme == "https")
+			},
+		}
+		conn, _, err := wsDialer.DialContext(ctx, wsURL, hdr)
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+				if backoff < maxBackoff {
+					backoff *= 2
+					if backoff > maxBackoff {
+						backoff = maxBackoff
+					}
+				}
+				continue
+			}
+		}
+
+		backoff = 2 * time.Second
+		stopConn := make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = conn.Close()
+			case <-stopConn:
+			}
+		}()
+
+		pingTicker := time.NewTicker(20 * time.Second)
+		pingDone := make(chan struct{})
+		go func() {
+			defer pingTicker.Stop()
+			for {
+				select {
+				case <-pingDone:
+					return
+				case <-ctx.Done():
+					return
+				case <-pingTicker.C:
+					_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+					if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"ping"}`)); err != nil {
+						_ = conn.Close()
+						return
+					}
+				}
+			}
+		}()
+
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(65 * time.Second))
+			_, msg, rErr := conn.ReadMessage()
+			if rErr != nil {
+				break
+			}
+			if ctx.Err() != nil || c.currentTargetEpoch() != epoch {
+				break
+			}
+			var env struct {
+				Type string          `json:"type"`
+				Data json.RawMessage `json:"data"`
+			}
+			if json.Unmarshal(msg, &env) != nil {
+				continue
+			}
+			switch env.Type {
+			case "snapshot":
+				var snap struct {
+					OTPs []otp.Entry `json:"otps"`
+				}
+				if json.Unmarshal(env.Data, &snap) == nil {
+					nowUTC := time.Now().UTC()
+					liveInSnap := make(map[string]struct{}, len(snap.OTPs))
+					for _, it := range snap.OTPs {
+						if it.ID == "" {
+							continue
+						}
+						seenIDs[it.ID] = struct{}{}
+						if it.UsedAt == nil && (it.ExpiresAt.IsZero() || nowUTC.Before(it.ExpiresAt)) {
+							liveInSnap[it.ID] = struct{}{}
+						}
+					}
+					for prevID := range activeRemoteIDs {
+						if _, stillLive := liveInSnap[prevID]; !stillLive {
+							c.emitOTPEvent(OTPEvent{Epoch: epoch, Kind: OTPEventUsed, ID: prevID})
+						}
+					}
+					activeRemoteIDs = liveInSnap
+				}
+			case "otp.new":
+				var entry otp.Entry
+				if json.Unmarshal(env.Data, &entry) == nil && entry.ID != "" {
+					_, alreadySeen := seenIDs[entry.ID]
+					seenIDs[entry.ID] = struct{}{}
+					if entry.UsedAt == nil {
+						activeRemoteIDs[entry.ID] = struct{}{}
+					}
+					if len(seenIDs) > 256 {
+						seenIDs = map[string]struct{}{entry.ID: {}}
+					}
+					cp := entry
+					c.emitOTPEvent(OTPEvent{
+						Epoch:    epoch,
+						Kind:     OTPEventNew,
+						ID:       entry.ID,
+						Entry:    &cp,
+						IsUpdate: alreadySeen,
+					})
+				}
+			case "otp.used":
+				var d struct {
+					ID string `json:"id"`
+				}
+				if json.Unmarshal(env.Data, &d) == nil && d.ID != "" {
+					delete(activeRemoteIDs, d.ID)
+					c.emitOTPEvent(OTPEvent{Epoch: epoch, Kind: OTPEventUsed, ID: d.ID})
+				}
+			case "otp.deleted":
+				var d struct {
+					ID string `json:"id"`
+				}
+				if json.Unmarshal(env.Data, &d) == nil && d.ID != "" {
+					delete(activeRemoteIDs, d.ID)
+					c.emitOTPEvent(OTPEvent{Epoch: epoch, Kind: OTPEventDeleted, ID: d.ID})
+				}
+			case "otp.cleared":
+				seenIDs = make(map[string]struct{})
+				activeRemoteIDs = make(map[string]struct{})
+				c.emitOTPEvent(OTPEvent{Epoch: epoch, Kind: OTPEventCleared})
+			}
+		}
+
+		close(pingDone)
+		close(stopConn)
+		_ = conn.Close()
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+	}
 }
 
 func newCoreHTTPServer(core *api.Server) *http.Server {
@@ -352,7 +809,7 @@ func (c *Controller) refreshFirewallStateLocked(boundAddr string) {
 	}
 }
 
-func (c *Controller) startLocalLocked() error {
+func (c *Controller) startLocalLocked(epoch uint64) error {
 	c.stopLocalLocked()
 
 	cfgStore, err := config.OpenStore(c.dataDir)
@@ -405,10 +862,12 @@ func (c *Controller) startLocalLocked() error {
 	})
 
 	httpSrv := newCoreHTTPServer(core)
+	evCh, subCancel := core.SubscribeEvents()
 
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
+		subCancel()
 		_ = ln.Close()
 		core.Close()
 		return nil
@@ -418,9 +877,12 @@ func (c *Controller) startLocalLocked() error {
 	c.localHTTP = httpSrv
 	c.localListen = ln.Addr().String()
 	c.localErr = ""
+	c.localSubCancel = subCancel
 	// Read-only startup firewall inspection (never pops surprise UAC on boot autostart).
 	c.refreshFirewallStateLocked(ln.Addr().String())
 	c.mu.Unlock()
+
+	go c.forwardLocalHubEvents(epoch, evCh)
 
 	core.StartWorkers()
 	core.StartLANDiscovery(ln.Addr())
@@ -430,18 +892,66 @@ func (c *Controller) startLocalLocked() error {
 	return nil
 }
 
+func (c *Controller) forwardLocalHubEvents(epoch uint64, ch <-chan hub.Event) {
+	seenIDs := make(map[string]struct{})
+	for ev := range ch {
+		if c.currentTargetEpoch() != epoch {
+			continue
+		}
+		switch ev.Type {
+		case "otp.new":
+			if entry, ok := ev.Data.(otp.Entry); ok && entry.ID != "" {
+				_, alreadySeen := seenIDs[entry.ID]
+				seenIDs[entry.ID] = struct{}{}
+				if len(seenIDs) > 256 {
+					seenIDs = map[string]struct{}{entry.ID: {}}
+				}
+				cp := entry
+				c.emitOTPEvent(OTPEvent{
+					Epoch:    epoch,
+					Kind:     OTPEventNew,
+					ID:       entry.ID,
+					Entry:    &cp,
+					IsUpdate: alreadySeen,
+				})
+			}
+		case "otp.used":
+			if m, ok := ev.Data.(map[string]any); ok {
+				if id, _ := m["id"].(string); id != "" {
+					c.emitOTPEvent(OTPEvent{Epoch: epoch, Kind: OTPEventUsed, ID: id})
+				}
+			}
+		case "otp.deleted":
+			if m, ok := ev.Data.(map[string]any); ok {
+				if id, _ := m["id"].(string); id != "" {
+					c.emitOTPEvent(OTPEvent{Epoch: epoch, Kind: OTPEventDeleted, ID: id})
+				}
+			}
+		case "otp.cleared":
+			seenIDs = make(map[string]struct{})
+			c.emitOTPEvent(OTPEvent{Epoch: epoch, Kind: OTPEventCleared})
+		}
+	}
+}
+
 func (c *Controller) stopLocalLocked() {
 	c.mu.Lock()
 	core := c.localCore
 	ln := c.localLn
 	httpSrv := c.localHTTP
+	subCancel := c.localSubCancel
 	c.localCore = nil
 	c.localLn = nil
 	c.localHTTP = nil
 	c.localListen = ""
+	c.localSubCancel = nil
 	c.firewallState = FirewallNotNeeded
 	c.firewallErr = ""
 	c.mu.Unlock()
+
+	if subCancel != nil {
+		subCancel()
+	}
 
 	if ln != nil {
 		_ = ln.Close()
@@ -686,6 +1196,7 @@ func (c *Controller) bridgeHandler() http.Handler {
 	mux.HandleFunc("POST /_desktop/window/minimize", c.handleWindowMinimize)
 	mux.HandleFunc("POST /_desktop/window/toggle-maximize", c.handleWindowToggleMaximize)
 	mux.HandleFunc("POST /_desktop/window/close", c.handleWindowClose)
+	mux.HandleFunc("POST /_desktop/notify/test", c.handleTestNotify)
 	mux.HandleFunc("/api/", c.handleProxyOrLocal)
 	mux.HandleFunc("/ws", c.handleWSProxyOrLocal)
 	mux.Handle("/", c.staticUIHandler())
@@ -741,6 +1252,42 @@ func (c *Controller) handleWindowClose(w http.ResponseWriter, r *http.Request) {
 	fn()
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+}
+
+func (c *Controller) handleTestNotify(w http.ResponseWriter, r *http.Request) {
+	if !verifyDirectLoopbackBridgeCaller(r) || !c.verifyBridgeSameOrigin(r) {
+		writeBridgeErr(w, http.StatusForbidden, "test notification requires direct same-origin desktop access")
+		return
+	}
+	var override *TestNotifyPreviewPrefs
+	if r.Body != nil {
+		var parsed TestNotifyPreviewPrefs
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&parsed); err == nil {
+			override = &parsed
+		}
+	}
+	c.mu.Lock()
+	fn := c.onTestNotify
+	c.mu.Unlock()
+	if fn == nil {
+		writeBridgeErr(w, http.StatusNotImplemented, "桌面通知服务未就绪")
+		return
+	}
+	if err := fn(override); err != nil {
+		writeBridgeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+}
+
+func (c *Controller) verifyBridgeSameOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	return strings.EqualFold(canonicalURLOrigin(origin), canonicalURLOrigin(c.bridgeBaseURL))
 }
 
 func verifyDirectLoopbackBridgeCaller(r *http.Request) bool {
@@ -902,6 +1449,8 @@ func (c *Controller) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	localErr := c.localErr
 	fwState := c.firewallState
 	fwErr := c.firewallErr
+	nativeOK := c.nativeNotifyOK
+	nativeErr := c.nativeNotifyErr
 	winCtrl := c.winCtrl
 	c.mu.Unlock()
 
@@ -918,27 +1467,34 @@ func (c *Controller) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"isDesktop":       true,
-		"version":         api.AppVersion,
-		"prefs":           prefs.Public(),
-		"localListen":     localListen,
-		"localError":      localErr,
-		"firewallStatus":  fwState,
-		"firewallError":   fwErr,
-		"customTitleBar":  customTitleBar,
-		"windowTitle":     winTitle,
-		"windowMaximized": winMaximized,
+		"isDesktop":             true,
+		"version":               api.AppVersion,
+		"prefs":                 prefs.Public(),
+		"localListen":           localListen,
+		"localError":            localErr,
+		"firewallStatus":        fwState,
+		"firewallError":         fwErr,
+		"nativeNotifyAvailable": nativeOK,
+		"nativeNotifyError":     nativeErr,
+		"customTitleBar":        customTitleBar,
+		"windowTitle":           winTitle,
+		"windowMaximized":       winMaximized,
 	})
 }
 
 func (c *Controller) handleUpdatePrefs(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Mode             *string `json:"mode"`
-		RemoteURL        *string `json:"remoteUrl"`
-		NewRemoteToken   *string `json:"newRemoteToken"`
-		ClearRemoteToken bool    `json:"clearRemoteToken"`
-		StartHidden      *bool   `json:"startHidden"`
-		AutoStart        *bool   `json:"autoStart"`
+		Mode                   *string `json:"mode"`
+		RemoteURL              *string `json:"remoteUrl"`
+		NewRemoteToken         *string `json:"newRemoteToken"`
+		ClearRemoteToken       bool    `json:"clearRemoteToken"`
+		StartHidden            *bool   `json:"startHidden"`
+		AutoStart              *bool   `json:"autoStart"`
+		NotifyMode             *string `json:"notifyMode"`
+		NotifyTrigger          *string `json:"notifyTrigger"`
+		NotifyDurationSec      *int    `json:"notifyDurationSec"`
+		NotifySound            *bool   `json:"notifySound"`
+		NotifyHideCodeInNative *bool   `json:"notifyHideCodeInNative"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&body); err != nil {
 		writeBridgeErr(w, http.StatusBadRequest, "invalid JSON")
@@ -982,6 +1538,33 @@ func (c *Controller) handleUpdatePrefs(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.AutoStart != nil {
 			p.AutoStart = *body.AutoStart
+		}
+		if body.NotifyMode != nil {
+			m := strings.ToLower(strings.TrimSpace(*body.NotifyMode))
+			if m != config.NotifyModeCustom && m != config.NotifyModeNative && m != config.NotifyModeOff {
+				return errors.New("通知模式只能为 custom、native 或 off")
+			}
+			p.NotifyMode = m
+		}
+		if body.NotifyTrigger != nil {
+			tr := strings.ToLower(strings.TrimSpace(*body.NotifyTrigger))
+			if tr != config.NotifyTriggerWhenNoOTPInput && tr != config.NotifyTriggerAlways {
+				return errors.New("触发时机无效")
+			}
+			p.NotifyTrigger = tr
+		}
+		if body.NotifyDurationSec != nil {
+			sec := *body.NotifyDurationSec
+			if sec != 0 && sec != 8 && sec != 12 && sec != 20 {
+				return errors.New("停留时长仅支持 8、12、20 秒或 0 (手动关闭)")
+			}
+			p.NotifyDurationSec = sec
+		}
+		if body.NotifySound != nil {
+			p.NotifySound = *body.NotifySound
+		}
+		if body.NotifyHideCodeInNative != nil {
+			p.NotifyHideCodeInNative = *body.NotifyHideCodeInNative
 		}
 		return nil
 	})
@@ -1099,16 +1682,11 @@ func (c *Controller) handleWSProxyOrLocal(w http.ResponseWriter, r *http.Request
 		writeBridgeErr(w, http.StatusBadGateway, "远程模式尚未配置服务器地址")
 		return
 	}
-	target, err := url.Parse(prefs.RemoteURL)
+	remoteWSURL, target, err := buildRemoteWSURL(prefs.RemoteURL)
 	if err != nil {
-		writeBridgeErr(w, http.StatusBadGateway, "远程服务器地址无效")
+		writeBridgeErr(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	wsScheme := "ws"
-	if target.Scheme == "https" {
-		wsScheme = "wss"
-	}
-	remoteWSURL := fmt.Sprintf("%s://%s/ws", wsScheme, target.Host)
 	hdr := http.Header{}
 	if prefs.RemoteToken != "" {
 		hdr.Set("Authorization", "Bearer "+prefs.RemoteToken)

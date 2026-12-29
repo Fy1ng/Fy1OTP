@@ -13,15 +13,23 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 
 	"github.com/fy1ng/fy1otp/internal/api"
 	"github.com/fy1ng/fy1otp/internal/config"
 	"github.com/fy1ng/fy1otp/internal/desktop"
-	"github.com/fy1ng/fy1otp/internal/otp"
 	"github.com/fy1ng/fy1otp/internal/webui"
 )
 
 func main() {
+	filteredArgs, isPureCOMColdLaunch := filterCOMActivationArgs(os.Args)
+	if isPureCOMColdLaunch {
+		// Launched by Windows COM solely because the user clicked a stale Action Center toast after Fy1OTP exited.
+		// Because OTPs are strictly zero-disk-persistence, no live OTP exists in RAM; exit cleanly without crashing or popping UI.
+		return
+	}
+	os.Args = filteredArgs
+
 	var (
 		flagDataDir         = flag.String("data-dir", "", "Directory for config files (default: OS config dir)")
 		flagStartHidden     = flag.Bool("start-hidden", false, "Start minimized in system tray without opening main window")
@@ -64,7 +72,7 @@ func main() {
 		mainWindow *application.WebviewWindow
 		trayMu     sync.Mutex
 		tray       *application.SystemTray
-		tipTimer   *time.Timer
+		notifyMgr  *notifyManager
 	)
 
 	setTrayTooltip := func(text string) {
@@ -76,6 +84,16 @@ func main() {
 		}
 	}
 
+	getMainHWND := func() uintptr {
+		winMu.Lock()
+		w := mainWindow
+		winMu.Unlock()
+		if w == nil {
+			return 0
+		}
+		return uintptr(w.NativeWindow())
+	}
+
 	startHidden := *flagStartHidden
 	if !startHidden {
 		if prefsStore, pErr := config.OpenDesktopPrefsStore(dataDir); pErr == nil {
@@ -83,36 +101,16 @@ func main() {
 		}
 	}
 
-	ctrl, err := desktop.NewControllerWithOptions(dataDir, webui.DistFS(), func(entry otp.Entry) {
-		issuer := entry.Issuer
-		if issuer == "" {
-			issuer = "新验证码"
-		}
-		setTrayTooltip(fmt.Sprintf("Fy1OTP · 最新: %s %s", issuer, entry.Code))
-		// Reset tray tooltip automatically when this OTP expires so stale codes never linger.
-		rem := time.Until(entry.ExpiresAt)
-		if rem > 0 {
-			trayMu.Lock()
-			if tipTimer != nil {
-				tipTimer.Stop()
-			}
-			tipTimer = time.AfterFunc(rem, func() {
-				setTrayTooltip("Fy1OTP · 实时验证码中转")
-			})
-			trayMu.Unlock()
-		}
-	}, desktop.ControllerOptions{
+	ctrl, err := desktop.NewControllerWithOptions(dataDir, webui.DistFS(), nil, desktop.ControllerOptions{
 		AutoPromptFirewallOnStartup: !startHidden,
 	})
 	if err != nil {
 		log.Fatalf("initialize Fy1OTP desktop controller: %v", err)
 	}
 	defer func() {
-		trayMu.Lock()
-		if tipTimer != nil {
-			tipTimer.Stop()
+		if notifyMgr != nil {
+			notifyMgr.Close()
 		}
-		trayMu.Unlock()
 		ctrl.Close()
 	}()
 
@@ -166,9 +164,10 @@ func main() {
 		w.Focus()
 	}
 
-	// Only enforce single-instance lock for standard user sessions (skip if custom test data-dir is used).
+	// Only enforce single-instance lock & native COM registration for standard user sessions (skip if custom test data-dir is used).
+	customDataDir := strings.TrimSpace(*flagDataDir) != ""
 	var singleInstance *application.SingleInstanceOptions
-	if *flagDataDir == "" {
+	if !customDataDir {
 		singleInstance = &application.SingleInstanceOptions{
 			UniqueID: "io.github.fy1ng.fy1otp.desktop",
 			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
@@ -177,13 +176,36 @@ func main() {
 		}
 	}
 
+	nativeSvc := newSafeNativeNotifyService(
+		dataDir,
+		customDataDir,
+		func(avail bool, errMsg string) {
+			ctrl.SetNativeNotifyStatus(avail, errMsg)
+		},
+		func(res notifications.NotificationResult) {
+			if notifyMgr != nil {
+				notifyMgr.handleNativeResponse(res)
+			}
+		},
+	)
+	notifyMgr = newNotifyManager(ctrl, nativeSvc, getMainHWND, ensureWindow, setTrayTooltip)
+
 	app = application.New(application.Options{
 		Name:           "Fy1OTP",
 		Description:    "Real-time SMS & Email OTP collector and relay",
 		Icon:           desktop.AppIconPNG(),
 		SingleInstance: singleInstance,
+		Services: []application.Service{
+			application.NewService(nativeSvc),
+		},
+		RawMessageHandler: func(window application.Window, message string, originInfo *application.OriginInfo) {
+			notifyMgr.HandleRawMessage(window, message, originInfo)
+		},
 		Windows: application.WindowsOptions{
 			DisableQuitOnLastWindowClosed: true,
+			WndProcInterceptor: func(hwnd uintptr, msg uint32, wParam, lParam uintptr) (uintptr, bool) {
+				return notifyMgr.InterceptWndProc(hwnd, msg, wParam, lParam)
+			},
 		},
 		Linux: application.LinuxOptions{
 			DisableQuitOnLastWindowClosed: true,
@@ -193,9 +215,13 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
 		OnShutdown: func() {
+			notifyMgr.Close()
 			ctrl.Close()
 		},
 	})
+	notifyMgr.BindApp(app)
+	ctrl.SetOTPEventHandler(notifyMgr.HandleOTPEvent)
+	ctrl.SetTestNotifyHandler(notifyMgr.TriggerTestPreview)
 	ctrl.SetOpenURLHandler(app.Browser.OpenURL)
 	ctrl.SetWindowControls(desktop.WindowControls{
 		Title: winTitle,
@@ -258,13 +284,21 @@ func main() {
 	menu.Add("复制最新验证码").OnClick(func(ctx *application.Context) {
 		cctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
+		epoch := ctrl.CurrentTargetEpoch()
 		entry, ok, err := ctrl.LatestOTP(cctx)
 		if err != nil || !ok {
-			setTrayTooltip("Fy1OTP · 当前无有效验证码")
+			notifyMgr.setTransientTrayTooltip("Fy1OTP · 当前无有效验证码", 4*time.Second)
 			return
 		}
-		app.Clipboard.SetText(entry.Code)
-		setTrayTooltip(fmt.Sprintf("Fy1OTP · 已复制 %s (%s)", entry.Code, entry.Issuer))
+		if err := copyDesktopSecret(app, entry.Code); err != nil {
+			notifyMgr.setTransientTrayTooltip("Fy1OTP · 复制失败，剪贴板被占用", 4*time.Second)
+			return
+		}
+		if _, markErr := ctrl.MarkOTPUsed(cctx, epoch, entry.ID); markErr != nil {
+			notifyMgr.setTransientTrayTooltip("Fy1OTP · 已复制最新验证码 (标已读待同步)", 4*time.Second)
+			return
+		}
+		notifyMgr.setTransientTrayTooltip("Fy1OTP · 已复制最新验证码并标已读", 4*time.Second)
 	})
 	menu.AddSeparator()
 	menu.Add("彻底退出 Fy1OTP").OnClick(func(ctx *application.Context) {

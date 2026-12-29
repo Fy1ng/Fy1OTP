@@ -56,6 +56,7 @@ let activeTarget: OTPTarget | null = null;
 let claimInFlight = false;
 let markReadInFlight = false;
 let suppressFocusDropdownUntil = 0;
+let lastReportedOtpPresence = false;
 const attemptedAutoFillIds = new Set<string>();
 let scanDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let interactionRecheckTimerFast: ReturnType<typeof setTimeout> | null = null;
@@ -105,6 +106,10 @@ const overlay = new OTPOverlay({
   },
 });
 
+function hasGenuineOtpTarget(): boolean {
+  return findOTPTargetsInDocument(document).length > 0;
+}
+
 async function markCandidateRead(otpId: string): Promise<void> {
   if (!otpId || claimInFlight || markReadInFlight) return;
   markReadInFlight = true;
@@ -114,7 +119,7 @@ async function markCandidateRead(otpId: string): Promise<void> {
       type: 'CONTENT_MARK_READ',
       otpId,
     } satisfies ContentToSWMessage)) as MarkReadBatchResponse | undefined;
-    await requestStateFromSW(Boolean(activeTarget));
+    await requestStateFromSW(hasGenuineOtpTarget());
     if (!resp?.ok) {
       overlay.showToast(
         resp?.reason === 'auth_required'
@@ -139,7 +144,7 @@ async function markAllCandidatesRead(otpIds: string[]): Promise<void> {
       type: 'CONTENT_MARK_ALL_READ',
       otpIds,
     } satisfies ContentToSWMessage)) as MarkReadBatchResponse | undefined;
-    await requestStateFromSW(Boolean(activeTarget));
+    await requestStateFromSW(hasGenuineOtpTarget());
     if (resp?.ok) {
       if (resp.markedCount > 0) {
         overlay.showToast(`已将 ${resp.markedCount} 条验证码标为已读`, { persistMs: 2200 });
@@ -216,6 +221,7 @@ function syncOverlay(openDropdown?: boolean): void {
 }
 
 async function requestStateFromSW(hasDetectedField: boolean): Promise<void> {
+  lastReportedOtpPresence = hasDetectedField;
   try {
     const resp = (await chrome.runtime.sendMessage({
       type: 'CONTENT_GET_STATE',
@@ -617,12 +623,23 @@ function scheduleDocumentScan(): void {
     }
     const targets = findOTPTargetsInDocument(document);
     if (targets.length > 0) {
-      if (!activeTarget) {
+      if (!activeTarget || (activeTarget.isManualFallback && !overlay.isDropdownOpen)) {
         activeTarget = targets[0];
       }
       void requestStateFromSW(true);
-    } else if (!activeTarget) {
-      overlay.hideAll();
+    } else {
+      // Preserve an active manual fallback target (Alt+Shift+O / context menu on a regular input),
+      // while ALWAYS clearing true OTP presence so desktop notifications are never falsely suppressed.
+      const keepManualFallback = Boolean(
+        activeTarget && activeTarget.isManualFallback && isTargetStillValid(activeTarget)
+      );
+      if (!keepManualFallback) {
+        activeTarget = null;
+        overlay.hideAll();
+      }
+      if (lastReportedOtpPresence) {
+        void requestStateFromSW(false);
+      }
     }
   }, 150);
 }
@@ -630,16 +647,21 @@ function scheduleDocumentScan(): void {
 async function handleManualTrigger(
   msg: Extract<SWToContentMessage, { type: 'SW_TRIGGER_MANUAL_FILL' }>
 ): Promise<{ ok: boolean; error?: string }> {
-  const heuristicTarget = getBestActiveTarget();
+  const realOtpTargets = findOTPTargetsInDocument(document);
+  const heuristicTarget =
+    activeTarget && !activeTarget.isManualFallback && isTargetStillValid(activeTarget)
+      ? activeTarget
+      : realOtpTargets[0] ?? null;
   const deepFocused = msg.preferFocused ? findDeepActiveEditable(document) : null;
 
-  // Refresh latest candidates before attempting direct fill or dropdown.
-  await requestStateFromSW(Boolean(heuristicTarget || deepFocused));
+  // Report ONLY genuine OTP field detection to presence tracking (never inflate generic or manual-fallback inputs).
+  await requestStateFromSW(realOtpTargets.length > 0);
 
   const liveCandidates = state.candidates.filter((c) => Date.now() < Date.parse(c.expiresAt));
   const chosenOtpId = msg.otpId || (msg.directFillLatest ? liveCandidates[0]?.id : undefined);
 
   if (heuristicTarget) {
+    activeTarget = heuristicTarget;
     if (chosenOtpId) {
       const ok = await claimAndFill(chosenOtpId, 'manual', heuristicTarget);
       return { ok, error: ok ? undefined : '填入未完成, 请查看页面提示' };
@@ -702,6 +724,13 @@ chrome.runtime.onMessage.addListener((msg: SWToContentMessage, _sender, sendResp
     void handleManualTrigger(msg).then((res) => sendResponse(res));
     return true;
   }
+  if (msg.type === 'SW_PROBE_OTP_FIELD') {
+    const targets = findOTPTargetsInDocument(document);
+    const hasOtpField = targets.length > 0;
+    lastReportedOtpPresence = hasOtpField;
+    sendResponse({ ok: true, hasOtpField });
+    return;
+  }
 });
 
 // Event wiring
@@ -722,7 +751,20 @@ document.addEventListener(
   },
   true
 );
-window.addEventListener('pagehide', clearInteractionGeometryTimers);
+window.addEventListener('pagehide', () => {
+  clearInteractionGeometryTimers();
+  if (lastReportedOtpPresence) {
+    lastReportedOtpPresence = false;
+    try {
+      void chrome.runtime.sendMessage({
+        type: 'CONTENT_GET_STATE',
+        hasDetectedField: false,
+      } satisfies ContentToSWMessage);
+    } catch {
+      // ignore unload race
+    }
+  }
+});
 window.addEventListener(
   'scroll',
   () => {
@@ -735,7 +777,7 @@ window.addEventListener('resize', () => {
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && activeTarget) {
-    void requestStateFromSW(true);
+    void requestStateFromSW(hasGenuineOtpTarget());
   }
 });
 
@@ -746,7 +788,33 @@ const mo = new MutationObserver(() => {
   scheduleDocumentScan();
 });
 if (document.documentElement) {
-  mo.observe(document.documentElement, { childList: true, subtree: true });
+  mo.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: [
+      'style',
+      'class',
+      'hidden',
+      'type',
+      'disabled',
+      'readonly',
+      'autocomplete',
+      'inputmode',
+      'maxlength',
+      'pattern',
+      'name',
+      'id',
+      'placeholder',
+      'aria-label',
+      'aria-labelledby',
+      'aria-hidden',
+      'data-testid',
+      'max',
+      'step',
+      'for',
+    ],
+  });
 }
 
 // Initial scan after document_idle injection.

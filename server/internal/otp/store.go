@@ -400,6 +400,25 @@ func (s *Store) Latest() (Entry, bool) {
 	return items[0], true
 }
 
+// Get returns a single active (non-expired) OTP by exact ID if present.
+func (s *Store) Get(id string) (Entry, bool) {
+	if strings.TrimSpace(id) == "" {
+		return Entry{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.now().UTC()
+	s.evictLocked(now)
+
+	for i := range s.items {
+		if s.items[i].ID == id {
+			return cloneEntry(s.items[i]), true
+		}
+	}
+	return Entry{}, false
+}
+
 // MarkUsed atomically marks an OTP as used. Only the first call transitions usedAt
 // and returns changed=true, preventing concurrent browser tabs from double-submitting.
 func (s *Store) MarkUsed(id string) (entry Entry, seq uint64, changed bool, found bool) {

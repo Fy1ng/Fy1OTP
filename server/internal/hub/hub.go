@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,30 +23,71 @@ type Event struct {
 	ServerTime time.Time `json:"serverTime,omitempty"`
 }
 
+// BrowserPresence stores ephemeral loopback browser-extension focus & OTP-field state for one WS client.
+// Never persisted to disk, never broadcast, and never increments global event seq.
+type BrowserPresence struct {
+	ClientType           string
+	BrowserFamily        string
+	BrowserFocused       bool
+	ActiveTabHasOtpField bool
+	UpdatedAt            time.Time
+}
+
 // Client represents one connected WebSocket subscriber.
 type Client struct {
-	hub        *Hub
-	conn       *websocket.Conn
-	send       chan []byte
-	snapshotAt uint64
-	isLoopback bool
-	closeOnce  sync.Once
+	hub               *Hub
+	conn              *websocket.Conn
+	send              chan []byte
+	snapshotAt        uint64
+	isLoopback        bool
+	isExtensionOrigin bool
+	presence          BrowserPresence
+	closeOnce         sync.Once
 }
 
 // Hub owns the global monotonic event sequence number and serializes all state mutations
 // with WebSocket broadcasting and snapshot registration so events are strictly ordered.
 type Hub struct {
-	mu      sync.Mutex
-	seq     uint64
-	clients map[*Client]struct{}
-	closed  bool
+	mu        sync.Mutex
+	seq       uint64
+	clients   map[*Client]struct{}
+	localSubs map[chan Event]struct{}
+	closed    bool
 }
 
 // New creates a new Hub.
 func New() *Hub {
 	return &Hub{
-		clients: make(map[*Client]struct{}),
+		clients:   make(map[*Client]struct{}),
+		localSubs: make(map[chan Event]struct{}),
 	}
+}
+
+// SubscribeLocal registers an in-process ordered event subscriber (used by Desktop notifications).
+// Events are delivered strictly in monotonic Seq order on the returned channel; never blocks Hub locks.
+func (h *Hub) SubscribeLocal() (<-chan Event, func()) {
+	ch := make(chan Event, 128)
+	h.mu.Lock()
+	if h.closed {
+		close(ch)
+		h.mu.Unlock()
+		return ch, func() {}
+	}
+	h.localSubs[ch] = struct{}{}
+	h.mu.Unlock()
+
+	var once sync.Once
+	cancel := func() {
+		once.Do(func() {
+			h.mu.Lock()
+			if _, ok := h.localSubs[ch]; ok {
+				delete(h.localSubs, ch)
+				close(ch)
+			}
+			h.mu.Unlock()
+		})
+	}
+	return ch, cancel
 }
 
 // Seq returns the current monotonic broadcast sequence number.
@@ -78,11 +120,18 @@ func (h *Hub) RegisterAndSnapshotIf(conn *websocket.Conn, checkFn func() bool, s
 // RegisterAndSnapshotWithPeer registers conn along with whether its TCP peer is local loopback,
 // enabling selective eviction of external LAN WebSocket subscribers when LAN listening is turned off.
 func (h *Hub) RegisterAndSnapshotWithPeer(conn *websocket.Conn, isLoopback bool, checkFn func() bool, snapshotFn func(seq uint64) any) (*Client, bool) {
+	return h.RegisterAndSnapshotWithMeta(conn, isLoopback, false, checkFn, snapshotFn)
+}
+
+// RegisterAndSnapshotWithMeta registers conn along with loopback peer & browser-extension origin verification.
+// Only loopback extension clients may report browser foreground OTP-field presence to suppress host desktop alerts.
+func (h *Hub) RegisterAndSnapshotWithMeta(conn *websocket.Conn, isLoopback bool, isExtensionOrigin bool, checkFn func() bool, snapshotFn func(seq uint64) any) (*Client, bool) {
 	c := &Client{
-		hub:        h,
-		conn:       conn,
-		send:       make(chan []byte, sendBufferSize),
-		isLoopback: isLoopback,
+		hub:               h,
+		conn:              conn,
+		send:              make(chan []byte, sendBufferSize),
+		isLoopback:        isLoopback,
+		isExtensionOrigin: isExtensionOrigin,
 	}
 
 	h.mu.Lock()
@@ -141,6 +190,21 @@ func (h *Hub) Broadcast(ev Event) uint64 {
 }
 
 func (h *Hub) fanoutLocked(ev Event) {
+	for ch := range h.localSubs {
+		select {
+		case ch <- ev:
+		default:
+			// Drop oldest event to prioritize freshest notification/revocation state if consumer stalls.
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- ev:
+			default:
+			}
+		}
+	}
 	data, err := json.Marshal(ev)
 	if err != nil {
 		return
@@ -203,10 +267,54 @@ func (h *Hub) Close() {
 		clients = append(clients, c)
 		delete(h.clients, c)
 	}
+	for ch := range h.localSubs {
+		delete(h.localSubs, ch)
+		close(ch)
+	}
 	h.mu.Unlock()
 
 	for _, c := range clients {
 		c.close()
+	}
+}
+
+// HasLoopbackBrowserOtpFocus reports whether a live, verified loopback browser-extension WS client
+// has recently reported that its browser is focused AND its active tab currently has an OTP input field.
+// When foregroundFamily is non-empty (e.g. "chrome", "edge"), a client that reports a DIFFERENT known
+// browser family is ignored so a stale blur from another browser cannot falsely suppress alerts.
+func (h *Hub) HasLoopbackBrowserOtpFocus(now time.Time, ttl time.Duration, foregroundFamily string) bool {
+	fg := normalizeBrowserFamily(foregroundFamily)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for c := range h.clients {
+		if !c.isLoopback || !c.isExtensionOrigin {
+			continue
+		}
+		p := c.presence
+		if p.ClientType != "browser_extension" || !p.BrowserFocused || !p.ActiveTabHasOtpField {
+			continue
+		}
+		if p.UpdatedAt.IsZero() || now.Sub(p.UpdatedAt) > ttl {
+			continue
+		}
+		if fg != "" && p.BrowserFamily != "" && p.BrowserFamily != fg {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func normalizeBrowserFamily(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if len(s) > 32 {
+		s = s[:32]
+	}
+	switch s {
+	case "chrome", "edge", "brave", "firefox", "vivaldi", "opera", "arc", "chromium":
+		return s
+	default:
+		return ""
 	}
 }
 
@@ -260,9 +368,54 @@ func (c *Client) readPump() {
 		_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
 
 		var req struct {
-			Type string `json:"type"`
+			Type                 string `json:"type"`
+			ClientType           string `json:"clientType"`
+			BrowserFamily        string `json:"browserFamily"`
+			BrowserFocused       bool   `json:"browserFocused"`
+			ActiveTabHasOtpField bool   `json:"activeTabHasOtpField"`
+			Presence             *struct {
+				ClientType           string `json:"clientType"`
+				BrowserFamily        string `json:"browserFamily"`
+				BrowserFocused       bool   `json:"browserFocused"`
+				ActiveTabHasOtpField bool   `json:"activeTabHasOtpField"`
+			} `json:"presence"`
 		}
-		if json.Unmarshal(payload, &req) == nil && req.Type == "ping" {
+		if json.Unmarshal(payload, &req) != nil {
+			continue
+		}
+
+		updatePresence := func(clientType, browserFamily string, focused, hasField bool) {
+			if !c.isLoopback || !c.isExtensionOrigin {
+				return
+			}
+			if strings.TrimSpace(clientType) != "browser_extension" {
+				return
+			}
+			c.hub.mu.Lock()
+			if _, stillAlive := c.hub.clients[c]; stillAlive {
+				c.presence = BrowserPresence{
+					ClientType:           "browser_extension",
+					BrowserFamily:        normalizeBrowserFamily(browserFamily),
+					BrowserFocused:       focused,
+					ActiveTabHasOtpField: hasField,
+					UpdatedAt:            time.Now().UTC(),
+				}
+			}
+			c.hub.mu.Unlock()
+		}
+
+		switch req.Type {
+		case "client.presence":
+			updatePresence(req.ClientType, req.BrowserFamily, req.BrowserFocused, req.ActiveTabHasOtpField)
+		case "ping":
+			if req.Presence != nil {
+				updatePresence(
+					req.Presence.ClientType,
+					req.Presence.BrowserFamily,
+					req.Presence.BrowserFocused,
+					req.Presence.ActiveTabHasOtpField,
+				)
+			}
 			pong, _ := json.Marshal(Event{
 				Type:       "pong",
 				ServerTime: time.Now().UTC(),

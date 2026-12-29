@@ -1970,3 +1970,215 @@ textarea::-webkit-scrollbar-thumb:hover,
     grid-template-columns: 1fr;
   }
 }
+
+/* Frameless Desktop Floating OTP Notification Toast (368x168, Pure Light) */
+html.is-desktop-toast,
+html.is-desktop-toast body,
+html.is-desktop-toast #root {
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.desktop-toast-shell {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: stretch;
+  justify-content: stretch;
+  background: #ffffff;
+}
+
+.desktop-toast-shell.empty {
+  background: #ffffff;
+}
+
+.desktop-toast-card {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 13px 14px 12px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  user-select: none;
+}
+
+.desktop-toast-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.desktop-toast-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.desktop-toast-issuer {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.desktop-toast-tag {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.desktop-toast-tag.email {
+  background: #f1f5f9;
+  color: var(--ink-muted);
+}
+
+.desktop-toast-tag.test {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.desktop-toast-close {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--ink-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.desktop-toast-close:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.desktop-toast-body {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 4px 0 6px;
+}
+
+.desktop-toast-code {
+  font-family: var(--font-mono);
+  font-size: 25px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.1;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+
+.desktop-toast-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 0;
+  gap: 2px;
+}
+
+.desktop-toast-ttl {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.desktop-toast-source {
+  font-size: 11px;
+  color: var(--ink-faint);
+  max-width: 118px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.desktop-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.desktop-toast-btn-primary {
+  flex: 1;
+  height: 32px;
+  border-radius: 8px;
+  border: none;
+  background: var(--primary-bg);
+  color: var(--primary-fg);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.desktop-toast-btn-primary:hover {
+  background: var(--primary-hover);
+}
+
+.desktop-toast-btn-primary.is-ok {
+  background: var(--success);
+}
+
+.desktop-toast-btn-primary.is-err {
+  background: var(--danger);
+}
+
+.desktop-toast-btn-secondary {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.desktop-toast-btn-secondary:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.notify-privacy-warn {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.notify-status-note {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
