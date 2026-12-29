@@ -18,6 +18,9 @@ export interface OverlayRenderState {
 }
 
 const HOST_ATTR = 'data-fy1otp-host';
+const PASSIVE_HOST_Z_INDEX = '2147483640';
+const ACTIVE_HOST_Z_INDEX = '2147483647';
+const POPUP_ROLES = new Set(['menu', 'menubar', 'listbox', 'dialog', 'alertdialog', 'tooltip']);
 
 const SHADOW_CSS = `
 :host {
@@ -25,7 +28,7 @@ const SHADOW_CSS = `
   position: fixed;
   inset: 0;
   pointer-events: none;
-  z-index: 2147483647;
+  z-index: ${PASSIVE_HOST_Z_INDEX};
   font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
   font-size: 13px;
   line-height: 1.45;
@@ -81,6 +84,9 @@ const SHADOW_CSS = `
   --toast-btn-fg: #090d14;
   --pill-shadow: 0 2px 6px rgba(0, 0, 0, 0.42);
   --float-shadow: 0 20px 44px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+:host([data-elevated="true"]) {
+  z-index: ${ACTIVE_HOST_Z_INDEX};
 }
 *, *::before, *::after { box-sizing: border-box; }
 
@@ -573,6 +579,225 @@ function hasPasswordManagerMenuBelow(targetRect: DOMRect): boolean {
   return false;
 }
 
+function clampCoord(v: number, limit: number): number {
+  if (limit <= 1) return 0;
+  return Math.max(0, Math.min(Math.round(v), limit - 1));
+}
+
+function shadowAwareContains(ancestor: Element, node: Element): boolean {
+  let cur: Node | null = node;
+  while (cur) {
+    if (ancestor.contains(cur)) return true;
+    const root = cur.getRootNode();
+    cur = root instanceof ShadowRoot ? root.host : null;
+  }
+  return false;
+}
+
+function isKnownOverlayOrPopupElement(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'iframe' || tag === 'dialog' || tag === 'object' || tag === 'embed') {
+    return true;
+  }
+  if (tag.startsWith('com-1password-') || tag.startsWith('bw-') || tag.startsWith('dashlane-')) {
+    return true;
+  }
+  if (
+    el.hasAttribute('data-1p-menu') ||
+    el.hasAttribute('data-bw-inline-menu-list') ||
+    el.hasAttribute('data-bw-inline-menu') ||
+    el.hasAttribute('data-lastpass-icon-root') ||
+    el.hasAttribute('data-lastpass-root') ||
+    el.hasAttribute('popover')
+  ) {
+    return true;
+  }
+  const role = (el.getAttribute('role') || '').trim().toLowerCase();
+  return POPUP_ROLES.has(role);
+}
+
+function isFloatingPositionedElement(el: Element): boolean {
+  const pos = window.getComputedStyle(el).position;
+  return pos === 'fixed' || pos === 'sticky' || pos === 'absolute';
+}
+
+function isOwnTargetHit(el: Element, target: OTPTarget): boolean {
+  if (el === target.primary || el === target.anchorElement) return true;
+  for (const inp of target.inputs) {
+    if (el === inp) return true;
+  }
+  if (el.shadowRoot && shadowAwareContains(el, target.primary)) {
+    return true;
+  }
+  return false;
+}
+
+function getHitStackAt(x: number, y: number, overlayHost: Element | null, target: OTPTarget): Element[] {
+  if (typeof document.elementsFromPoint !== 'function') return [];
+  const raw = document.elementsFromPoint(x, y);
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const out: Element[] = [];
+  for (const el of raw) {
+    if (!el || el === overlayHost || el.hasAttribute?.(HOST_ATTR)) continue;
+    if (
+      el.shadowRoot &&
+      shadowAwareContains(el, target.primary) &&
+      typeof el.shadowRoot.elementsFromPoint === 'function'
+    ) {
+      const inner = el.shadowRoot.elementsFromPoint(x, y);
+      if (Array.isArray(inner) && inner.length > 0) {
+        for (const innerEl of inner) {
+          if (innerEl && innerEl !== el) out.push(innerEl);
+        }
+      }
+    }
+    out.push(el);
+  }
+  return out;
+}
+
+function isPointInsideTarget(x: number, y: number, target: OTPTarget, targetRect: DOMRect): boolean {
+  if (target.kind === 'segmented' && target.inputs.length > 0) {
+    for (const inp of target.inputs) {
+      const r = inp.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return x >= targetRect.left && x <= targetRect.right && y >= targetRect.top && y <= targetRect.bottom;
+}
+
+function isExteriorHitStackOccluded(hits: Element[], target: OTPTarget): boolean {
+  if (hits.length === 0) return false;
+  const topEl = hits[0];
+  const targetRef: Element = target.anchorElement || target.primary;
+  let cur: Element | null = topEl;
+  while (cur && cur !== document.documentElement && !shadowAwareContains(cur, targetRef)) {
+    if (isKnownOverlayOrPopupElement(cur) || isFloatingPositionedElement(cur)) {
+      return true;
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function isInteriorHitStackOccluded(hits: Element[], target: OTPTarget): boolean {
+  if (hits.length === 0) return false;
+  const targetRef: Element = target.anchorElement || target.primary;
+  const targetIdx = hits.findIndex((el) => isOwnTargetHit(el, target));
+  if (targetIdx === -1) {
+    return true;
+  }
+  for (let i = 0; i < targetIdx; i++) {
+    const frontEl = hits[i];
+    let cur: Element | null = frontEl;
+    let hitPopup = false;
+    while (cur && cur !== document.documentElement && !shadowAwareContains(cur, targetRef)) {
+      if (isKnownOverlayOrPopupElement(cur) || isFloatingPositionedElement(cur)) {
+        hitPopup = true;
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    if (hitPopup) return true;
+
+    if (
+      frontEl.tagName === 'LABEL' &&
+      ((frontEl as HTMLLabelElement).control === target.primary || frontEl.contains(target.primary))
+    ) {
+      continue;
+    }
+
+    if (
+      target.anchorElement &&
+      target.anchorElement.contains(frontEl) &&
+      !isKnownOverlayOrPopupElement(frontEl)
+    ) {
+      continue;
+    }
+
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Checks via multi-point viewport hit-testing (`document.elementsFromPoint`) whether
+ * the passive inline trigger pill or its underlying OTP input is covered by a floating
+ * layer (1Password / Bitwarden menu, site autocomplete popup, modal, sticky header, etc.).
+ */
+export function isTriggerOccluded(
+  target: OTPTarget,
+  targetRect: DOMRect,
+  pillRect: DOMRect,
+  overlayHost: Element | null = null
+): boolean {
+  if (typeof document === 'undefined' || typeof document.elementsFromPoint !== 'function') {
+    return false;
+  }
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  if (
+    vw <= 0 ||
+    vh <= 0 ||
+    targetRect.width <= 0 ||
+    targetRect.height <= 0 ||
+    pillRect.width <= 0 ||
+    pillRect.height <= 0
+  ) {
+    return false;
+  }
+
+  const pillCy = clampCoord(pillRect.top + pillRect.height / 2, vh);
+  const pillLeftEdgeX = clampCoord(pillRect.left + 4, vw);
+  const pillCenterX = clampCoord(pillRect.left + pillRect.width / 2, vw);
+  const pillRightEdgeX = clampCoord(pillRect.left + Math.max(4, pillRect.width - 4), vw);
+
+  let anchorBoxRect = targetRect;
+  if (target.kind === 'segmented' && target.inputs.length > 0) {
+    let bestDist = Infinity;
+    for (const inp of target.inputs) {
+      const r = inp.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      const dist = Math.abs(r.left + r.width / 2 - pillCenterX);
+      if (dist < bestDist) {
+        bestDist = dist;
+        anchorBoxRect = r;
+      }
+    }
+  }
+  const anchorX = clampCoord(anchorBoxRect.left + anchorBoxRect.width / 2, vw);
+  const anchorY = clampCoord(anchorBoxRect.top + anchorBoxRect.height / 2, vh);
+
+  const rawPoints: Array<{ x: number; y: number; forceInterior: boolean }> = [
+    { x: pillLeftEdgeX, y: pillCy, forceInterior: false },
+    { x: pillCenterX, y: pillCy, forceInterior: false },
+    { x: pillRightEdgeX, y: pillCy, forceInterior: false },
+    { x: anchorX, y: anchorY, forceInterior: true },
+  ];
+
+  const seen = new Set<string>();
+  for (const pt of rawPoints) {
+    const key = `${pt.x},${pt.y},${pt.forceInterior ? 1 : 0}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const hits = getHitStackAt(pt.x, pt.y, overlayHost, target);
+    if (hits.length === 0) continue;
+
+    const insideTarget = pt.forceInterior || isPointInsideTarget(pt.x, pt.y, target, targetRect);
+    if (insideTarget) {
+      if (isInteriorHitStackOccluded(hits, target)) return true;
+    } else {
+      if (isExteriorHitStackOccluded(hits, target)) return true;
+    }
+  }
+
+  return false;
+}
+
 /**
  * Isolated Shadow DOM overlay (attached to a dedicated <div> host on documentElement,
  * NEVER calling attachShadow directly on <html>). Uses `mode: 'closed'` so page scripts
@@ -616,9 +841,24 @@ export class OTPOverlay {
     this.host.setAttribute('data-theme', isDark ? 'dark' : 'light');
   }
 
+  private syncHostZIndex(): void {
+    if (!this.host) return;
+    const elevated = this.state.dropdownOpen || Boolean(this.toastEl);
+    const nextZ = elevated ? ACTIVE_HOST_Z_INDEX : PASSIVE_HOST_Z_INDEX;
+    if (this.host.style.zIndex !== nextZ) {
+      this.host.style.zIndex = nextZ;
+    }
+    if (elevated) {
+      this.host.setAttribute('data-elevated', 'true');
+    } else {
+      this.host.removeAttribute('data-elevated');
+    }
+  }
+
   private ensureMounted(): ShadowRoot {
     if (this.shadow && this.host?.isConnected) {
       this.syncHostTheme();
+      this.syncHostZIndex();
       return this.shadow;
     }
     this.mqCleanup?.();
@@ -629,7 +869,7 @@ export class OTPOverlay {
     const host = document.createElement('div');
     host.setAttribute(HOST_ATTR, 'true');
     host.style.cssText =
-      'all: initial; position: fixed; inset: 0; pointer-events: none; z-index: 2147483647;';
+      `all: initial; position: fixed; inset: 0; pointer-events: none; z-index: ${PASSIVE_HOST_Z_INDEX};`;
     (document.documentElement || document.body).appendChild(host);
 
     const shadow = host.attachShadow({ mode: 'closed' });
@@ -640,6 +880,7 @@ export class OTPOverlay {
     this.host = host;
     this.shadow = shadow;
     this.syncHostTheme();
+    this.syncHostZIndex();
 
     if (typeof window !== 'undefined' && window.matchMedia) {
       const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -686,10 +927,15 @@ export class OTPOverlay {
 
   scheduleReposition(): void {
     if (this.rafId !== null) return;
-    this.rafId = requestAnimationFrame(() => {
+    let finishedSync = false;
+    const id = requestAnimationFrame(() => {
+      finishedSync = true;
       this.rafId = null;
       this.positionElements();
     });
+    if (!finishedSync) {
+      this.rafId = id;
+    }
   }
 
   showToast(message: string, opts?: { actionLabel?: string; onAction?: () => void; persistMs?: number }): void {
@@ -730,6 +976,7 @@ export class OTPOverlay {
 
     shadow.appendChild(toast);
     this.toastEl = toast;
+    this.syncHostZIndex();
 
     const persistMs = opts?.persistMs ?? 4500;
     if (persistMs > 0) {
@@ -744,6 +991,7 @@ export class OTPOverlay {
     }
     this.toastEl?.remove();
     this.toastEl = null;
+    this.syncHostZIndex();
   }
 
   hideAll(): void {
@@ -753,6 +1001,7 @@ export class OTPOverlay {
     this.dropdownEl?.remove();
     this.dropdownEl = null;
     this.stopTtlTimer();
+    this.syncHostZIndex();
   }
 
   destroy(): void {
@@ -776,6 +1025,7 @@ export class OTPOverlay {
       this.dropdownEl?.remove();
       this.dropdownEl = null;
       this.stopTtlTimer();
+      this.syncHostZIndex();
       return;
     }
 
@@ -828,9 +1078,11 @@ export class OTPOverlay {
     if (!this.state.dropdownOpen || !this.state.target) {
       this.dropdownEl?.remove();
       this.dropdownEl = null;
+      this.syncHostZIndex();
       return;
     }
     const shadow = this.ensureMounted();
+    this.syncHostZIndex();
     if (!this.dropdownEl) {
       const dd = document.createElement('div');
       dd.className = 'dropdown';
@@ -1033,6 +1285,7 @@ export class OTPOverlay {
   }
 
   private positionElements(): void {
+    this.syncHostZIndex();
     if (!this.state.target || !this.state.target.primary.isConnected) return;
     const rect = getTargetBoundingRect(this.state.target);
     const vw = window.innerWidth;
@@ -1049,10 +1302,17 @@ export class OTPOverlay {
       this.triggerBtn.style.display = 'inline-flex';
       const btnW = this.triggerBtn.offsetWidth || 34;
       const btnH = this.triggerBtn.offsetHeight || 24;
-      const left = this.computeTriggerLeft(this.state.target, rect, btnW, vw);
-      const top = Math.max(6, Math.min(rect.top + (rect.height - btnH) / 2, vh - btnH - 6));
-      this.triggerBtn.style.left = `${Math.round(left)}px`;
-      this.triggerBtn.style.top = `${Math.round(top)}px`;
+      const left = Math.round(this.computeTriggerLeft(this.state.target, rect, btnW, vw));
+      const top = Math.round(Math.max(6, Math.min(rect.top + (rect.height - btnH) / 2, vh - btnH - 6)));
+      this.triggerBtn.style.left = `${left}px`;
+      this.triggerBtn.style.top = `${top}px`;
+
+      if (!this.state.dropdownOpen) {
+        const pillRect = new DOMRect(left, top, btnW, btnH);
+        if (isTriggerOccluded(this.state.target, rect, pillRect, this.host)) {
+          this.triggerBtn.style.display = 'none';
+        }
+      }
     }
 
     const pmMenuBelow = hasPasswordManagerMenuBelow(rect);

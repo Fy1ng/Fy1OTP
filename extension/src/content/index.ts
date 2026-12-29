@@ -59,6 +59,8 @@ let claimInFlight = false;
 let suppressFocusDropdownUntil = 0;
 const attemptedAutoFillIds = new Set<string>();
 let scanDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let interactionRecheckTimerFast: ReturnType<typeof setTimeout> | null = null;
+let interactionRecheckTimerSlow: ReturnType<typeof setTimeout> | null = null;
 
 async function copyTextFallback(text: string): Promise<boolean> {
   try {
@@ -98,8 +100,46 @@ const overlay = new OTPOverlay({
   },
 });
 
+function clearInteractionGeometryTimers(): void {
+  if (interactionRecheckTimerFast !== null) {
+    clearTimeout(interactionRecheckTimerFast);
+    interactionRecheckTimerFast = null;
+  }
+  if (interactionRecheckTimerSlow !== null) {
+    clearTimeout(interactionRecheckTimerSlow);
+    interactionRecheckTimerSlow = null;
+  }
+}
+
+/**
+ * Coalesced geometry & hit-test occlusion recheck for cross-input interactions
+ * (1Password / Bitwarden closed Shadow DOM dropdowns & site autocomplete menus
+ * often open or close 0–200ms after focus/mouse/keyboard events without mutating light-DOM childList).
+ */
+function scheduleInteractionGeometryCheck(): void {
+  if (state.siteDisabled || !activeTarget) {
+    clearInteractionGeometryTimers();
+    return;
+  }
+  overlay.scheduleReposition();
+  clearInteractionGeometryTimers();
+  interactionRecheckTimerFast = setTimeout(() => {
+    interactionRecheckTimerFast = null;
+    if (!state.siteDisabled && activeTarget) {
+      overlay.scheduleReposition();
+    }
+  }, 60);
+  interactionRecheckTimerSlow = setTimeout(() => {
+    interactionRecheckTimerSlow = null;
+    if (!state.siteDisabled && activeTarget) {
+      overlay.scheduleReposition();
+    }
+  }, 200);
+}
+
 function syncOverlay(openDropdown?: boolean): void {
   if (state.siteDisabled || !activeTarget || !isTargetStillValid(activeTarget)) {
+    clearInteractionGeometryTimers();
     overlay.hideAll();
     return;
   }
@@ -451,16 +491,24 @@ async function claimAndFill(
 function handleFocusIn(ev: FocusEvent): void {
   const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
   const el = path[0] instanceof HTMLInputElement ? path[0] : ev.target;
-  if (!(el instanceof HTMLInputElement)) return;
-  if (claimInFlight || Date.now() < suppressFocusDropdownUntil) return;
+  if (!(el instanceof HTMLInputElement)) {
+    scheduleInteractionGeometryCheck();
+    return;
+  }
+  if (claimInFlight || Date.now() < suppressFocusDropdownUntil) {
+    scheduleInteractionGeometryCheck();
+    return;
+  }
   const detected = detectOTPTargetForElement(el);
   if (!detected) {
     if (overlay.isDropdownOpen) {
       overlay.update({ dropdownOpen: false });
     }
+    scheduleInteractionGeometryCheck();
     return;
   }
   activeTarget = detected;
+  scheduleInteractionGeometryCheck();
   const shouldAutoOpen = isTargetEmpty(detected);
   void requestStateFromSW(true).then(() => {
     if (claimInFlight || Date.now() < suppressFocusDropdownUntil) return;
@@ -471,6 +519,7 @@ function handleFocusIn(ev: FocusEvent): void {
 }
 
 function handleKeyDown(ev: KeyboardEvent): void {
+  scheduleInteractionGeometryCheck();
   if (!overlay.isDropdownOpen) return;
   if (ev.key === 'ArrowDown') {
     ev.preventDefault();
@@ -492,6 +541,7 @@ function handleKeyDown(ev: KeyboardEvent): void {
 }
 
 function handlePointerDown(ev: MouseEvent): void {
+  scheduleInteractionGeometryCheck();
   if (!overlay.isDropdownOpen) return;
   if (overlay.isEventInsideOverlay(ev)) return;
   if (activeTarget && ev.target instanceof Node && activeTarget.inputs.some((i) => i === ev.target)) {
@@ -599,8 +649,23 @@ chrome.runtime.onMessage.addListener((msg: SWToContentMessage, _sender, sendResp
 
 // Event wiring
 document.addEventListener('focusin', handleFocusIn, true);
+document.addEventListener(
+  'focusout',
+  () => {
+    scheduleInteractionGeometryCheck();
+  },
+  true
+);
 document.addEventListener('keydown', handleKeyDown, true);
 document.addEventListener('mousedown', handlePointerDown, true);
+document.addEventListener(
+  'click',
+  () => {
+    scheduleInteractionGeometryCheck();
+  },
+  true
+);
+window.addEventListener('pagehide', clearInteractionGeometryTimers);
 window.addEventListener(
   'scroll',
   () => {
