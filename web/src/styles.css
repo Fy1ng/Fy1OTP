@@ -259,7 +259,7 @@ a:focus-visible {
 }
 
 .page-header {
-  padding: 18px 24px 12px;
+  padding: 20px 24px 12px;
   min-height: 66px;
   display: flex;
   align-items: center;
@@ -270,15 +270,16 @@ a:focus-visible {
 }
 
 .page-header.page-header-below-chrome {
-  padding: 4px 24px 12px;
-  min-height: 52px;
+  padding: 14px 24px 12px;
+  min-height: 60px;
 }
 
 .page-title {
   margin: 0;
-  font-size: 18px;
+  font-size: 22px;
   font-weight: 700;
-  letter-spacing: -0.015em;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
@@ -308,9 +309,8 @@ a:focus-visible {
 }
 
 .page-header-actions .btn {
-  height: 36px;
-  padding-top: 0;
-  padding-bottom: 0;
+  height: 34px;
+  padding: 0 14px;
 }
 
 .win-controls {
