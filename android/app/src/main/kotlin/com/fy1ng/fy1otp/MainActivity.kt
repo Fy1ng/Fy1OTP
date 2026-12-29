@@ -7,13 +7,9 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.getValue
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fy1ng.fy1otp.ui.MainScreen
 import com.fy1ng.fy1otp.ui.MainViewModel
 import com.fy1ng.fy1otp.ui.theme.Fy1OtpTheme
-import com.fy1ng.fy1otp.ui.theme.resolveIsDarkTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -21,25 +17,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        val lightBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        enableEdgeToEdge(
+            statusBarStyle = lightBarStyle,
+            navigationBarStyle = lightBarStyle,
+        )
 
         setContent {
-            val state by viewModel.uiState.collectAsStateWithLifecycle()
-            val isDark = resolveIsDarkTheme(state.preferences.themeMode)
-
-            SideEffect {
-                val barStyle = if (isDark) {
-                    SystemBarStyle.dark(Color.TRANSPARENT)
-                } else {
-                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-                }
-                enableEdgeToEdge(
-                    statusBarStyle = barStyle,
-                    navigationBarStyle = barStyle,
-                )
-            }
-
-            Fy1OtpTheme(themeMode = state.preferences.themeMode) {
+            Fy1OtpTheme {
                 MainScreen(viewModel = viewModel)
             }
         }

@@ -18,17 +18,6 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-enum class ThemeMode(val storageKey: String, val label: String) {
-    SYSTEM("system", "跟随系统"),
-    LIGHT("light", "浅色外观"),
-    DARK("dark", "深色曜石");
-
-    companion object {
-        fun fromKey(raw: String?): ThemeMode =
-            entries.firstOrNull { it.storageKey == raw } ?: SYSTEM
-    }
-}
-
 data class AppPreferences(
     val monitoringEnabled: Boolean = false,
     val notificationFallbackEnabled: Boolean = false,
@@ -36,7 +25,6 @@ data class AppPreferences(
     val redactedMode: Boolean = false,
     val deviceId: String = "",
     val deviceName: String = defaultDeviceName(),
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val oemAutostartConfirmed: Boolean = false,
     val oemPowerUnrestrictedConfirmed: Boolean = false,
     val recentsLockConfirmed: Boolean = false,
@@ -155,7 +143,6 @@ class AndroidFileStorageBackend(context: Context) : CredentialStorageBackend {
             redactedMode = prefs.getBoolean("redacted_mode", false),
             deviceId = deviceId,
             deviceName = deviceName,
-            themeMode = ThemeMode.fromKey(prefs.getString("theme_mode", ThemeMode.SYSTEM.storageKey)),
             oemAutostartConfirmed = prefs.getBoolean("oem_autostart_confirmed", false),
             oemPowerUnrestrictedConfirmed = prefs.getBoolean("oem_power_confirmed", false),
             recentsLockConfirmed = prefs.getBoolean("recents_lock_confirmed", false),
@@ -170,7 +157,6 @@ class AndroidFileStorageBackend(context: Context) : CredentialStorageBackend {
             .putBoolean("redacted_mode", prefs.redactedMode)
             .putString("device_id", prefs.deviceId)
             .putString("device_name", prefs.deviceName.trim().take(48).ifEmpty { AppPreferences.defaultDeviceName() })
-            .putString("theme_mode", prefs.themeMode.storageKey)
             .putBoolean("oem_autostart_confirmed", prefs.oemAutostartConfirmed)
             .putBoolean("oem_power_confirmed", prefs.oemPowerUnrestrictedConfirmed)
             .putBoolean("recents_lock_confirmed", prefs.recentsLockConfirmed)

@@ -125,13 +125,17 @@ func main() {
 			return
 		}
 		w := app.Window.NewWithOptions(application.WebviewWindowOptions{
-			Name:      "main",
-			Title:     winTitle,
-			Width:     1040,
-			Height:    700,
-			MinWidth:  780,
-			MinHeight: 540,
-			URL:       ctrl.BridgeURL(),
+			Name:             "main",
+			Title:            winTitle,
+			Width:            1040,
+			Height:           700,
+			MinWidth:         780,
+			MinHeight:        540,
+			BackgroundColour: application.NewRGB(243, 245, 248),
+			Windows: application.WindowsWindow{
+				Theme: application.Light,
+			},
+			URL: ctrl.BridgeURL(),
 		})
 		// Allow destroying window on close to release WebView memory while staying resident in tray.
 		w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {

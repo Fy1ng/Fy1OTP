@@ -30,17 +30,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
-import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NetworkCheck
@@ -100,7 +97,6 @@ import com.fy1ng.fy1otp.core.NotificationRedactionKind
 import com.fy1ng.fy1otp.core.RelayActivityItem
 import com.fy1ng.fy1otp.core.RelayEventStatus
 import com.fy1ng.fy1otp.core.RomGuide
-import com.fy1ng.fy1otp.core.ThemeMode
 import com.fy1ng.fy1otp.ui.scanner.QrScannerSheet
 import com.fy1ng.fy1otp.ui.theme.Fy1OtpBrandLogo
 import com.fy1ng.fy1otp.ui.theme.LinearCard
@@ -108,7 +104,6 @@ import com.fy1ng.fy1otp.ui.theme.LocalFy1OtpPalette
 import com.fy1ng.fy1otp.ui.theme.PillTone
 import com.fy1ng.fy1otp.ui.theme.PrimaryActionButton
 import com.fy1ng.fy1otp.ui.theme.SecondaryActionButton
-import com.fy1ng.fy1otp.ui.theme.SegmentedOptionBar
 import com.fy1ng.fy1otp.ui.theme.StatusPill
 import com.fy1ng.fy1otp.ui.theme.TabularMonoStyle
 import java.time.Instant
@@ -154,10 +149,7 @@ fun MainScreen(
         containerColor = p.bg,
         contentColor = p.ink,
         topBar = {
-            TopHeaderBar(
-                themeMode = state.preferences.themeMode,
-                onCycleTheme = viewModel::cycleThemeMode,
-            )
+            TopHeaderBar()
         },
         bottomBar = {
             BottomTabNavigation(
@@ -263,7 +255,6 @@ fun MainScreen(
                     },
                     onOpenQrScanner = { viewModel.openQrScanner(true) },
                     onGoServerTab = { viewModel.selectTab(NavTab.SERVER) },
-                    onSendTestPush = viewModel::sendConnectivityTestOtp,
                     onTestConnection = viewModel::testCurrentConnection,
                     onClearActivity = viewModel::clearRecentActivity,
                 )
@@ -283,10 +274,10 @@ fun MainScreen(
 
                 NavTab.SETTINGS -> SettingsTabContent(
                     state = state,
-                    onThemeSelect = viewModel::setThemeMode,
                     onRedactedToggle = viewModel::setRedactedMode,
                     onBootAutoStartToggle = viewModel::setAutoStartOnBoot,
                     onSaveDeviceName = viewModel::setDeviceName,
+                    onSendTestPush = viewModel::sendConnectivityTestOtp,
                 )
             }
 
@@ -337,10 +328,7 @@ fun MainScreen(
 }
 
 @Composable
-private fun TopHeaderBar(
-    themeMode: ThemeMode,
-    onCycleTheme: () -> Unit,
-) {
+private fun TopHeaderBar() {
     val p = LocalFy1OtpPalette.current
     Column(
         modifier = Modifier
@@ -351,45 +339,21 @@ private fun TopHeaderBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Fy1OtpBrandLogo(size = 32.dp)
-                Column {
-                    Text(
-                        text = "Fy1OTP",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = p.ink,
-                    )
-                    Text(
-                        text = "短信验证码实时接力",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = p.inkFaint,
-                    )
-                }
-            }
-
-            val (themeIcon, themeDesc) = when (themeMode) {
-                ThemeMode.SYSTEM -> Icons.Outlined.BrightnessAuto to "当前外观: 跟随系统 (点击切换)"
-                ThemeMode.LIGHT -> Icons.Outlined.LightMode to "当前外观: 浅色外观 (点击切换)"
-                ThemeMode.DARK -> Icons.Outlined.DarkMode to "当前外观: 深色曜石 (点击切换)"
-            }
-            IconButton(
-                onClick = onCycleTheme,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(8.dp)),
-            ) {
-                Icon(
-                    imageVector = themeIcon,
-                    contentDescription = themeDesc,
-                    tint = p.inkMuted,
-                    modifier = Modifier.size(20.dp),
+            Fy1OtpBrandLogo(size = 32.dp)
+            Column {
+                Text(
+                    text = "Fy1OTP",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.ink,
+                )
+                Text(
+                    text = "短信验证码实时接力",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkFaint,
                 )
             }
         }
@@ -513,7 +477,6 @@ private fun StatusTabContent(
     onOpenAppDetails: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onGoServerTab: () -> Unit,
-    onSendTestPush: () -> Unit,
     onTestConnection: () -> Unit,
     onClearActivity: () -> Unit,
 ) {
@@ -626,25 +589,13 @@ private fun StatusTabContent(
             }
 
             else -> {
-                Row(
+                SecondaryActionButton(
+                    text = if (state.testConnectionBusy) "检测中…" else "测试连接",
+                    icon = Icons.Outlined.NetworkCheck,
+                    enabled = !state.testConnectionBusy,
+                    onClick = onTestConnection,
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    PrimaryActionButton(
-                        text = if (state.simulatePushBusy) "投递中…" else "发送手机联调测试码",
-                        icon = Icons.AutoMirrored.Outlined.Send,
-                        enabled = !state.simulatePushBusy,
-                        onClick = onSendTestPush,
-                        modifier = Modifier.weight(1.3f),
-                    )
-                    SecondaryActionButton(
-                        text = if (state.testConnectionBusy) "检测中…" else "测试连接",
-                        icon = Icons.Outlined.NetworkCheck,
-                        enabled = !state.testConnectionBusy,
-                        onClick = onTestConnection,
-                        modifier = Modifier.weight(0.85f),
-                    )
-                }
+                )
             }
         }
     }
@@ -1654,43 +1605,19 @@ private fun ServerTabContent(
 @Composable
 private fun SettingsTabContent(
     state: MainUiState,
-    onThemeSelect: (ThemeMode) -> Unit,
     onRedactedToggle: (Boolean) -> Unit,
     onBootAutoStartToggle: (Boolean) -> Unit,
     onSaveDeviceName: (String) -> Unit,
+    onSendTestPush: () -> Unit,
 ) {
     val p = LocalFy1OtpPalette.current
     val focusManager = LocalFocusManager.current
     var nameDraft by remember(state.preferences.deviceName) {
         mutableStateOf(state.preferences.deviceName)
     }
+    var advancedOpen by remember { mutableStateOf(false) }
 
-    // 1. Dual-Mode Appearance Card
-    LinearCard {
-        Text(
-            text = "界面外观",
-            style = MaterialTheme.typography.titleMedium,
-            color = p.ink,
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "支持跟随系统自动切换浅色与深色曜石主题",
-            style = MaterialTheme.typography.bodySmall,
-            color = p.inkMuted,
-        )
-        Spacer(Modifier.height(12.dp))
-        SegmentedOptionBar(
-            options = listOf(
-                ThemeMode.SYSTEM to "跟随系统",
-                ThemeMode.LIGHT to "浅色外观",
-                ThemeMode.DARK to "深色曜石",
-            ),
-            selected = state.preferences.themeMode,
-            onSelect = onThemeSelect,
-        )
-    }
-
-    // 2. Privacy & Background Keepalive Preferences
+    // 1. Privacy & Background Keepalive Preferences
     LinearCard {
         Text(
             text = "隐私与后台策略",
@@ -1740,6 +1667,70 @@ private fun SettingsTabContent(
             colors = fy1TextFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+
+    // 2. Collapsible Advanced Settings (Debug / Simulation)
+    LinearCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button) { advancedOpen = !advancedOpen }
+                .defaultMinSize(minHeight = 44.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "高级设置",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.ink,
+                )
+                Text(
+                    text = "联调模拟测试工具",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkFaint,
+                )
+            }
+            Icon(
+                imageVector = if (advancedOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = if (advancedOpen) "收起高级设置" else "展开高级设置",
+                tint = p.inkMuted,
+            )
+        }
+
+        if (advancedOpen) {
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(thickness = 1.dp, color = p.border)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "手机联调测试码模拟",
+                style = MaterialTheme.typography.titleSmall,
+                color = p.ink,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "向当前已绑定的服务端发送一条模拟短信验证码, 用于验证局域网推码与自动填充链路.",
+                style = MaterialTheme.typography.bodySmall,
+                color = p.inkMuted,
+            )
+            Spacer(Modifier.height(10.dp))
+            SecondaryActionButton(
+                text = if (state.simulatePushBusy) "投递中…" else "发送手机联调测试码",
+                icon = Icons.AutoMirrored.Outlined.Send,
+                enabled = state.pairedCredentials != null && !state.simulatePushBusy,
+                onClick = onSendTestPush,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (state.pairedCredentials == null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "请先在「配对连接」页完成服务端配对后再发送测试码.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkFaint,
+                )
+            }
+        }
     }
 
     // 3. Minimal Permission & Zero-Persistence Boundary Card

@@ -30,12 +30,40 @@ import (
 )
 
 const (
-	AppVersion        = "0.1.0"
-	sessionCookieName = "fy1otp_session"
-	maxJSONBodyBytes  = 256 * 1024
-	wsTicketTTL       = 30 * time.Second
-	maxWSTickets      = 256
+	AppVersion                 = "0.1.0"
+	sessionCookieName          = "fy1otp_session"
+	maxJSONBodyBytes           = 256 * 1024
+	wsTicketTTL                = 30 * time.Second
+	maxWSTickets               = 256
+	defaultDeviceHeartbeatSec  = 45
+	defaultDeviceOnlineTTL     = 135 * time.Second
+	defaultDeviceSweepInterval = 15 * time.Second
+	deviceBroadcastMinGap      = 60 * time.Second
 )
+
+type devicePresenceState string
+
+const (
+	deviceStateOnline  devicePresenceState = "online"
+	deviceStatePaused  devicePresenceState = "paused"
+	deviceStateOffline devicePresenceState = "offline"
+)
+
+type devicePresenceEntry struct {
+	State           devicePresenceState
+	LastHeartbeatAt time.Time
+	LastBroadcastAt time.Time
+}
+
+// PairedDeviceView merges persisted non-sensitive device metadata with live in-memory presence.
+type PairedDeviceView struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	PairedAt        string `json:"pairedAt"`
+	LastSeenAt      string `json:"lastSeenAt"`
+	Status          string `json:"status"`
+	LastHeartbeatAt string `json:"lastHeartbeatAt,omitempty"`
+}
 
 // PreparedListenChange represents a pre-bound TCP listener staged before config persistence:
 //   - Commit starts serving HTTP & UDP discovery ONLY AFTER ServerConfig and auth settings have been committed.
@@ -85,12 +113,17 @@ type Server struct {
 	lanEpoch   atomic.Uint64
 	settingsMu sync.Mutex
 
-	mu            sync.Mutex
-	effectiveAddr string
-	listenUnbound bool
-	sessions      map[string]time.Time
-	wsTickets     map[string]wsTicket
-	pairings      map[string]*pairingSession
+	mu                  sync.Mutex
+	effectiveAddr       string
+	listenUnbound       bool
+	sessions            map[string]time.Time
+	wsTickets           map[string]wsTicket
+	pairings            map[string]*pairingSession
+	devicePresence      map[string]*devicePresenceEntry
+	deviceOnlineTTL     time.Duration
+	deviceSweepInterval time.Duration
+	presenceStopCh      chan struct{}
+	presenceStopOnce    sync.Once
 
 	onNewOTP func(otp.Entry)
 }
@@ -102,16 +135,20 @@ func NewServer(cfgStore *config.Store, opts Options) *Server {
 	wsHub := hub.New()
 
 	s := &Server{
-		opts:          opts,
-		cfgStore:      cfgStore,
-		otpStore:      otpStore,
-		hub:           wsHub,
-		lanScanner:    discovery.NewCoalescedScanner(discovery.ScanOptions{}),
-		effectiveAddr: strings.TrimSpace(opts.EffectiveListenAddr),
-		sessions:      make(map[string]time.Time),
-		wsTickets:     make(map[string]wsTicket),
-		pairings:      make(map[string]*pairingSession),
-		onNewOTP:      opts.OnNewOTP,
+		opts:                opts,
+		cfgStore:            cfgStore,
+		otpStore:            otpStore,
+		hub:                 wsHub,
+		lanScanner:          discovery.NewCoalescedScanner(discovery.ScanOptions{}),
+		effectiveAddr:       strings.TrimSpace(opts.EffectiveListenAddr),
+		sessions:            make(map[string]time.Time),
+		wsTickets:           make(map[string]wsTicket),
+		pairings:            make(map[string]*pairingSession),
+		devicePresence:      make(map[string]*devicePresenceEntry),
+		deviceOnlineTTL:     defaultDeviceOnlineTTL,
+		deviceSweepInterval: defaultDeviceSweepInterval,
+		presenceStopCh:      make(chan struct{}),
+		onNewOTP:            opts.OnNewOTP,
 	}
 
 	s.oauthMgr = oauth.NewManager(func(accountID string, expectedVersion uint64, tok oauth.TokenResult) error {
@@ -142,6 +179,8 @@ func NewServer(cfgStore *config.Store, opts Options) *Server {
 			})
 		},
 	)
+
+	go s.runPresenceSweeper()
 
 	return s
 }
@@ -202,8 +241,11 @@ func (s *Server) StartLANDiscovery(boundAddr net.Addr) {
 	})
 }
 
-// Close shuts down email workers, OAuth pollers, discovery responder, WebSocket connections, and wipes in-memory OTPs.
+// Close shuts down email workers, OAuth pollers, discovery responder, presence sweeper, WebSocket connections, and wipes in-memory OTPs.
 func (s *Server) Close() {
+	s.presenceStopOnce.Do(func() {
+		close(s.presenceStopCh)
+	})
 	s.mu.Lock()
 	resp := s.discoveryResp
 	s.discoveryResp = nil
@@ -252,6 +294,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.Handle("POST /api/v1/pairing/session", s.requireAuth(http.HandlerFunc(s.handleCreatePairing)))
 	mux.Handle("GET /api/v1/devices", s.requireAuth(http.HandlerFunc(s.handleListDevices)))
+	mux.Handle("POST /api/v1/devices/heartbeat", s.requireAuth(http.HandlerFunc(s.handleDeviceHeartbeat)))
 	mux.Handle("DELETE /api/v1/devices/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteDevice)))
 	mux.Handle("POST /api/v1/discovery/lan", s.requireAuth(http.HandlerFunc(s.handleDiscoverLAN)))
 
@@ -1080,7 +1123,124 @@ func (s *Server) handlePairingClaim(w http.ResponseWriter, r *http.Request) {
 
 const maxPairedDevices = 20
 
-func (s *Server) recordDeviceActivity(deviceID, deviceName string, isPairing bool) config.PairedDevice {
+func (s *Server) runPresenceSweeper() {
+	interval := s.deviceSweepInterval
+	if interval <= 0 {
+		interval = defaultDeviceSweepInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.presenceStopCh:
+			return
+		case now := <-ticker.C:
+			s.sweepExpiredDevicePresence(now.UTC())
+		}
+	}
+}
+
+func (s *Server) sweepExpiredDevicePresence(now time.Time) {
+	s.mu.Lock()
+	ttl := s.deviceOnlineTTL
+	if ttl <= 0 {
+		ttl = defaultDeviceOnlineTTL
+	}
+	var expiredIDs []string
+	for id, p := range s.devicePresence {
+		if p != nil && p.State == deviceStateOnline && now.Sub(p.LastHeartbeatAt) > ttl {
+			p.State = deviceStateOffline
+			p.LastBroadcastAt = now
+			expiredIDs = append(expiredIDs, id)
+		}
+	}
+	s.mu.Unlock()
+
+	if len(expiredIDs) == 0 {
+		return
+	}
+
+	cfg := s.cfgStore.Get()
+	byID := make(map[string]config.PairedDevice, len(cfg.PairedDevices))
+	for _, d := range cfg.PairedDevices {
+		byID[d.ID] = d
+	}
+	for _, id := range expiredIDs {
+		dev, ok := byID[id]
+		if !ok {
+			continue
+		}
+		view := s.projectDevice(dev, now)
+		s.hub.Publish(func() (hub.Event, bool) {
+			return hub.Event{
+				Type: "device.updated",
+				Data: view,
+			}, true
+		})
+	}
+}
+
+func (s *Server) effectivePresenceStateLocked(p *devicePresenceEntry, now time.Time) devicePresenceState {
+	if p == nil {
+		return deviceStateOffline
+	}
+	switch p.State {
+	case deviceStatePaused:
+		return deviceStatePaused
+	case deviceStateOnline:
+		ttl := s.deviceOnlineTTL
+		if ttl <= 0 {
+			ttl = defaultDeviceOnlineTTL
+		}
+		if !p.LastHeartbeatAt.IsZero() && now.Sub(p.LastHeartbeatAt) <= ttl {
+			return deviceStateOnline
+		}
+		return deviceStateOffline
+	default:
+		return deviceStateOffline
+	}
+}
+
+func (s *Server) projectDeviceLocked(dev config.PairedDevice, now time.Time) PairedDeviceView {
+	p := s.devicePresence[dev.ID]
+	status := s.effectivePresenceStateLocked(p, now)
+	lastSeen := dev.LastSeenAt
+	lastHbISO := ""
+	if p != nil && !p.LastHeartbeatAt.IsZero() {
+		lastHbISO = p.LastHeartbeatAt.UTC().Format(time.RFC3339)
+		prevTS, err := time.Parse(time.RFC3339, lastSeen)
+		if err != nil || p.LastHeartbeatAt.After(prevTS) {
+			lastSeen = lastHbISO
+		}
+	}
+	return PairedDeviceView{
+		ID:              dev.ID,
+		Name:            dev.Name,
+		PairedAt:        dev.PairedAt,
+		LastSeenAt:      lastSeen,
+		Status:          string(status),
+		LastHeartbeatAt: lastHbISO,
+	}
+}
+
+func (s *Server) projectDevice(dev config.PairedDevice, now time.Time) PairedDeviceView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.projectDeviceLocked(dev, now)
+}
+
+func (s *Server) listDeviceViews(devices []config.PairedDevice) []PairedDeviceView {
+	now := time.Now().UTC()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]PairedDeviceView, 0, len(devices))
+	for _, d := range devices {
+		out = append(out, s.projectDeviceLocked(d, now))
+	}
+	return out
+}
+
+func (s *Server) recordDeviceActivity(deviceID, deviceName string, isPairing bool) PairedDeviceView {
 	now := time.Now().UTC()
 	nowISO := now.Format(time.RFC3339)
 	cleanID := strings.TrimSpace(deviceID)
@@ -1150,21 +1310,210 @@ func (s *Server) recordDeviceActivity(deviceID, deviceName string, isPairing boo
 		}
 	}
 
+	s.mu.Lock()
+	s.devicePresence[cleanID] = &devicePresenceEntry{
+		State:           deviceStateOnline,
+		LastHeartbeatAt: now,
+		LastBroadcastAt: now,
+	}
+	view := s.projectDeviceLocked(saved, now)
+	s.mu.Unlock()
+
 	if !isPairing {
 		s.hub.Publish(func() (hub.Event, bool) {
 			return hub.Event{
 				Type: "device.updated",
-				Data: saved,
+				Data: view,
 			}, true
 		})
 	}
-	return saved
+	return view
+}
+
+func (s *Server) handleDeviceHeartbeat(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		DeviceID   string `json:"deviceId"`
+		DeviceName string `json:"deviceName"`
+		Status     string `json:"status"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	cleanID := strings.TrimSpace(body.DeviceID)
+	if len(cleanID) > 64 {
+		cleanID = cleanID[:64]
+	}
+	if cleanID == "" {
+		writeError(w, http.StatusBadRequest, "missing deviceId")
+		return
+	}
+
+	rawStatus := strings.ToLower(strings.TrimSpace(body.Status))
+	if rawStatus == "" {
+		rawStatus = string(deviceStateOnline)
+	}
+	switch rawStatus {
+	case string(deviceStateOnline), string(deviceStatePaused), "unpaired":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid status; expected online, paused, or unpaired")
+		return
+	}
+
+	now := time.Now().UTC()
+	if rawStatus == "unpaired" {
+		s.mu.Lock()
+		delete(s.devicePresence, cleanID)
+		s.mu.Unlock()
+
+		removed := false
+		cur := s.cfgStore.Get()
+		for _, d := range cur.PairedDevices {
+			if d.ID == cleanID {
+				removed = true
+				break
+			}
+		}
+		if removed {
+			removed = false
+			_, _ = s.cfgStore.Update(func(cfg *config.ServerConfig) error {
+				next := make([]config.PairedDevice, 0, len(cfg.PairedDevices))
+				for _, d := range cfg.PairedDevices {
+					if d.ID == cleanID {
+						removed = true
+						continue
+					}
+					next = append(next, d)
+				}
+				cfg.PairedDevices = next
+				return nil
+			})
+		}
+		if removed {
+			s.hub.Publish(func() (hub.Event, bool) {
+				return hub.Event{
+					Type: "device.removed",
+					Data: map[string]any{"id": cleanID},
+				}, true
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"status":  "unpaired",
+			"removed": removed,
+		})
+		return
+	}
+
+	cleanName := strings.TrimSpace(body.DeviceName)
+	if len(cleanName) > 64 {
+		cleanName = cleanName[:64]
+	}
+
+	cur := s.cfgStore.Get()
+	var existing config.PairedDevice
+	found := false
+	for _, d := range cur.PairedDevices {
+		if d.ID == cleanID {
+			existing = d
+			found = true
+			break
+		}
+	}
+
+	if !found {
+		if rawStatus == string(deviceStatePaused) {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":         true,
+				"status":     rawStatus,
+				"registered": false,
+			})
+			return
+		}
+		view := s.recordDeviceActivity(cleanID, cleanName, false)
+		s.mu.Lock()
+		ttlSec := int(s.deviceOnlineTTL.Seconds())
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                   true,
+			"status":               view.Status,
+			"heartbeatIntervalSec": defaultDeviceHeartbeatSec,
+			"onlineTimeoutSec":     ttlSec,
+			"device":               view,
+		})
+		return
+	}
+
+	nameChanged := cleanName != "" && cleanName != existing.Name
+	if nameChanged {
+		_, err := s.cfgStore.Update(func(cfg *config.ServerConfig) error {
+			for i := range cfg.PairedDevices {
+				if cfg.PairedDevices[i].ID == cleanID {
+					cfg.PairedDevices[i].Name = cleanName
+					existing = cfg.PairedDevices[i]
+					break
+				}
+			}
+			return nil
+		})
+		if err == nil {
+			existing.Name = cleanName
+		}
+	}
+
+	nextState := deviceStateOnline
+	if rawStatus == string(deviceStatePaused) {
+		nextState = deviceStatePaused
+	}
+
+	s.mu.Lock()
+	prev := s.devicePresence[cleanID]
+	prevEffective := s.effectivePresenceStateLocked(prev, now)
+	var lastBroadcast time.Time
+	if prev != nil {
+		lastBroadcast = prev.LastBroadcastAt
+	}
+	shouldBroadcast := prevEffective != nextState ||
+		nameChanged ||
+		lastBroadcast.IsZero() ||
+		now.Sub(lastBroadcast) >= deviceBroadcastMinGap
+
+	nextBroadcastAt := lastBroadcast
+	if shouldBroadcast {
+		nextBroadcastAt = now
+	}
+	s.devicePresence[cleanID] = &devicePresenceEntry{
+		State:           nextState,
+		LastHeartbeatAt: now,
+		LastBroadcastAt: nextBroadcastAt,
+	}
+	view := s.projectDeviceLocked(existing, now)
+	ttlSec := int(s.deviceOnlineTTL.Seconds())
+	s.mu.Unlock()
+
+	if shouldBroadcast {
+		s.hub.Publish(func() (hub.Event, bool) {
+			return hub.Event{
+				Type: "device.updated",
+				Data: view,
+			}, true
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                   true,
+		"status":               view.Status,
+		"heartbeatIntervalSec": defaultDeviceHeartbeatSec,
+		"onlineTimeoutSec":     ttlSec,
+		"device":               view,
+	})
 }
 
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfgStore.Get()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"devices": cfg.PairedDevices,
+		"devices": s.listDeviceViews(cfg.PairedDevices),
 	})
 }
 
@@ -1174,6 +1523,10 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing device id")
 		return
 	}
+	s.mu.Lock()
+	delete(s.devicePresence, id)
+	s.mu.Unlock()
+
 	removed := false
 	_, err := s.cfgStore.Update(func(cfg *config.ServerConfig) error {
 		next := make([]config.PairedDevice, 0, len(cfg.PairedDevices))
@@ -1947,7 +2300,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			return map[string]any{
 				"otps":     items,
 				"accounts": s.mailMgr.Statuses(),
-				"devices":  s.cfgStore.Get().PairedDevices,
+				"devices":  s.listDeviceViews(s.cfgStore.Get().PairedDevices),
 			}
 		},
 	)

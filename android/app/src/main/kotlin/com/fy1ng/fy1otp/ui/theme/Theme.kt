@@ -4,14 +4,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,7 +22,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -41,14 +36,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.fy1ng.fy1otp.core.ThemeMode
 
 @Immutable
 data class Fy1OtpPalette(
@@ -108,35 +101,7 @@ val LightFy1OtpPalette = Fy1OtpPalette(
     dangerBorder = Color(0xFFFCA5A5),
 )
 
-val DarkFy1OtpPalette = Fy1OtpPalette(
-    isDark = true,
-    bg = Color(0xFF0B0E14),
-    surface = Color(0xFF121620),
-    surfaceSubtle = Color(0xFF171C28),
-    surfaceElevated = Color(0xFF181E2C),
-    border = Color(0xFF222938),
-    borderStrong = Color(0xFF2E374B),
-    ink = Color(0xFFF1F5F9),
-    inkMuted = Color(0xFF94A3B8),
-    inkFaint = Color(0xFF8492A6), // WCAG AA >= 5.38:1 on #121620 / #171C28
-    primaryBg = Color(0xFF38BDF8),
-    primaryFg = Color(0xFF090D14), // WCAG AA 8.9:1 on #38BDF8
-    accent = Color(0xFF38BDF8),
-    accentStrong = Color(0xFF38BDF8),
-    accentSoft = Color(0x2438BDF8),
-    accentBorder = Color(0x5C38BDF8),
-    success = Color(0xFF4ADE80),
-    successBg = Color(0x2422C55E),
-    successBorder = Color(0x524ADE80),
-    warn = Color(0xFFFBBF24),
-    warnBg = Color(0x24F59E0B),
-    warnBorder = Color(0x52FBBF24),
-    danger = Color(0xFFF87171),
-    dangerBg = Color(0x24EF4444),
-    dangerBorder = Color(0x57F87171),
-)
-
-val LocalFy1OtpPalette = staticCompositionLocalOf { DarkFy1OtpPalette }
+val LocalFy1OtpPalette = staticCompositionLocalOf { LightFy1OtpPalette }
 
 private val Fy1OtpTypography = Typography(
     headlineSmall = TextStyle(
@@ -180,49 +145,23 @@ val TabularMonoStyle = TextStyle(
 )
 
 @Composable
-fun resolveIsDarkTheme(themeMode: ThemeMode): Boolean = when (themeMode) {
-    ThemeMode.SYSTEM -> isSystemInDarkTheme()
-    ThemeMode.LIGHT -> false
-    ThemeMode.DARK -> true
-}
-
-@Composable
 fun Fy1OtpTheme(
-    themeMode: ThemeMode,
     content: @Composable () -> Unit,
 ) {
-    val isDark = resolveIsDarkTheme(themeMode)
-    val palette = if (isDark) DarkFy1OtpPalette else LightFy1OtpPalette
-
-    val m3Scheme = if (isDark) {
-        darkColorScheme(
-            primary = palette.primaryBg,
-            onPrimary = palette.primaryFg,
-            background = palette.bg,
-            onBackground = palette.ink,
-            surface = palette.surface,
-            onSurface = palette.ink,
-            surfaceVariant = palette.surfaceSubtle,
-            onSurfaceVariant = palette.inkMuted,
-            outline = palette.border,
-            error = palette.danger,
-            onError = Color(0xFF090D14),
-        )
-    } else {
-        lightColorScheme(
-            primary = palette.primaryBg,
-            onPrimary = palette.primaryFg,
-            background = palette.bg,
-            onBackground = palette.ink,
-            surface = palette.surface,
-            onSurface = palette.ink,
-            surfaceVariant = palette.surfaceSubtle,
-            onSurfaceVariant = palette.inkMuted,
-            outline = palette.border,
-            error = palette.danger,
-            onError = Color.White,
-        )
-    }
+    val palette = LightFy1OtpPalette
+    val m3Scheme = lightColorScheme(
+        primary = palette.primaryBg,
+        onPrimary = palette.primaryFg,
+        background = palette.bg,
+        onBackground = palette.ink,
+        surface = palette.surface,
+        onSurface = palette.ink,
+        surfaceVariant = palette.surfaceSubtle,
+        onSurfaceVariant = palette.inkMuted,
+        outline = palette.border,
+        error = palette.danger,
+        onError = Color.White,
+    )
 
     CompositionLocalProvider(LocalFy1OtpPalette provides palette) {
         MaterialTheme(
@@ -440,53 +379,5 @@ fun SecondaryActionButton(
             text = text,
             style = MaterialTheme.typography.titleSmall,
         )
-    }
-}
-
-@Composable
-fun <T> SegmentedOptionBar(
-    options: List<Pair<T, String>>,
-    selected: T,
-    onSelect: (T) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val p = LocalFy1OtpPalette.current
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(9.dp))
-            .background(p.surfaceSubtle)
-            .border(1.dp, p.border, RoundedCornerShape(9.dp))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        for ((value, label) in options) {
-            val isSelected = value == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 42.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(if (isSelected) p.surfaceElevated else Color.Transparent)
-                    .then(
-                        if (isSelected) {
-                            Modifier.border(1.dp, p.borderStrong, RoundedCornerShape(7.dp))
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .clickable(role = Role.RadioButton) { onSelect(value) }
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    color = if (isSelected) p.ink else p.inkMuted,
-                    // Keep steady Medium font weight across tabs/segments so labels never jitter.
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                    maxLines = 1,
-                )
-            }
-        }
     }
 }

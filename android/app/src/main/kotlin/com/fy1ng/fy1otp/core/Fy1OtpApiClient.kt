@@ -118,6 +118,13 @@ private data class SmsIngestReceipt(
     val error: String = "",
 )
 
+@Serializable
+data class DeviceHeartbeatRequest(
+    val deviceId: String,
+    val deviceName: String,
+    val status: String,
+)
+
 data class VerifiedHealth(
     val endpoint: ValidatedEndpoint,
     val version: String,
@@ -680,6 +687,67 @@ class Fy1OtpApiClient(
             }
         } catch (_: Exception) {
             IngestOutcome.TransientFailure("响应解析异常, 稍后重试")
+        }
+    }
+
+    /**
+     * Sends a lightweight best-effort presence update (`online` | `paused` | `unpaired`) to the paired server.
+     * Strictly origin-bound, non-redirecting, zero OTP data, and fast-failing so background battery impact stays minimal.
+     */
+    suspend fun sendDeviceHeartbeat(
+        credentials: PairedServerCredentials,
+        deviceId: String,
+        deviceName: String,
+        status: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanId = deviceId.trim()
+        if (cleanId.isEmpty()) return@withContext false
+        val validated = when (val check = EndpointPolicy.validate(credentials.origin)) {
+            is EndpointValidationResult.Valid -> check.endpoint
+            is EndpointValidationResult.Invalid -> return@withContext false
+        }
+        val token = credentials.tokenForOrigin(validated.origin)
+        if (token != null && !isValidHttpHeaderToken(token)) {
+            return@withContext false
+        }
+        val payloadBytes = json.encodeToString(
+            DeviceHeartbeatRequest.serializer(),
+            DeviceHeartbeatRequest(
+                deviceId = cleanId,
+                deviceName = deviceName.trim().take(48).ifEmpty { AppPreferences.defaultDeviceName() },
+                status = status,
+            )
+        ).encodeToByteArray()
+
+        val reqBuilder = Request.Builder()
+            .url("${validated.origin}/api/v1/devices/heartbeat")
+            .header("Cache-Control", "no-store")
+            .post(payloadBytes.toRequestBody(jsonMediaType))
+        if (token != null) {
+            reqBuilder.header("Authorization", "Bearer $token")
+        }
+        val req = reqBuilder.build()
+        val primaryClient = selectTransportClient(validated, noRetry = true, speed = ProbeSpeed.FAST_PAIRING)
+
+        try {
+            val response = try {
+                primaryClient.newCall(req).execute()
+            } catch (e: IOException) {
+                if (shouldRetryHttpsWithoutDeadLocalProxy(validated, e)) {
+                    directNoProxyBaseClient.newBuilder()
+                        .retryOnConnectionFailure(false)
+                        .build()
+                        .newCall(req)
+                        .execute()
+                } else {
+                    throw e
+                }
+            }
+            response.use { resp ->
+                resp.code == 200
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 

@@ -21,9 +21,9 @@ import com.fy1ng.fy1otp.core.RelayRuntimeState
 import com.fy1ng.fy1otp.core.RomGuide
 import com.fy1ng.fy1otp.core.RomTroubleshootingGuide
 import com.fy1ng.fy1otp.core.SmsIngestRequest
-import com.fy1ng.fy1otp.core.ThemeMode
 import com.fy1ng.fy1otp.service.SmsNotificationListenerService
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -160,6 +160,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private var lanScanJob: Job? = null
+    private var deviceNameSyncJob: Job? = null
     private var autoLanScannedOnce = false
 
     // Monotonic version & commit lock serializing QR pairing, manual save, and unpair
@@ -242,12 +243,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val c = container
         if (c != null) {
             val prefs = c.credentialStore.preferences.value
+            val cred = c.credentialStore.credentials.value
             if (prefs.monitoringEnabled &&
                 prefs.notificationFallbackEnabled &&
                 listenerGranted &&
-                c.credentialStore.credentials.value != null
+                cred != null
             ) {
                 SmsNotificationListenerService.requestRebindSafely(appContext)
+            }
+            if (prefs.monitoringEnabled && cred != null && Fy1OtpApp.hasAnyActiveCapturePermission(appContext, prefs)) {
+                c.reportDevicePresence("online", throttleMs = 10_000L)
             }
             c.relayEngine.refreshBaselineState()
         }
@@ -298,10 +303,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             c.credentialStore.updatePreferences { it.copy(monitoringEnabled = true) }
             Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = true)
+            c.reportDevicePresence("online")
             verifyCurrentServerSilently()
         } else {
             c.credentialStore.updatePreferences { it.copy(monitoringEnabled = false) }
             Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = false)
+            c.reportDevicePresence("paused")
             viewModelScope.launch {
                 c.relayEngine.cancelAndPurgeQueue()
             }
@@ -315,6 +322,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (c.credentialStore.credentials.value != null) {
                 c.credentialStore.updatePreferences { it.copy(monitoringEnabled = true) }
                 Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = true)
+                c.reportDevicePresence("online")
                 _uiState.update {
                     it.copy(notice = InlineNotice(BannerTone.SUCCESS, "短信接收权限已就绪, 已开启实时监听"))
                 }
@@ -379,8 +387,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (captureReady) {
                             c.credentialStore.updatePreferences { it.copy(monitoringEnabled = true) }
                             Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = true)
+                            c.reportDevicePresence("online", explicitCredentials = outcome.credentials)
                         } else {
                             c.relayEngine.refreshBaselineState()
+                            c.reportDevicePresence("paused", explicitCredentials = outcome.credentials)
                         }
 
                         _uiState.update {
@@ -610,10 +620,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 refreshPermissions()
                 val curPrefs = c.credentialStore.preferences.value
-                if (Fy1OtpApp.hasAnyActiveCapturePermission(appContext, curPrefs) && curPrefs.monitoringEnabled) {
+                val monitoringActive = Fy1OtpApp.hasAnyActiveCapturePermission(appContext, curPrefs) && curPrefs.monitoringEnabled
+                if (monitoringActive) {
                     Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = true)
+                    c.reportDevicePresence("online", explicitCredentials = newCred)
                 } else {
                     c.relayEngine.refreshBaselineState()
+                    c.reportDevicePresence("paused", explicitCredentials = newCred)
                 }
 
                 _uiState.update {
@@ -760,11 +773,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             connectionCommitMutex.withLock {
+                val previousCred = c.credentialStore.credentials.value
                 c.credentialStore.updatePreferences { it.copy(monitoringEnabled = false) }
                 Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = false)
                 c.relayEngine.cancelAndPurgeQueue()
                 c.credentialStore.clearPairedServer()
                 c.relayEngine.refreshBaselineState()
+                if (previousCred != null) {
+                    c.reportDevicePresence("unpaired", explicitCredentials = previousCred)
+                }
                 _uiState.update {
                     it.copy(
                         draft = DraftConnectionState(),
@@ -884,21 +901,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setDeviceName(name: String) {
+        val c = container ?: return
         val clean = name.trim().take(48).ifEmpty { AppPreferences.defaultDeviceName() }
-        container?.credentialStore?.updatePreferences { it.copy(deviceName = clean) }
-    }
-
-    fun setThemeMode(mode: ThemeMode) {
-        container?.credentialStore?.updatePreferences { it.copy(themeMode = mode) }
-    }
-
-    fun cycleThemeMode() {
-        val next = when (_uiState.value.preferences.themeMode) {
-            ThemeMode.SYSTEM -> ThemeMode.LIGHT
-            ThemeMode.LIGHT -> ThemeMode.DARK
-            ThemeMode.DARK -> ThemeMode.SYSTEM
+        c.credentialStore.updatePreferences { it.copy(deviceName = clean) }
+        deviceNameSyncJob?.cancel()
+        deviceNameSyncJob = viewModelScope.launch {
+            delay(800L)
+            val prefs = c.credentialStore.preferences.value
+            if (c.credentialStore.credentials.value != null) {
+                val st = if (prefs.monitoringEnabled && Fy1OtpApp.hasAnyActiveCapturePermission(appContext, prefs)) {
+                    "online"
+                } else {
+                    "paused"
+                }
+                c.reportDevicePresence(st)
+            }
         }
-        setThemeMode(next)
     }
 
     private fun verifyCurrentServerSilently() {

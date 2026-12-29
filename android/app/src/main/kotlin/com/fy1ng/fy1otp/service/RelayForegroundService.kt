@@ -19,7 +19,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -31,6 +33,7 @@ class RelayForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var stateCollectorJob: Job? = null
+    private var heartbeatJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -74,6 +77,7 @@ class RelayForegroundService : Service() {
         if (intent?.action == ACTION_PAUSE_MONITORING) {
             container.credentialStore.updatePreferences { it.copy(monitoringEnabled = false) }
             Fy1OtpApp.syncReceiverComponentState(this, enabled = false)
+            container.reportDevicePresence("paused")
             container.appScope.launch {
                 container.relayEngine.cancelAndPurgeQueue()
             }
@@ -104,6 +108,27 @@ class RelayForegroundService : Service() {
             )
         }
 
+        if (heartbeatJob?.isActive != true) {
+            heartbeatJob = serviceScope.launch(Dispatchers.IO) {
+                while (isActive) {
+                    val curPrefs = container.credentialStore.preferences.value
+                    val curCred = container.credentialStore.credentials.value
+                    if (curPrefs.monitoringEnabled &&
+                        curCred != null &&
+                        container.credentialStore.keystoreError.value == null
+                    ) {
+                        container.apiClient.sendDeviceHeartbeat(
+                            credentials = curCred,
+                            deviceId = curPrefs.deviceId,
+                            deviceName = curPrefs.deviceName,
+                            status = "online",
+                        )
+                    }
+                    delay(HEARTBEAT_INTERVAL_MS)
+                }
+            }
+        }
+
         return START_STICKY
     }
 
@@ -116,6 +141,8 @@ class RelayForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
         stateCollectorJob?.cancel()
         stateCollectorJob = null
         serviceScope.cancel()
@@ -187,5 +214,6 @@ class RelayForegroundService : Service() {
         const val CHANNEL_ID = "fy1otp_relay_fgs"
         const val NOTIFICATION_ID = 18492
         const val ACTION_PAUSE_MONITORING = "com.fy1ng.fy1otp.action.PAUSE_MONITORING"
+        const val HEARTBEAT_INTERVAL_MS = 45_000L
     }
 }

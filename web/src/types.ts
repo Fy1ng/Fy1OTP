@@ -123,11 +123,15 @@ export interface PairingSession {
   authRequired: boolean;
 }
 
+export type DevicePresenceStatus = 'online' | 'paused' | 'offline';
+
 export interface PairedDevice {
   id: string;
   name: string;
   pairedAt: string;
   lastSeenAt: string;
+  status?: DevicePresenceStatus;
+  lastHeartbeatAt?: string;
 }
 
 export interface OAuthCapability {

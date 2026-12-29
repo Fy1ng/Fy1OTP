@@ -2,11 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Check,
+  ChevronDown,
   Copy,
   KeyRound,
   Mail,
-  Monitor,
-  Moon,
   Plus,
   QrCode,
   RefreshCw,
@@ -14,7 +13,6 @@ import {
   Settings,
   ShieldCheck,
   Smartphone,
-  Sun,
   Trash2,
   Wifi,
   WifiOff,
@@ -24,7 +22,6 @@ import { BrandLogo } from './components/BrandLogo';
 import { CustomSelect } from './components/CustomSelect';
 import { EmailAccountModal, type AccountFormPayload } from './components/EmailAccountModal';
 import { ProviderLogo } from './components/ProviderLogos';
-import { useThemeMode, type ThemeMode } from './theme';
 import type {
   AccountStatus,
   DesktopBootstrap,
@@ -73,8 +70,23 @@ function formatRemaining(expiresAtISO: string, nowMs: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function deviceStatusMeta(
+  dev: PairedDevice,
+  nowMs: number
+): { text: string; cls: string; dot: string } {
+  if (dev.status === 'paused') {
+    return { text: '已暂停', cls: 'warn', dot: 'warn' };
+  }
+  if (dev.status === 'online') {
+    const hbMs = dev.lastHeartbeatAt ? Date.parse(dev.lastHeartbeatAt) : Number.NaN;
+    if (!Number.isFinite(hbMs) || nowMs - hbMs <= 155_000) {
+      return { text: '在线', cls: 'ok', dot: 'ok' };
+    }
+  }
+  return { text: '离线', cls: '', dot: '' };
+}
+
 export function App() {
-  const { themeMode, setThemeMode } = useThemeMode();
   const [tab, setTab] = useState<Tab>('otps');
   const [bootstrap, setBootstrap] = useState<DesktopBootstrap | null>(null);
   const [connState, setConnState] = useState<ConnState>('connecting');
@@ -1098,11 +1110,6 @@ export function App() {
     }
   }
 
-  const nextThemeMode = (cur: ThemeMode): ThemeMode =>
-    cur === 'system' ? 'light' : cur === 'light' ? 'dark' : 'system';
-  const themeModeLabel =
-    themeMode === 'system' ? '跟随系统' : themeMode === 'light' ? '浅色' : '深色';
-
   // Auth lock screen when server requires sharedSecret
   if (connState === 'auth_required') {
     return (
@@ -1113,17 +1120,6 @@ export function App() {
               <BrandLogo size={28} />
               <h1 className="page-title">解锁 Fy1OTP</h1>
             </div>
-            <button
-              type="button"
-              className="btn btn-icon"
-              aria-label={`切换主题 (当前: ${themeModeLabel})`}
-              title={`外观主题: ${themeModeLabel} (点击切换)`}
-              onClick={() => setThemeMode(nextThemeMode(themeMode))}
-            >
-              {themeMode === 'system' && <Monitor size={15} aria-hidden="true" />}
-              {themeMode === 'light' && <Sun size={15} aria-hidden="true" />}
-              {themeMode === 'dark' && <Moon size={15} aria-hidden="true" />}
-            </button>
           </div>
           <p className="field-hint" style={{ marginBottom: 16 }}>
             当前服务已启用访问密钥保护. 解锁后将通过安全会话连接实时推送.
@@ -1203,7 +1199,7 @@ export function App() {
             onClick={() => switchTab('pairing')}
           >
             <Smartphone size={16} aria-hidden="true" />
-            <span>手机配对与测试</span>
+            <span>手机配对</span>
           </button>
           <button
             type="button"
@@ -1216,38 +1212,6 @@ export function App() {
         </nav>
 
         <div className="sidebar-footer" aria-live="polite">
-          <div className="theme-bar" role="group" aria-label="界面主题">
-            <button
-              type="button"
-              className="theme-btn"
-              aria-pressed={themeMode === 'system'}
-              title="跟随系统自动切换浅色/深色"
-              onClick={() => setThemeMode('system')}
-            >
-              <Monitor size={13} aria-hidden="true" />
-              <span>系统</span>
-            </button>
-            <button
-              type="button"
-              className="theme-btn"
-              aria-pressed={themeMode === 'light'}
-              title="浅色外观"
-              onClick={() => setThemeMode('light')}
-            >
-              <Sun size={13} aria-hidden="true" />
-              <span>浅色</span>
-            </button>
-            <button
-              type="button"
-              className="theme-btn"
-              aria-pressed={themeMode === 'dark'}
-              title="深色曜石外观"
-              onClick={() => setThemeMode('dark')}
-            >
-              <Moon size={13} aria-hidden="true" />
-              <span>深色</span>
-            </button>
-          </div>
           <div className="status-row">
             <span className={`status-dot ${wsDotClass}`} aria-hidden="true" />
             <span className="truncate">{wsStatusText}</span>
@@ -1269,37 +1233,20 @@ export function App() {
           <h2 className="page-title">
             {tab === 'otps' && '实时验证码'}
             {tab === 'accounts' && '多邮箱监听'}
-            {tab === 'pairing' && '手机配对与链路测试'}
+            {tab === 'pairing' && '手机配对'}
             {tab === 'settings' && '系统设置与运行模式'}
           </h2>
           <div className="topbar-actions">
-            <button
-              type="button"
-              className="btn btn-icon theme-cycle-mobile"
-              aria-label={`切换主题 (当前: ${themeModeLabel})`}
-              title={`外观主题: ${themeModeLabel}`}
-              onClick={() => setThemeMode(nextThemeMode(themeMode))}
-            >
-              {themeMode === 'system' && <Monitor size={15} aria-hidden="true" />}
-              {themeMode === 'light' && <Sun size={15} aria-hidden="true" />}
-              {themeMode === 'dark' && <Moon size={15} aria-hidden="true" />}
-            </button>
             {tab === 'otps' && (
-              <>
-                <button type="button" className="btn" onClick={handleQuickSimulate} disabled={simBusy}>
-                  <Send size={14} aria-hidden="true" />
-                  <span>模拟一条验证码</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={handleClearOTPs}
-                  disabled={otps.length === 0}
-                >
-                  <Trash2 size={14} aria-hidden="true" />
-                  <span>清空</span>
-                </button>
-              </>
+              <button
+                type="button"
+                className="btn"
+                onClick={handleClearOTPs}
+                disabled={otps.length === 0}
+              >
+                <Trash2 size={14} aria-hidden="true" />
+                <span>清空</span>
+              </button>
             )}
             {tab === 'accounts' && (
               <button type="button" className="btn btn-primary" onClick={openNewAccountModal}>
@@ -1361,14 +1308,14 @@ export function App() {
                   <h3>暂无有效验证码</h3>
                   <p>
                     验证码仅在内存短时留存 (默认 {settings?.otpTtlSeconds ?? 300} 秒自动销毁, 绝不落盘).
-                    可先添加邮箱账号, 或发送一条模拟验证码测试推送链路.
+                    可先添加邮箱账号, 或前往「手机配对」绑定安卓手机.
                   </p>
                   <div style={{ display: 'inline-flex', gap: 10 }}>
-                    <button type="button" className="btn btn-primary" onClick={() => setTab('accounts')}>
+                    <button type="button" className="btn btn-primary" onClick={() => switchTab('accounts')}>
                       去配置邮箱监听
                     </button>
-                    <button type="button" className="btn" onClick={handleQuickSimulate} disabled={simBusy}>
-                      发送模拟测试码
+                    <button type="button" className="btn" onClick={() => switchTab('pairing')}>
+                      去配对手机
                     </button>
                   </div>
                 </div>
@@ -1550,9 +1497,84 @@ export function App() {
             </>
           )}
 
-          {tab === 'pairing' && (
-            <>
-              <div className="card">
+          {tab === 'pairing' && (() => {
+            const pairedBanner = lastPairedDevice && !pairing && (
+              <div
+                className="banner success"
+                style={{
+                  marginBottom: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                }}
+              >
+                <span>
+                  已成功配对设备「{lastPairedDevice.name}」, 手机端现在可以实时转发短信验证码.
+                </span>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setLastPairedDevice(null)}
+                >
+                  知道了
+                </button>
+              </div>
+            );
+
+            const pairedDevicesCard = (
+              <div key="paired-devices" className="card">
+                <div className="card-header">
+                  <h3 className="card-title">
+                    已配对手机设备 {devices.length > 0 ? `(${devices.length})` : ''}
+                  </h3>
+                  <span className="field-hint">实时感知手机在线状态, 验证码零落盘</span>
+                </div>
+                {devices.length > 0 && pairedBanner}
+                {devices.length === 0 ? (
+                  <p className="field-hint" style={{ margin: 0 }}>
+                    暂无已配对手机设备. 使用 Android 客户端扫码配对后将自动显示在此处并实时展示在线状态.
+                  </p>
+                ) : (
+                  <div>
+                    {devices.map((dev) => {
+                      const presence = deviceStatusMeta(dev, nowMs);
+                      const lastActiveIso = dev.lastHeartbeatAt || dev.lastSeenAt || dev.pairedAt;
+                      return (
+                        <div key={dev.id} className="account-row">
+                          <div className="account-info">
+                            <div className="account-title">
+                              <Smartphone size={15} aria-hidden="true" />
+                              <span>{dev.name}</span>
+                              <span className={`pill ${presence.cls}`}>
+                                <span className={`pill-dot ${presence.dot}`} aria-hidden="true" />
+                                <span>{presence.text}</span>
+                              </span>
+                            </div>
+                            <div className="account-sub">
+                              最近活跃: {formatRelativeTime(lastActiveIso)} · 配对时间:{' '}
+                              {new Date(dev.pairedAt).toLocaleString('zh-CN', { hour12: false })}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => void handleRemoveDevice(dev)}
+                            title="仅移除桌面端展示记录, 如需撤销访问请在设置页重置访问密钥"
+                          >
+                            <Trash2 size={14} aria-hidden="true" />
+                            <span>移除记录</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+
+            const qrPairingCard = (
+              <div key="qr-pairing" className="card">
                 <div className="card-header">
                   <h3 className="card-title">Android 手机扫码配对</h3>
                   <button
@@ -1629,29 +1651,7 @@ export function App() {
                     </div>
                   )}
 
-                {lastPairedDevice && !pairing && (
-                  <div
-                    className="banner success"
-                    style={{
-                      marginBottom: 12,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 10,
-                    }}
-                  >
-                    <span>
-                      已成功配对设备「{lastPairedDevice.name}」, 手机端现在可以发送联调测试码或实时转发短信验证码.
-                    </span>
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => setLastPairedDevice(null)}
-                    >
-                      知道了
-                    </button>
-                  </div>
-                )}
+                {devices.length === 0 && pairedBanner}
 
                 {pairing ? (
                   <div className="qr-grid">
@@ -1670,166 +1670,27 @@ export function App() {
                   </div>
                 ) : (
                   <p className="field-hint" style={{ margin: 0 }}>
-                    点击右上角按钮生成一次性配对二维码, 供纯原生 Android 端扫码绑定; 也可先用下方 Webhook 接口对接 SmsForwarder 联调.
+                    点击右上角按钮生成一次性配对二维码, 供纯原生 Android 端扫码绑定.
                   </p>
                 )}
               </div>
+            );
 
-              <div className="card">
-                <div className="card-header">
-                  <h3 className="card-title">
-                    已配对手机设备 {devices.length > 0 ? `(${devices.length})` : ''}
-                  </h3>
-                  <span className="field-hint">仅保留设备名称与活跃时间, 验证码零落盘</span>
-                </div>
-                {devices.length === 0 ? (
-                  <p className="field-hint" style={{ margin: 0 }}>
-                    暂无已配对手机设备. 使用 Android 客户端扫码配对或发送一次联调测试码后将自动显示在此处.
-                  </p>
-                ) : (
-                  <div>
-                    {devices.map((dev) => (
-                      <div key={dev.id} className="account-row">
-                        <div className="account-info">
-                          <div className="account-title">
-                            <Smartphone size={15} aria-hidden="true" />
-                            <span>{dev.name}</span>
-                            <span className="pill ok">已绑定</span>
-                          </div>
-                          <div className="account-sub">
-                            最近活跃: {formatRelativeTime(dev.lastSeenAt || dev.pairedAt)} · 配对时间:{' '}
-                            {new Date(dev.pairedAt).toLocaleString('zh-CN', { hour12: false })}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => void handleRemoveDevice(dev)}
-                          title="仅移除桌面端展示记录, 如需撤销访问请在设置页重置访问密钥"
-                        >
-                          <Trash2 size={14} aria-hidden="true" />
-                          <span>移除记录</span>
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="card">
-                <div className="card-header">
-                  <h3 className="card-title">Webhook 短信接入协议 (兼容 SmsForwarder / 自研 Android 端)</h3>
-                </div>
-                <div className="field-hint" translate="no">
-                  POST {info?.lanEndpoints?.[0] ?? 'http://127.0.0.1:18492'}/api/v1/ingest/sms
-                </div>
-                <pre className="code-block" translate="no">
-                  {JSON.stringify(
-                    {
-                      deviceId: 'iqoo-neo7',
-                      deviceName: 'iQOO Neo 7',
-                      simSlot: 1,
-                      messageId: 'unique-msg-id',
-                      sender: '10690012345',
-                      body: '【Cloudflare】您的验证码是 482910，5分钟内有效。',
-                      redacted: false,
-                    },
-                    null,
-                    2
-                  )}
-                </pre>
-              </div>
-
-              <div className="card">
-                <div className="card-header">
-                  <h3 className="card-title">模拟验证码投递测试</h3>
-                </div>
-                <div className="form-grid">
-                  <div className="field">
-                    <label htmlFor="sim-channel">来源渠道</label>
-                    <CustomSelect
-                      id="sim-channel"
-                      ariaLabel="来源渠道"
-                      value={simChannel}
-                      options={[
-                        { value: 'sms', label: '手机短信' },
-                        { value: 'email', label: '电子邮件' },
-                      ]}
-                      onChange={(val) => setSimChannel(val as 'sms' | 'email')}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="sim-sender">发件号码 / 邮箱</label>
-                    <input
-                      id="sim-sender"
-                      type="text"
-                      value={simSender}
-                      onChange={(e) => setSimSender(e.target.value)}
-                    />
-                  </div>
-                  <div className="field full">
-                    <label htmlFor="sim-body">测试文本内容</label>
-                    <textarea
-                      id="sim-body"
-                      rows={3}
-                      value={simBody}
-                      onChange={(e) => setSimBody(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <div style={{ marginTop: 12 }}>
-                  <button type="button" className="btn btn-primary" onClick={handleQuickSimulate} disabled={simBusy}>
-                    <Send size={14} aria-hidden="true" />
-                    <span>{simBusy ? '发送中…' : '立即投递并实时推送'}</span>
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
+            return devices.length > 0 ? (
+              <>
+                {pairedDevicesCard}
+                {qrPairingCard}
+              </>
+            ) : (
+              <>
+                {qrPairingCard}
+                {pairedDevicesCard}
+              </>
+            );
+          })()}
 
           {tab === 'settings' && (
             <>
-              <div className="card">
-                <div className="card-header" style={{ marginBottom: 10 }}>
-                  <h3 className="card-title">界面外观</h3>
-                  <span className="field-hint">支持跟随系统自动切换浅色与深色曜石主题</span>
-                </div>
-                <div
-                  className="seg-wrap"
-                  role="group"
-                  aria-label="界面外观主题"
-                  style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}
-                >
-                  <button
-                    type="button"
-                    className="seg-btn"
-                    aria-pressed={themeMode === 'system'}
-                    onClick={() => setThemeMode('system')}
-                  >
-                    <Monitor size={14} aria-hidden="true" />
-                    <span>跟随系统</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="seg-btn"
-                    aria-pressed={themeMode === 'light'}
-                    onClick={() => setThemeMode('light')}
-                  >
-                    <Sun size={14} aria-hidden="true" />
-                    <span>浅色外观</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="seg-btn"
-                    aria-pressed={themeMode === 'dark'}
-                    onClick={() => setThemeMode('dark')}
-                  >
-                    <Moon size={14} aria-hidden="true" />
-                    <span>深色曜石</span>
-                  </button>
-                </div>
-              </div>
-
               {bootstrap?.isDesktop && (
                 <form className="card" onSubmit={handleSaveDesktopPrefs}>
                   <div className="card-header">
@@ -2104,6 +1965,84 @@ export function App() {
                   {!settings && <span className="field-hint">尚未成功连接目标服务, 暂不可保存服务配置</span>}
                 </div>
               </form>
+
+              <details className="card advanced-card">
+                <summary className="advanced-summary">
+                  <div className="advanced-summary-copy">
+                    <span className="card-title">高级设置</span>
+                    <span className="field-hint">模拟验证码投递测试与第三方 Webhook 接入协议</span>
+                  </div>
+                  <ChevronDown size={16} className="advanced-chevron" aria-hidden="true" />
+                </summary>
+                <div className="advanced-body">
+                  <section className="advanced-section">
+                    <h4 className="advanced-section-title">模拟验证码投递测试</h4>
+                    <div className="form-grid">
+                      <div className="field">
+                        <label htmlFor="sim-channel">来源渠道</label>
+                        <CustomSelect
+                          id="sim-channel"
+                          ariaLabel="来源渠道"
+                          value={simChannel}
+                          options={[
+                            { value: 'sms', label: '手机短信' },
+                            { value: 'email', label: '电子邮件' },
+                          ]}
+                          onChange={(val) => setSimChannel(val as 'sms' | 'email')}
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="sim-sender">发件号码 / 邮箱</label>
+                        <input
+                          id="sim-sender"
+                          type="text"
+                          value={simSender}
+                          onChange={(e) => setSimSender(e.target.value)}
+                        />
+                      </div>
+                      <div className="field full">
+                        <label htmlFor="sim-body">测试文本内容</label>
+                        <textarea
+                          id="sim-body"
+                          rows={3}
+                          value={simBody}
+                          onChange={(e) => setSimBody(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <div style={{ marginTop: 12 }}>
+                      <button type="button" className="btn btn-primary" onClick={handleQuickSimulate} disabled={simBusy}>
+                        <Send size={14} aria-hidden="true" />
+                        <span>{simBusy ? '发送中…' : '立即投递并实时推送'}</span>
+                      </button>
+                    </div>
+                  </section>
+
+                  <section className="advanced-section">
+                    <h4 className="advanced-section-title">
+                      Webhook 短信接入协议 (兼容 SmsForwarder / 自研 Android 端)
+                    </h4>
+                    <div className="field-hint" translate="no">
+                      POST {info?.lanEndpoints?.[0] ?? 'http://127.0.0.1:18492'}/api/v1/ingest/sms
+                    </div>
+                    <pre className="code-block" translate="no">
+                      {JSON.stringify(
+                        {
+                          deviceId: 'iqoo-neo7',
+                          deviceName: 'iQOO Neo 7',
+                          simSlot: 1,
+                          messageId: 'unique-msg-id',
+                          sender: '10690012345',
+                          body: '【Cloudflare】您的验证码是 482910，5分钟内有效。',
+                          redacted: false,
+                        },
+                        null,
+                        2
+                      )}
+                    </pre>
+                  </section>
+                </div>
+              </details>
             </>
           )}
         </main>

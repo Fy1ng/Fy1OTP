@@ -23,6 +23,7 @@ import com.fy1ng.fy1otp.core.CredentialStore
 import com.fy1ng.fy1otp.core.Fy1OtpApiClient
 import com.fy1ng.fy1otp.core.LanDiscoveryScanner
 import com.fy1ng.fy1otp.core.OtpRelayEngine
+import com.fy1ng.fy1otp.core.PairedServerCredentials
 import com.fy1ng.fy1otp.service.RelayForegroundService
 import com.fy1ng.fy1otp.service.SmsBroadcastReceiver
 import com.fy1ng.fy1otp.service.SmsNotificationListenerService
@@ -30,6 +31,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 class AppContainer(appContext: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -45,9 +47,36 @@ class AppContainer(appContext: Context) {
         isUserUnlockedProvider = { Fy1OtpApp.isUserUnlocked(appContext) },
         externalScope = appScope,
     )
+    private val lastOnlineHeartbeatMs = AtomicLong(0L)
 
     init {
         registerConnectivityFlush(appContext)
+    }
+
+    fun reportDevicePresence(
+        status: String,
+        explicitCredentials: PairedServerCredentials? = null,
+        throttleMs: Long = 0L,
+    ) {
+        val cred = explicitCredentials ?: credentialStore.credentials.value ?: return
+        val prefs = credentialStore.preferences.value
+        if (prefs.deviceId.isBlank()) return
+        if (status == "online" && throttleMs > 0L) {
+            val now = System.currentTimeMillis()
+            val prev = lastOnlineHeartbeatMs.get()
+            if (now - prev < throttleMs) return
+            if (!lastOnlineHeartbeatMs.compareAndSet(prev, now)) return
+        } else if (status == "online") {
+            lastOnlineHeartbeatMs.set(System.currentTimeMillis())
+        }
+        appScope.launch {
+            apiClient.sendDeviceHeartbeat(
+                credentials = cred,
+                deviceId = prefs.deviceId,
+                deviceName = prefs.deviceName,
+                status = status,
+            )
+        }
     }
 
     private fun registerConnectivityFlush(context: Context) {
@@ -63,6 +92,10 @@ class AppContainer(appContext: Context) {
                         apiClient.evictAllConnections()
                         appScope.launch {
                             relayEngine.onNetworkAvailable()
+                        }
+                        val prefs = credentialStore.preferences.value
+                        if (prefs.monitoringEnabled && credentialStore.credentials.value != null) {
+                            reportDevicePresence("online", throttleMs = 5_000L)
                         }
                     }
 
