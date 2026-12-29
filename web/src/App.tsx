@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { APIError, api, humanizeConnectionError, wsURL } from './api';
 import { BrandLogo } from './components/BrandLogo';
+import { CustomScrollArea } from './components/CustomScrollArea';
 import { CustomSelect } from './components/CustomSelect';
 import { EmailAccountModal, type AccountFormPayload } from './components/EmailAccountModal';
 import { ProviderLogo } from './components/ProviderLogos';
@@ -1257,7 +1258,7 @@ export function App() {
           </div>
         </header>
 
-        <main className="content">
+        <CustomScrollArea as="main" className="content-host" contentClassName="content" resetScrollKey={tab}>
           {connError && (
             <div className="banner error" role="alert">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1663,9 +1664,19 @@ export function App() {
                         配对码为 5 分钟一次性令牌, 手机扫码认领成功后将自动收起二维码并通知桌面端.
                       </p>
                       <div className="field-hint">当前生效的接入地址:</div>
-                      <pre className="code-block" translate="no">
-                        {pairing.endpoints.join('\n')}
-                      </pre>
+                      <CustomScrollArea
+                        axis="x"
+                        className="code-block-host"
+                        viewportClassName="code-block-viewport"
+                        contentClassName="code-block-inner"
+                        trackInset={6}
+                        minThumbSize={28}
+                        compact
+                      >
+                        <pre className="code-block" translate="no">
+                          {pairing.endpoints.join('\n')}
+                        </pre>
+                      </CustomScrollArea>
                     </div>
                   </div>
                 ) : (
@@ -2025,27 +2036,37 @@ export function App() {
                     <div className="field-hint" translate="no">
                       POST {info?.lanEndpoints?.[0] ?? 'http://127.0.0.1:18492'}/api/v1/ingest/sms
                     </div>
-                    <pre className="code-block" translate="no">
-                      {JSON.stringify(
-                        {
-                          deviceId: 'iqoo-neo7',
-                          deviceName: 'iQOO Neo 7',
-                          simSlot: 1,
-                          messageId: 'unique-msg-id',
-                          sender: '10690012345',
-                          body: '【Cloudflare】您的验证码是 482910，5分钟内有效。',
-                          redacted: false,
-                        },
-                        null,
-                        2
-                      )}
-                    </pre>
+                    <CustomScrollArea
+                      axis="x"
+                      className="code-block-host"
+                      viewportClassName="code-block-viewport"
+                      contentClassName="code-block-inner"
+                      trackInset={6}
+                      minThumbSize={28}
+                      compact
+                    >
+                      <pre className="code-block" translate="no">
+                        {JSON.stringify(
+                          {
+                            deviceId: 'iqoo-neo7',
+                            deviceName: 'iQOO Neo 7',
+                            simSlot: 1,
+                            messageId: 'unique-msg-id',
+                            sender: '10690012345',
+                            body: '【Cloudflare】您的验证码是 482910，5分钟内有效。',
+                            redacted: false,
+                          },
+                          null,
+                          2
+                        )}
+                      </pre>
+                    </CustomScrollArea>
                   </section>
                 </div>
               </details>
             </>
           )}
-        </main>
+        </CustomScrollArea>
       </div>
 
       {/* Add / Edit Account Modal (2-step provider wizard) */}
@@ -2062,13 +2083,18 @@ export function App() {
       {oauthAccount && (
         <div className="modal-backdrop" onClick={() => setOAuthAccount(null)}>
           <form
-            className="modal"
+            className="modal oauth-modal"
             role="dialog"
             aria-modal="true"
             aria-labelledby="oauth-modal-title"
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleStartOAuth}
           >
+            <CustomScrollArea
+              className="modal-scroll"
+              contentClassName="oauth-modal-inner"
+              overscrollContain
+            >
             <div className="card-header">
               <h3 id="oauth-modal-title" className="card-title">
                 OAuth2 授权 · {oauthAccount.email}
@@ -2262,6 +2288,7 @@ export function App() {
                 {oauthBusy ? '请求中…' : oauthFlow ? '重新获取授权码' : '发起授权'}
               </button>
             </div>
+            </CustomScrollArea>
           </form>
         </div>
       )}

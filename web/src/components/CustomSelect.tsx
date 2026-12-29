@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
+import { CustomScrollArea } from './CustomScrollArea';
 
 export interface SelectOption {
   value: string;
@@ -218,6 +219,14 @@ export function CustomSelect({
             }}
             onMouseDown={(e) => e.stopPropagation()}
           >
+            <CustomScrollArea
+              className="cselect-scroll"
+              contentClassName="cselect-scroll-inner"
+              trackInset={4}
+              minThumbSize={24}
+              compact
+              overscrollContain
+            >
             {options.map((opt, idx) => {
               const isSelected = opt.value === value;
               const isHighlighted = idx === highlightedIdx;
@@ -242,6 +251,7 @@ export function CustomSelect({
                 </button>
               );
             })}
+            </CustomScrollArea>
           </div>,
           document.body
         )}

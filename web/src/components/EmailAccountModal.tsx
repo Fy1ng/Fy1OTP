@@ -9,6 +9,7 @@ import {
   type EmailProviderDef,
 } from '../providers';
 import type { EmailAccount, MarkReadMode } from '../types';
+import { CustomScrollArea } from './CustomScrollArea';
 import { CustomSelect } from './CustomSelect';
 import { ProviderLogo } from './ProviderLogos';
 
@@ -515,6 +516,11 @@ export function EmailAccountModal({
           )}
         </header>
 
+        <CustomScrollArea
+          className="wizard-scroll"
+          overscrollContain
+          resetScrollKey={`${step}-${provider?.id ?? ''}`}
+        >
         {step === 1 ? (
           <section className="wizard-body">
             <div className="provider-grid">
@@ -975,6 +981,7 @@ export function EmailAccountModal({
             </form>
           )
         )}
+        </CustomScrollArea>
       </div>
     </div>
   );
