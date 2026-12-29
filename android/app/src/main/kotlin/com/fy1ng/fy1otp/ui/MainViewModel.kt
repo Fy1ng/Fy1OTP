@@ -39,7 +39,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 enum class NavTab(val label: String) {
     STATUS("监听状态"),
-    SERVER("服务端配对"),
+    ACTIVITY("转发动态"),
     SETTINGS("偏好设置"),
 }
 
@@ -148,6 +148,21 @@ data class MainUiState(
 ) {
     val draftServerUrl: String get() = draft.url
     val draftBearerToken: String get() = draft.bearerToken
+
+    val keepAliveCompletedCount: Int
+        get() = listOf(
+            permissions.receiveSmsGranted,
+            permissions.notificationsGranted,
+            permissions.ignoringBatteryOptimizations,
+            preferences.oemAutostartConfirmed,
+            preferences.oemPowerUnrestrictedConfirmed,
+            preferences.recentsLockConfirmed,
+        ).count { it }
+
+    val keepAliveTotalCount: Int get() = 6
+
+    val isKeepAliveReady: Boolean
+        get() = keepAliveCompletedCount == keepAliveTotalCount
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -260,7 +275,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: NavTab) {
         _uiState.update { it.copy(activeTab = tab) }
-        if (tab == NavTab.SERVER && !autoLanScannedOnce && _uiState.value.pairedCredentials == null) {
+        if (tab == NavTab.SETTINGS && !autoLanScannedOnce && _uiState.value.pairedCredentials == null) {
             autoLanScannedOnce = true
             scanLanServers(silent = true)
         }
@@ -290,7 +305,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (c.credentialStore.credentials.value == null) {
                 _uiState.update {
                     it.copy(
-                        activeTab = NavTab.SERVER,
+                        activeTab = NavTab.SETTINGS,
                         notice = InlineNotice(BannerTone.INFO, "请先扫码或配置电脑/服务端地址, 再开启短信实时转发"),
                     )
                 }

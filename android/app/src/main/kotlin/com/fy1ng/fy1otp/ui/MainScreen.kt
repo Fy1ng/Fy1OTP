@@ -4,11 +4,26 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -30,12 +46,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.filled.DynamicFeed
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.DynamicFeed
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.LinkOff
@@ -49,15 +69,11 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -75,6 +91,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -145,6 +164,42 @@ fun MainScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val statusScroll = rememberScrollState()
+    val activityScroll = rememberScrollState()
+    val settingsScroll = rememberScrollState()
+
+    val onRequestSmsPermission = { smsPermLauncher.launch(Manifest.permission.RECEIVE_SMS) }
+    val onRequestNotificationPermission = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    val onRequestIgnoreBattery: () -> Unit = {
+        RomGuide.openBatteryOptimizationSettings(context)
+    }
+    val onOpenOemAutostart = {
+        val direct = RomGuide.openOemSettingsOrAppDetails(
+            context,
+            state.romGuide.autostartTargets,
+        )
+        if (!direct) {
+            viewModel.showInfoNotice("已直达 Fy1OTP 应用信息页, 请在「权限 / 耗电管理」中开启自启动")
+        }
+    }
+    val onOpenOemBackgroundPower = {
+        val direct = RomGuide.openOemSettingsOrAppDetails(
+            context,
+            state.romGuide.backgroundPowerTargets,
+        )
+        if (!direct) {
+            viewModel.showInfoNotice("已直达 Fy1OTP 应用信息页, 请在「电量 / 耗电管理」中选择允许后台高耗电或无限制")
+        }
+    }
+    val onOpenAppDetails = {
+        RomGuide.openAppDetailsSettings(context)
+        Unit
+    }
+
     Scaffold(
         containerColor = p.bg,
         contentColor = p.ink,
@@ -154,7 +209,6 @@ fun MainScreen(
         bottomBar = {
             BottomTabNavigation(
                 activeTab = state.activeTab,
-                isPaired = state.pairedCredentials != null,
                 onSelectTab = viewModel::selectTab,
             )
         },
@@ -163,125 +217,150 @@ fun MainScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .imePadding(),
         ) {
-            state.keystoreError?.let { ksErr ->
-                NoticeBanner(
-                    tone = BannerTone.ERROR,
-                    text = ksErr,
-                    onDismiss = null,
-                )
-            }
-
-            state.runtimeState.fgsRestrictedNotice?.let { fgsMsg ->
-                NoticeBanner(
-                    tone = BannerTone.WARN,
-                    text = fgsMsg,
-                    onDismiss = null,
-                )
-            }
-
-            state.notice?.let { banner ->
-                NoticeBanner(
-                    tone = banner.tone,
-                    text = banner.text,
-                    onDismiss = viewModel::dismissNotice,
-                )
-            }
-
-            when (state.activeTab) {
-                NavTab.STATUS -> StatusTabContent(
-                    state = state,
-                    onToggleMonitoring = { want ->
-                        viewModel.setMonitoringEnabled(
-                            enabled = want,
-                            onNeedSmsPermission = {
-                                smsPermLauncher.launch(Manifest.permission.RECEIVE_SMS)
-                            }
+            val hasBanners = state.keystoreError != null ||
+                state.runtimeState.fgsRestrictedNotice != null ||
+                state.notice != null
+            if (hasBanners) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    state.keystoreError?.let { ksErr ->
+                        NoticeBanner(
+                            tone = BannerTone.ERROR,
+                            text = ksErr,
+                            onDismiss = null,
                         )
-                    },
-                    onRequestSmsPermission = {
-                        smsPermLauncher.launch(Manifest.permission.RECEIVE_SMS)
-                    },
-                    onRequestNotificationPermission = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    },
-                    onRequestIgnoreBattery = {
-                        RomGuide.openBatteryOptimizationSettings(context)
-                    },
-                    onOpenOemAutostart = {
-                        val direct = RomGuide.openOemSettingsOrAppDetails(
-                            context,
-                            state.romGuide.autostartTargets,
-                        )
-                        if (!direct) {
-                            viewModel.showInfoNotice("已直达 Fy1OTP 应用信息页, 请在「权限 / 耗电管理」中开启自启动")
-                        }
-                    },
-                    onOpenOemBackgroundPower = {
-                        val direct = RomGuide.openOemSettingsOrAppDetails(
-                            context,
-                            state.romGuide.backgroundPowerTargets,
-                        )
-                        if (!direct) {
-                            viewModel.showInfoNotice("已直达 Fy1OTP 应用信息页, 请在「电量 / 耗电管理」中选择允许后台高耗电或无限制")
-                        }
-                    },
-                    onToggleAutostartConfirmed = viewModel::setOemAutostartConfirmed,
-                    onTogglePowerConfirmed = viewModel::setOemPowerUnrestrictedConfirmed,
-                    onToggleRecentsLockConfirmed = viewModel::setRecentsLockConfirmed,
-                    onToggleNotificationFallback = viewModel::setNotificationFallbackEnabled,
-                    onOpenNotificationListenerSettings = {
-                        if (!RomGuide.openNotificationListenerSettings(context)) {
-                            viewModel.showInfoNotice("请在系统设置中搜索「通知使用权」并为 Fy1OTP 开启授权")
-                        }
-                    },
-                    onOpenEnhancedNotificationsSettings = {
-                        val openedDirect = RomGuide.openEnhancedNotificationsOrSettings(context)
-                        if (!openedDirect) {
-                            viewModel.showInfoNotice("当前系统隐藏了增强型通知入口, 已为你打开系统通知设置; 建议使用上方 Shizuku 或电脑 ADB 单应用授权")
-                        }
-                    },
-                    onRefreshNotificationBinding = viewModel::refreshNotificationListenerBinding,
-                    onDismissRedactionAlert = viewModel::dismissNotificationRedactionAlert,
-                    onCopiedNotice = { msg -> viewModel.showInfoNotice(msg) },
-                    onOpenAppDetails = {
-                        RomGuide.openAppDetailsSettings(context)
-                    },
-                    onOpenQrScanner = { viewModel.openQrScanner(true) },
-                    onGoServerTab = { viewModel.selectTab(NavTab.SERVER) },
-                    onTestConnection = viewModel::testCurrentConnection,
-                    onClearActivity = viewModel::clearRecentActivity,
-                )
+                    }
 
-                NavTab.SERVER -> ServerTabContent(
-                    state = state,
-                    onOpenQrScanner = { viewModel.openQrScanner(true) },
-                    onOpenPasteDialog = { viewModel.openPastePairDialog(true) },
-                    onTestConnection = viewModel::testCurrentConnection,
-                    onRequestUnpair = { viewModel.openUnpairConfirm(true) },
-                    onScanLan = { viewModel.scanLanServers(silent = false) },
-                    onSelectDiscovered = viewModel::selectDiscoveredServer,
-                    onDraftUrlChange = viewModel::updateDraftServerUrl,
-                    onDraftTokenChange = viewModel::updateDraftBearerToken,
-                    onSaveManual = viewModel::saveManualConnection,
-                )
+                    state.runtimeState.fgsRestrictedNotice?.let { fgsMsg ->
+                        NoticeBanner(
+                            tone = BannerTone.WARN,
+                            text = fgsMsg,
+                            onDismiss = null,
+                        )
+                    }
 
-                NavTab.SETTINGS -> SettingsTabContent(
-                    state = state,
-                    onRedactedToggle = viewModel::setRedactedMode,
-                    onBootAutoStartToggle = viewModel::setAutoStartOnBoot,
-                    onSaveDeviceName = viewModel::setDeviceName,
-                    onSendTestPush = viewModel::sendConnectivityTestOtp,
-                )
+                    state.notice?.let { banner ->
+                        NoticeBanner(
+                            tone = banner.tone,
+                            text = banner.text,
+                            onDismiss = viewModel::dismissNotice,
+                        )
+                    }
+                }
             }
 
-            Spacer(Modifier.height(8.dp))
+            AnimatedContent(
+                targetState = state.activeTab,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                transitionSpec = {
+                    val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                    val enter = slideInHorizontally(
+                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                    ) { fullWidth ->
+                        dir * (fullWidth / 14).coerceIn(24, 64)
+                    } + fadeIn(animationSpec = tween(durationMillis = 200))
+                    val exit = slideOutHorizontally(
+                        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                    ) { fullWidth ->
+                        -dir * (fullWidth / 16).coerceIn(18, 52)
+                    } + fadeOut(animationSpec = tween(durationMillis = 150))
+                    (enter togetherWith exit).using(SizeTransform(clip = false))
+                },
+                label = "main_tab_transition",
+            ) { targetTab ->
+                val scrollState = when (targetTab) {
+                    NavTab.STATUS -> statusScroll
+                    NavTab.ACTIVITY -> activityScroll
+                    NavTab.SETTINGS -> settingsScroll
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    when (targetTab) {
+                        NavTab.STATUS -> StatusTabContent(
+                            state = state,
+                            onToggleMonitoring = { want ->
+                                viewModel.setMonitoringEnabled(
+                                    enabled = want,
+                                    onNeedSmsPermission = onRequestSmsPermission,
+                                )
+                            },
+                            onRequestSmsPermission = onRequestSmsPermission,
+                            onRequestNotificationPermission = onRequestNotificationPermission,
+                            onRequestIgnoreBattery = onRequestIgnoreBattery,
+                            onOpenOemAutostart = onOpenOemAutostart,
+                            onOpenOemBackgroundPower = onOpenOemBackgroundPower,
+                            onToggleAutostartConfirmed = viewModel::setOemAutostartConfirmed,
+                            onTogglePowerConfirmed = viewModel::setOemPowerUnrestrictedConfirmed,
+                            onToggleRecentsLockConfirmed = viewModel::setRecentsLockConfirmed,
+                            onToggleNotificationFallback = viewModel::setNotificationFallbackEnabled,
+                            onOpenNotificationListenerSettings = {
+                                if (!RomGuide.openNotificationListenerSettings(context)) {
+                                    viewModel.showInfoNotice("请在系统设置中搜索「通知使用权」并为 Fy1OTP 开启授权")
+                                }
+                            },
+                            onOpenEnhancedNotificationsSettings = {
+                                val openedDirect = RomGuide.openEnhancedNotificationsOrSettings(context)
+                                if (!openedDirect) {
+                                    viewModel.showInfoNotice("当前系统隐藏了增强型通知入口, 已为你打开系统通知设置; 建议使用上方 Shizuku 或电脑 ADB 单应用授权")
+                                }
+                            },
+                            onRefreshNotificationBinding = viewModel::refreshNotificationListenerBinding,
+                            onDismissRedactionAlert = viewModel::dismissNotificationRedactionAlert,
+                            onCopiedNotice = { msg -> viewModel.showInfoNotice(msg) },
+                            onOpenAppDetails = onOpenAppDetails,
+                            onOpenQrScanner = { viewModel.openQrScanner(true) },
+                            onGoSettingsTab = { viewModel.selectTab(NavTab.SETTINGS) },
+                            onTestConnection = viewModel::testCurrentConnection,
+                        )
+
+                        NavTab.ACTIVITY -> ActivityTabContent(
+                            recentActivity = state.recentActivity,
+                            onClearActivity = viewModel::clearRecentActivity,
+                        )
+
+                        NavTab.SETTINGS -> SettingsTabContent(
+                            state = state,
+                            onOpenQrScanner = { viewModel.openQrScanner(true) },
+                            onOpenPasteDialog = { viewModel.openPastePairDialog(true) },
+                            onTestConnection = viewModel::testCurrentConnection,
+                            onRequestUnpair = { viewModel.openUnpairConfirm(true) },
+                            onScanLan = { viewModel.scanLanServers(silent = false) },
+                            onSelectDiscovered = viewModel::selectDiscoveredServer,
+                            onDraftUrlChange = viewModel::updateDraftServerUrl,
+                            onDraftTokenChange = viewModel::updateDraftBearerToken,
+                            onSaveManual = viewModel::saveManualConnection,
+                            onRequestSmsPermission = onRequestSmsPermission,
+                            onRequestNotificationPermission = onRequestNotificationPermission,
+                            onRequestIgnoreBattery = onRequestIgnoreBattery,
+                            onOpenOemAutostart = onOpenOemAutostart,
+                            onOpenOemBackgroundPower = onOpenOemBackgroundPower,
+                            onToggleAutostartConfirmed = viewModel::setOemAutostartConfirmed,
+                            onTogglePowerConfirmed = viewModel::setOemPowerUnrestrictedConfirmed,
+                            onToggleRecentsLockConfirmed = viewModel::setRecentsLockConfirmed,
+                            onOpenAppDetails = onOpenAppDetails,
+                            onRedactedToggle = viewModel::setRedactedMode,
+                            onBootAutoStartToggle = viewModel::setAutoStartOnBoot,
+                            onSaveDeviceName = viewModel::setDeviceName,
+                            onSendTestPush = viewModel::sendConnectivityTestOtp,
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
         }
     }
 
@@ -361,52 +440,110 @@ private fun TopHeaderBar() {
     }
 }
 
+private data class BottomNavSpec(
+    val tab: NavTab,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val label: String,
+)
+
 @Composable
 private fun BottomTabNavigation(
     activeTab: NavTab,
-    isPaired: Boolean,
     onSelectTab: (NavTab) -> Unit,
 ) {
     val p = LocalFy1OtpPalette.current
+    val items = remember {
+        listOf(
+            BottomNavSpec(NavTab.STATUS, Icons.Filled.Shield, Icons.Outlined.Shield, "监听状态"),
+            BottomNavSpec(NavTab.ACTIVITY, Icons.Filled.DynamicFeed, Icons.Outlined.DynamicFeed, "转发动态"),
+            BottomNavSpec(NavTab.SETTINGS, Icons.Filled.Settings, Icons.Outlined.Settings, "偏好设置"),
+        )
+    }
     Column(modifier = Modifier.background(p.surface)) {
         HorizontalDivider(thickness = 1.dp, color = p.border)
-        NavigationBar(
-            containerColor = p.surface,
-            contentColor = p.ink,
-            tonalElevation = 0.dp,
-            modifier = Modifier.navigationBarsPadding(),
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
         ) {
-            val items = listOf(
-                Triple(NavTab.STATUS, Icons.Outlined.Shield, "监听状态"),
-                Triple(NavTab.SERVER, Icons.Outlined.Wifi, if (isPaired) "服务端" else "配对连接"),
-                Triple(NavTab.SETTINGS, Icons.Outlined.Settings, "偏好设置"),
+            val gap = 6.dp
+            val slotWidth = ((maxWidth - gap * 2) / 3f).coerceAtLeast(0.dp)
+            val tabHeight = 54.dp
+            val sliderOffsetX by animateDpAsState(
+                targetValue = (slotWidth + gap) * activeTab.ordinal,
+                animationSpec = spring(
+                    dampingRatio = 0.86f,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+                label = "bottom_nav_slider_offset",
             )
-            for ((tab, icon, label) in items) {
-                val selected = activeTab == tab
-                NavigationBarItem(
-                    selected = selected,
-                    onClick = { onSelectTab(tab) },
-                    icon = {
+
+            // Scheme A: unified sliding rounded pill wrapping BOTH icon and label
+            Box(
+                modifier = Modifier
+                    .offset(x = sliderOffsetX)
+                    .width(slotWidth)
+                    .height(tabHeight)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(p.accentSoft)
+                    .border(1.dp, Color(0xFFBAE6FD), RoundedCornerShape(12.dp)),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                for (item in items) {
+                    val selected = activeTab == item.tab
+                    val iconColor by animateColorAsState(
+                        targetValue = if (selected) p.accentStrong else p.inkFaint,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "nav_icon_color",
+                    )
+                    val labelColor by animateColorAsState(
+                        targetValue = if (selected) p.accent else p.inkFaint,
+                        animationSpec = tween(durationMillis = 180),
+                        label = "nav_label_color",
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.06f else 1.0f,
+                        animationSpec = spring(
+                            dampingRatio = 0.72f,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "nav_icon_scale",
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(tabHeight)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Tab) { onSelectTab(item.tab) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
                         Icon(
-                            imageVector = icon,
-                            contentDescription = label,
-                            modifier = Modifier.size(20.dp),
+                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                            contentDescription = item.label,
+                            tint = iconColor,
+                            modifier = Modifier
+                                .size(23.dp)
+                                .scale(iconScale),
                         )
-                    },
-                    label = {
+                        Spacer(Modifier.height(2.dp))
                         Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            text = item.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = labelColor,
+                            maxLines = 1,
                         )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = p.accentStrong,
-                        selectedTextColor = p.ink,
-                        indicatorColor = p.accentSoft,
-                        unselectedIconColor = p.inkFaint,
-                        unselectedTextColor = p.inkFaint,
-                    ),
-                )
+                    }
+                }
             }
         }
     }
@@ -476,9 +613,8 @@ private fun StatusTabContent(
     onCopiedNotice: (String) -> Unit,
     onOpenAppDetails: () -> Unit,
     onOpenQrScanner: () -> Unit,
-    onGoServerTab: () -> Unit,
+    onGoSettingsTab: () -> Unit,
     onTestConnection: () -> Unit,
-    onClearActivity: () -> Unit,
 ) {
     val p = LocalFy1OtpPalette.current
     val cred = state.pairedCredentials
@@ -573,7 +709,7 @@ private fun StatusTabContent(
                     )
                     SecondaryActionButton(
                         text = "局域网 / 手动",
-                        onClick = onGoServerTab,
+                        onClick = onGoSettingsTab,
                         modifier = Modifier.weight(0.95f),
                     )
                 }
@@ -601,35 +737,45 @@ private fun StatusTabContent(
     }
 
     // 2. Permissions & Interactive OEM Keep-Alive Checklist Card
-    PermissionsAndRomCard(
-        permissions = state.permissions,
-        preferences = state.preferences,
-        romGuide = state.romGuide,
-        onRequestSmsPermission = onRequestSmsPermission,
-        onRequestNotificationPermission = onRequestNotificationPermission,
-        onRequestIgnoreBattery = onRequestIgnoreBattery,
-        onOpenOemAutostart = onOpenOemAutostart,
-        onOpenOemBackgroundPower = onOpenOemBackgroundPower,
-        onToggleAutostartConfirmed = onToggleAutostartConfirmed,
-        onTogglePowerConfirmed = onTogglePowerConfirmed,
-        onToggleRecentsLockConfirmed = onToggleRecentsLockConfirmed,
-        onOpenAppDetails = onOpenAppDetails,
-    )
+    // Shown on Home ONLY while incomplete; once 6/6 ready, moves cleanly into Settings tab.
+    if (!state.isKeepAliveReady) {
+        PermissionsAndRomCard(
+            permissions = state.permissions,
+            preferences = state.preferences,
+            romGuide = state.romGuide,
+            onRequestSmsPermission = onRequestSmsPermission,
+            onRequestNotificationPermission = onRequestNotificationPermission,
+            onRequestIgnoreBattery = onRequestIgnoreBattery,
+            onOpenOemAutostart = onOpenOemAutostart,
+            onOpenOemBackgroundPower = onOpenOemBackgroundPower,
+            onToggleAutostartConfirmed = onToggleAutostartConfirmed,
+            onTogglePowerConfirmed = onTogglePowerConfirmed,
+            onToggleRecentsLockConfirmed = onToggleRecentsLockConfirmed,
+            onOpenAppDetails = onOpenAppDetails,
+        )
+    }
 
-    // 2.5 Optional System SMS Notification Fallback Card (for OriginOS Smart Messaging / 5G Messaging / RCS)
+    // 3. Optional System SMS Notification Fallback Card (for OriginOS Smart Messaging / 5G Messaging / RCS)
     NotificationFallbackCard(
         enabled = state.preferences.notificationFallbackEnabled,
         listenerGranted = state.permissions.notificationListenerGranted,
         redactionAlert = state.runtimeState.notificationRedactionAlert,
         onToggleEnabled = onToggleNotificationFallback,
         onOpenListenerSettings = onOpenNotificationListenerSettings,
+        onOpenAppDetails = onOpenAppDetails,
         onOpenEnhancedSettings = onOpenEnhancedNotificationsSettings,
         onRefreshBinding = onRefreshNotificationBinding,
         onDismissAlert = onDismissRedactionAlert,
         onCopiedNotice = onCopiedNotice,
     )
+}
 
-    // 3. RAM-Only Relay Activity Card
+@Composable
+private fun ActivityTabContent(
+    recentActivity: List<RelayActivityItem>,
+    onClearActivity: () -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
     LinearCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -647,7 +793,7 @@ private fun StatusTabContent(
                 )
                 StatusPill(text = "零落盘", tone = PillTone.ACCENT)
             }
-            if (state.recentActivity.isNotEmpty()) {
+            if (recentActivity.isNotEmpty()) {
                 TextButton(
                     onClick = onClearActivity,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -664,16 +810,16 @@ private fun StatusTabContent(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
 
-        if (state.recentActivity.isEmpty()) {
+        if (recentActivity.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(9.dp))
                     .background(p.surfaceSubtle)
                     .border(1.dp, p.border, RoundedCornerShape(9.dp))
-                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                    .padding(horizontal = 16.dp, vertical = 28.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -682,7 +828,7 @@ private fun StatusTabContent(
                         style = MaterialTheme.typography.titleSmall,
                         color = p.ink,
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(6.dp))
                     Text(
                         text = "收到验证码短信后将自动提取并推送到电脑端; 普通聊天、快递取件码与优惠短信会在本地自动忽略, 不会上传.",
                         style = MaterialTheme.typography.bodySmall,
@@ -692,7 +838,7 @@ private fun StatusTabContent(
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (item in state.recentActivity) {
+                for (item in recentActivity) {
                     ActivityEventRow(item = item)
                 }
             }
@@ -769,13 +915,12 @@ private fun PermissionsAndRomCard(
         else -> "保活已就绪 ($totalCount/$totalCount)" to PillTone.SUCCESS
     }
 
-    LinearCard {
+    LinearCard(contentPadding = PaddingValues(0.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
                 .clickable(role = Role.Button) { expanded = !expanded }
-                .defaultMinSize(minHeight = 44.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -802,107 +947,110 @@ private fun PermissionsAndRomCard(
         }
 
         if (expanded) {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "系统自动检测项",
-                style = MaterialTheme.typography.labelMedium,
-                color = p.inkFaint,
-            )
-            Spacer(Modifier.height(6.dp))
-            PermissionCheckRow(
-                title = "实时短信广播 (RECEIVE_SMS)",
-                subtitle = "仅接收新到达短信广播, 不申请历史短信库读取权限",
-                granted = permissions.receiveSmsGranted,
-                actionLabel = "授权",
-                onAction = onRequestSmsPermission,
-            )
-            Spacer(Modifier.height(8.dp))
-            PermissionCheckRow(
-                title = "常驻状态栏通知",
-                subtitle = "维持静音前台保活服务, 防止锁屏后进程被回收",
-                granted = permissions.notificationsGranted,
-                actionLabel = "开启",
-                onAction = onRequestNotificationPermission,
-            )
-            Spacer(Modifier.height(8.dp))
-            PermissionCheckRow(
-                title = "省电白名单 (忽略电池优化)",
-                subtitle = "允许息屏状态下立即建立局域网连接推送验证码",
-                granted = permissions.ignoringBatteryOptimizations,
-                actionLabel = "去设置",
-                onAction = onRequestIgnoreBattery,
-            )
-
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            HorizontalDivider(thickness = 1.dp, color = p.border)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
+                Text(
+                    text = "系统自动检测项",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.inkFaint,
+                )
+                Spacer(Modifier.height(6.dp))
+                PermissionCheckRow(
+                    title = "实时短信广播 (RECEIVE_SMS)",
+                    subtitle = "仅接收新到达短信广播, 不申请历史短信库读取权限",
+                    granted = permissions.receiveSmsGranted,
+                    actionLabel = "授权",
+                    onAction = onRequestSmsPermission,
+                )
+                Spacer(Modifier.height(8.dp))
+                PermissionCheckRow(
+                    title = "常驻状态栏通知",
+                    subtitle = "维持静音前台保活服务, 防止锁屏后进程被回收",
+                    granted = permissions.notificationsGranted,
+                    actionLabel = "开启",
+                    onAction = onRequestNotificationPermission,
+                )
+                Spacer(Modifier.height(8.dp))
+                PermissionCheckRow(
+                    title = "省电白名单 (忽略电池优化)",
+                    subtitle = "允许息屏状态下立即建立局域网连接推送验证码",
+                    granted = permissions.ignoringBatteryOptimizations,
+                    actionLabel = "去设置",
+                    onAction = onRequestIgnoreBattery,
+                )
+
+                Spacer(Modifier.height(12.dp))
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Lock,
-                        contentDescription = null,
-                        tint = p.accent,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = "${romGuide.brandTitle} 厂商保活与加锁 (完成后手动勾选)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = p.accent,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lock,
+                            contentDescription = null,
+                            tint = p.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "${romGuide.brandTitle} 厂商保活与加锁 (完成后手动勾选)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.accent,
+                        )
+                    }
                 }
+                Spacer(Modifier.height(6.dp))
+
+                ManualKeepAliveCheckRow(
+                    title = "允许应用自启动",
+                    subtitle = romGuide.autostartHint,
+                    confirmed = preferences.oemAutostartConfirmed,
+                    onToggleConfirmed = onToggleAutostartConfirmed,
+                    actionLabel = "前往自启动",
+                    onAction = onOpenOemAutostart,
+                )
+                Spacer(Modifier.height(8.dp))
+                ManualKeepAliveCheckRow(
+                    title = "后台高耗电 / 省电无限制",
+                    subtitle = romGuide.backgroundPowerHint,
+                    confirmed = preferences.oemPowerUnrestrictedConfirmed,
+                    onToggleConfirmed = onTogglePowerConfirmed,
+                    actionLabel = "前往电量",
+                    onAction = onOpenOemBackgroundPower,
+                )
+                Spacer(Modifier.height(8.dp))
+                ManualKeepAliveCheckRow(
+                    title = "多任务后台加锁 (防一键清理)",
+                    subtitle = romGuide.recentsLockHint,
+                    confirmed = preferences.recentsLockConfirmed,
+                    onToggleConfirmed = onToggleRecentsLockConfirmed,
+                    actionLabel = null,
+                    onAction = null,
+                )
+
+                Spacer(Modifier.height(10.dp))
+                SecondaryActionButton(
+                    text = "直达本应用管理 / 应用信息",
+                    onClick = onOpenAppDetails,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-            Spacer(Modifier.height(6.dp))
-
-            ManualKeepAliveCheckRow(
-                title = "允许应用自启动",
-                subtitle = romGuide.autostartHint,
-                confirmed = preferences.oemAutostartConfirmed,
-                onToggleConfirmed = onToggleAutostartConfirmed,
-                actionLabel = "前往自启动",
-                onAction = onOpenOemAutostart,
-            )
-            Spacer(Modifier.height(8.dp))
-            ManualKeepAliveCheckRow(
-                title = "后台高耗电 / 省电无限制",
-                subtitle = romGuide.backgroundPowerHint,
-                confirmed = preferences.oemPowerUnrestrictedConfirmed,
-                onToggleConfirmed = onTogglePowerConfirmed,
-                actionLabel = "前往电量",
-                onAction = onOpenOemBackgroundPower,
-            )
-            Spacer(Modifier.height(8.dp))
-            ManualKeepAliveCheckRow(
-                title = "多任务后台加锁 (防一键清理)",
-                subtitle = romGuide.recentsLockHint,
-                confirmed = preferences.recentsLockConfirmed,
-                onToggleConfirmed = onToggleRecentsLockConfirmed,
-                actionLabel = null,
-                onAction = null,
-            )
-
-            Spacer(Modifier.height(8.dp))
-            SecondaryActionButton(
-                text = "打开系统应用详情设置",
-                onClick = onOpenAppDetails,
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
 
-        Spacer(Modifier.height(10.dp))
         HorizontalDivider(thickness = 1.dp, color = p.border)
-        Spacer(Modifier.height(8.dp))
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
                 .clickable(role = Role.Button) { romTipsOpen = !romTipsOpen }
-                .defaultMinSize(minHeight = 44.dp),
+                .padding(horizontal = 16.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -912,6 +1060,7 @@ private fun PermissionsAndRomCard(
                 color = p.inkMuted,
                 modifier = Modifier.weight(1f),
             )
+            Spacer(Modifier.width(8.dp))
             Icon(
                 imageVector = if (romTipsOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                 contentDescription = if (romTipsOpen) "收起机型指引" else "展开机型指引",
@@ -920,10 +1069,10 @@ private fun PermissionsAndRomCard(
         }
 
         if (romTipsOpen) {
-            Spacer(Modifier.height(8.dp))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(p.surfaceSubtle)
                     .border(1.dp, p.border, RoundedCornerShape(8.dp))
@@ -1035,6 +1184,7 @@ private fun NotificationFallbackCard(
     redactionAlert: NotificationRedactionKind?,
     onToggleEnabled: (Boolean) -> Unit,
     onOpenListenerSettings: () -> Unit,
+    onOpenAppDetails: () -> Unit,
     onOpenEnhancedSettings: () -> Unit,
     onRefreshBinding: () -> Unit,
     onDismissAlert: () -> Unit,
@@ -1057,168 +1207,188 @@ private fun NotificationFallbackCard(
         else -> "兜底已就绪" to PillTone.SUCCESS
     }
 
-    LinearCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+    LinearCard(contentPadding = PaddingValues(0.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.NotificationsActive,
-                        contentDescription = null,
-                        tint = if (enabled) p.accentStrong else p.inkMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.NotificationsActive,
+                            contentDescription = null,
+                            tint = if (enabled) p.accentStrong else p.inkMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "系统信息通知兜底",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = p.ink,
+                        )
+                        StatusPill(text = pillLabel, tone = pillTone)
+                    }
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "系统信息通知兜底",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = p.ink,
+                        text = "保留 vivo「智慧信息服务」或 5G 消息/RCS 时的可选通道; 严格仅读取系统信息应用通知, 绝不读取微信/支付宝等其他应用.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkMuted,
                     )
-                    StatusPill(text = pillLabel, tone = pillTone)
                 }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "保留 vivo「智慧信息服务」或 5G 消息/RCS 时的可选通道; 严格仅读取系统信息应用通知, 绝不读取微信/支付宝等其他应用.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = p.inkMuted,
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = onToggleEnabled,
+                    colors = fy1SwitchColors(),
                 )
             }
-            Spacer(Modifier.width(12.dp))
-            Switch(
-                checked = enabled,
-                onCheckedChange = onToggleEnabled,
-                colors = fy1SwitchColors(),
-            )
+
+            if (enabled) {
+                if (!listenerGranted) {
+                    Spacer(Modifier.height(12.dp))
+                    PrimaryActionButton(
+                        text = "前往开启「通知使用权」",
+                        onClick = onOpenListenerSettings,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    SecondaryActionButton(
+                        text = "直达本应用管理 (解除安装限制)",
+                        onClick = onOpenAppDetails,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "若「通知使用权」开关呈灰色或提示受限: 请先点一次灰色开关触发系统提示, 再点「直达本应用管理」在页面底部或右上角菜单解除应用限制后返回开启.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkFaint,
+                    )
+                } else {
+                    if (redactionAlert == NotificationRedactionKind.ANDROID_SENSITIVE) {
+                        Spacer(Modifier.height(10.dp))
+                        NoticeBanner(
+                            tone = BannerTone.WARN,
+                            text = "检测到 Android 15+ 隐藏了验证码通知正文, 请按下方 Shizuku / 电脑 ADB 放行或关闭系统「增强型通知」后点击「刷新监听连接」.",
+                            onDismiss = onDismissAlert,
+                        )
+                    } else if (redactionAlert == NotificationRedactionKind.ROM_STAR_MASKED) {
+                        Spacer(Modifier.height(10.dp))
+                        NoticeBanner(
+                            tone = BannerTone.WARN,
+                            text = "检测到系统信息将通知内的验证码替换成了星号 (****), 请在系统「信息 -> 设置 -> 隐私保护」中关闭「验证码安全保护」与「锁屏时隐藏验证码」.",
+                            onDismiss = onDismissAlert,
+                        )
+                    }
+                }
+            }
         }
 
-        if (enabled) {
-            Spacer(Modifier.height(10.dp))
-
-            if (!listenerGranted) {
-                PrimaryActionButton(
-                    text = "前往开启「通知使用权」",
-                    onClick = onOpenListenerSettings,
-                    modifier = Modifier.fillMaxWidth(),
+        if (enabled && listenerGranted) {
+            HorizontalDivider(thickness = 1.dp, color = p.border)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button) { unlockGuideOpen = !unlockGuideOpen }
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Android 15+ 敏感通知放行指引 (Shizuku / ADB / 增强型通知)",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = p.accent,
+                    modifier = Modifier.weight(1f),
                 )
-            } else {
-                if (redactionAlert == NotificationRedactionKind.ANDROID_SENSITIVE) {
-                    NoticeBanner(
-                        tone = BannerTone.WARN,
-                        text = "检测到 Android 15+ 隐藏了验证码通知正文, 请按下方 Shizuku (纯手机) 或电脑 ADB 任一方式放行后点击「刷新监听连接」.",
-                        onDismiss = onDismissAlert,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                } else if (redactionAlert == NotificationRedactionKind.ROM_STAR_MASKED) {
-                    NoticeBanner(
-                        tone = BannerTone.WARN,
-                        text = "检测到系统信息将通知内的验证码替换成了星号 (****), 请在系统「信息 -> 设置 -> 隐私保护」中关闭「验证码安全保护」与「锁屏时隐藏验证码」.",
-                        onDismiss = onDismissAlert,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                }
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    imageVector = if (unlockGuideOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (unlockGuideOpen) "收起放行指引" else "展开放行指引",
+                    tint = p.inkFaint,
+                )
+            }
 
-                Row(
+            if (unlockGuideOpen) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(role = Role.Button) { unlockGuideOpen = !unlockGuideOpen }
-                        .defaultMinSize(minHeight = 44.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .background(p.surfaceSubtle)
+                        .border(1.dp, p.border, RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "Android 15+ 敏感通知放行指引 (手机 Shizuku / 电脑 ADB)",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                        color = p.accent,
-                        modifier = Modifier.weight(1f),
+                        text = "1. 纯手机端 (无需电脑): 开启无线调试并通过 Shizuku 终端运行:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.ink,
                     )
-                    Icon(
-                        imageVector = if (unlockGuideOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        contentDescription = if (unlockGuideOpen) "收起放行指引" else "展开放行指引",
-                        tint = p.inkFaint,
+                    Text(
+                        text = shizukuCmd,
+                        style = TabularMonoStyle,
+                        color = p.inkMuted,
                     )
-                }
+                    SecondaryActionButton(
+                        text = "复制 Shizuku 本机命令",
+                        icon = Icons.Outlined.ContentCopy,
+                        onClick = {
+                            clipboard.setText(AnnotatedString(shizukuCmd))
+                            onCopiedNotice("已复制 Shizuku 本机放行命令")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
 
-                if (unlockGuideOpen) {
-                    Spacer(Modifier.height(6.dp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(p.surfaceSubtle)
-                            .border(1.dp, p.border, RoundedCornerShape(8.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    HorizontalDivider(thickness = 1.dp, color = p.border)
+
+                    Text(
+                        text = "2. 连接电脑 (精准单应用放行): 在电脑终端执行:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.ink,
+                    )
+                    Text(
+                        text = adbCmd,
+                        style = TabularMonoStyle,
+                        color = p.inkMuted,
+                    )
+                    SecondaryActionButton(
+                        text = "复制电脑 ADB 命令",
+                        icon = Icons.Outlined.ContentCopy,
+                        onClick = {
+                            clipboard.setText(AnnotatedString(adbCmd))
+                            onCopiedNotice("已复制电脑 ADB 放行命令")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Text(
+                        text = "提示: 也可点下方「增强型通知设置」在系统通知页最底部关闭「增强型通知」直接生效 (全局放开, 安全起见仍推荐优先使用上方单应用放行). 小米需开「USB 调试(安全设置)」, OPPO/一加需开「禁止权限监控」. 执行命令后点击「刷新监听连接」立即生效.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkFaint,
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = "1. 纯手机端 (无需电脑): 开启无线调试并通过 Shizuku 终端运行:",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.ink,
-                        )
-                        Text(
-                            text = shizukuCmd,
-                            style = TabularMonoStyle,
-                            color = p.inkMuted,
+                        SecondaryActionButton(
+                            text = "刷新监听连接",
+                            icon = Icons.Outlined.Refresh,
+                            onClick = onRefreshBinding,
+                            modifier = Modifier.weight(1f),
                         )
                         SecondaryActionButton(
-                            text = "复制 Shizuku 本机命令",
-                            icon = Icons.Outlined.ContentCopy,
-                            onClick = {
-                                clipboard.setText(AnnotatedString(shizukuCmd))
-                                onCopiedNotice("已复制 Shizuku 本机放行命令")
-                            },
-                            modifier = Modifier.fillMaxWidth(),
+                            text = "增强型通知设置",
+                            onClick = onOpenEnhancedSettings,
+                            modifier = Modifier.weight(1f),
                         )
-
-                        HorizontalDivider(thickness = 1.dp, color = p.border)
-
-                        Text(
-                            text = "2. 连接电脑 (精准单应用放行): 在电脑终端执行:",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.ink,
-                        )
-                        Text(
-                            text = adbCmd,
-                            style = TabularMonoStyle,
-                            color = p.inkMuted,
-                        )
-                        SecondaryActionButton(
-                            text = "复制电脑 ADB 命令",
-                            icon = Icons.Outlined.ContentCopy,
-                            onClick = {
-                                clipboard.setText(AnnotatedString(adbCmd))
-                                onCopiedNotice("已复制电脑 ADB 放行命令")
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        Text(
-                            text = "提示: 小米需开「USB 调试(安全设置)」, OPPO/一加需开「禁止权限监控」. 执行后点击下方「刷新监听连接」立即生效 (部分机型重启后需重授).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = p.inkFaint,
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            SecondaryActionButton(
-                                text = "刷新监听连接",
-                                icon = Icons.Outlined.Refresh,
-                                onClick = onRefreshBinding,
-                                modifier = Modifier.weight(1f),
-                            )
-                            SecondaryActionButton(
-                                text = "增强型通知设置",
-                                onClick = onOpenEnhancedSettings,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
                     }
                 }
             }
@@ -1349,7 +1519,7 @@ private fun ActivityEventRow(item: RelayActivityItem) {
 }
 
 @Composable
-private fun ServerTabContent(
+private fun ServerConnectionSection(
     state: MainUiState,
     onOpenQrScanner: () -> Unit,
     onOpenPasteDialog: () -> Unit,
@@ -1364,43 +1534,9 @@ private fun ServerTabContent(
     val p = LocalFy1OtpPalette.current
     val cred = state.pairedCredentials
     var showToken by remember { mutableStateOf(false) }
+    var repairOpen by remember(cred == null) { mutableStateOf(cred == null) }
 
-    // 1. One-Step QR Pairing Card
-    LinearCard {
-        Text(
-            text = "扫码一键配对 (推荐)",
-            style = MaterialTheme.typography.titleMedium,
-            color = p.ink,
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "在电脑端 Fy1OTP 打开「手机配对与测试 -> 生成配对二维码」, 扫码后自动校验可达地址并安全交换单源访问凭据.",
-            style = MaterialTheme.typography.bodySmall,
-            color = p.inkMuted,
-        )
-        Spacer(Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            PrimaryActionButton(
-                text = if (state.pairingBusy) "正在验证配对…" else "打开相机扫码",
-                icon = Icons.Outlined.QrCodeScanner,
-                enabled = !state.pairingBusy,
-                onClick = onOpenQrScanner,
-                modifier = Modifier.weight(1.25f),
-            )
-            SecondaryActionButton(
-                text = "粘贴配对文本",
-                icon = Icons.Outlined.ContentPaste,
-                enabled = !state.pairingBusy,
-                onClick = onOpenPasteDialog,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-
-    // 2. Active Bound Server Card
+    // 1. Active Bound Server Card (shown at top when already paired)
     if (cred != null) {
         val validated = (EndpointPolicy.validate(cred.origin) as? EndpointValidationResult.Valid)?.endpoint
         LinearCard {
@@ -1464,147 +1600,234 @@ private fun ServerTabContent(
         }
     }
 
-    // 3. LAN UDP Discovery & Manual Configuration Card
-    LinearCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
+    // 2. Pairing & Manual Configuration (directly expanded when unpaired; collapsible when already paired)
+    LinearCard(contentPadding = PaddingValues(0.dp)) {
+        if (cred != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button) { repairOpen = !repairOpen }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "切换服务端 / 重新配对",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = p.ink,
+                    )
+                    Text(
+                        text = "扫码配对、局域网自动发现或手动填写地址",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkFaint,
+                    )
+                }
+                Icon(
+                    imageVector = if (repairOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (repairOpen) "收起配对配置" else "展开配对配置",
+                    tint = p.inkMuted,
+                )
+            }
+        }
+
+        if (cred == null || repairOpen) {
+            if (cred != null) {
+                HorizontalDivider(thickness = 1.dp, color = p.border)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+            ) {
                 Text(
-                    text = "局域网发现与手动配置",
+                    text = "扫码一键配对 (推荐)",
                     style = MaterialTheme.typography.titleMedium,
                     color = p.ink,
                 )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "在电脑端 Fy1OTP 打开「手机配对 -> 生成配对二维码」, 扫码后自动校验可达地址并安全交换单源访问凭据.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkMuted,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PrimaryActionButton(
+                        text = if (state.pairingBusy) "正在验证配对…" else "打开相机扫码",
+                        icon = Icons.Outlined.QrCodeScanner,
+                        enabled = !state.pairingBusy,
+                        onClick = onOpenQrScanner,
+                        modifier = Modifier.weight(1.25f),
+                    )
+                    SecondaryActionButton(
+                        text = "粘贴配对文本",
+                        icon = Icons.Outlined.ContentPaste,
+                        enabled = !state.pairingBusy,
+                        onClick = onOpenPasteDialog,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Spacer(Modifier.height(16.dp))
+                HorizontalDivider(thickness = 1.dp, color = p.border)
+                Spacer(Modifier.height(14.dp))
+
+                Text(
+                    text = "局域网发现与手动配置",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = p.ink,
+                )
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = "支持自动识别同一 Wi-Fi 下的服务地址, 或手动连接远程 HTTPS / Tailscale 节点",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.inkMuted,
                 )
-            }
-        }
 
-        Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
 
-        SecondaryActionButton(
-            text = if (state.lanScanBusy) "正在扫描局域网…" else "扫描局域网服务",
-            icon = Icons.Outlined.Radar,
-            enabled = !state.lanScanBusy,
-            onClick = onScanLan,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        if (state.lanScanHint.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = state.lanScanHint,
-                style = MaterialTheme.typography.bodySmall,
-                color = p.inkMuted,
-            )
-        }
-
-        if (state.lanDiscovered.size > 1) {
-            Spacer(Modifier.height(8.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (srv in state.lanDiscovered) {
-                    val isSelected = state.draftServerUrl.trim().trimEnd('/') == srv.endpoint.origin
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (isSelected) p.accentSoft else p.surfaceSubtle)
-                            .border(
-                                1.dp,
-                                if (isSelected) p.accentBorder else p.border,
-                                RoundedCornerShape(8.dp)
-                            )
-                            .clickable(role = Role.Button) { onSelectDiscovered(srv) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = srv.endpoint.origin,
-                            style = TabularMonoStyle,
-                            color = p.ink,
-                        )
-                        StatusPill(
-                            text = if (srv.authRequired) "需密钥 · ${srv.latencyMs}ms" else "免鉴权 · ${srv.latencyMs}ms",
-                            tone = if (srv.authRequired) PillTone.WARN else PillTone.SUCCESS,
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        OutlinedTextField(
-            value = state.draftServerUrl,
-            onValueChange = onDraftUrlChange,
-            label = { Text("服务端根地址") },
-            placeholder = { Text("http://192.168.1.10:18492 或 https://otp.example.com") },
-            singleLine = true,
-            textStyle = TabularMonoStyle.copy(color = p.ink),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Uri,
-                imeAction = ImeAction.Next,
-            ),
-            colors = fy1TextFieldColors(),
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Spacer(Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = state.draftBearerToken,
-            onValueChange = onDraftTokenChange,
-            label = {
-                Text(
-                    if (cred != null && state.draftServerUrl.trim().trimEnd('/') == cred.origin && cred.bearerToken.isNotBlank()) {
-                        "访问密钥 (留空则保留当前地址已有密钥)"
-                    } else {
-                        "访问密钥 (未开启鉴权可留空)"
-                    }
+                SecondaryActionButton(
+                    text = if (state.lanScanBusy) "正在扫描局域网…" else "扫描局域网服务",
+                    icon = Icons.Outlined.Radar,
+                    enabled = !state.lanScanBusy,
+                    onClick = onScanLan,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-            },
-            singleLine = true,
-            visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                IconButton(
-                    onClick = { showToken = !showToken },
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        imageVector = if (showToken) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                        contentDescription = if (showToken) "隐藏访问密钥" else "显示访问密钥",
-                        tint = p.inkMuted,
+
+                if (state.lanScanHint.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = state.lanScanHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkMuted,
                     )
                 }
-            },
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Password,
-                imeAction = ImeAction.Done,
-            ),
-            colors = fy1TextFieldColors(),
-            modifier = Modifier.fillMaxWidth(),
-        )
 
-        Spacer(Modifier.height(14.dp))
+                if (state.lanDiscovered.size > 1) {
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (srv in state.lanDiscovered) {
+                            val isSelected = state.draftServerUrl.trim().trimEnd('/') == srv.endpoint.origin
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isSelected) p.accentSoft else p.surfaceSubtle)
+                                    .border(
+                                        1.dp,
+                                        if (isSelected) p.accentBorder else p.border,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable(role = Role.Button) { onSelectDiscovered(srv) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = srv.endpoint.origin,
+                                    style = TabularMonoStyle,
+                                    color = p.ink,
+                                )
+                                StatusPill(
+                                    text = if (srv.authRequired) "需密钥 · ${srv.latencyMs}ms" else "免鉴权 · ${srv.latencyMs}ms",
+                                    tone = if (srv.authRequired) PillTone.WARN else PillTone.SUCCESS,
+                                )
+                            }
+                        }
+                    }
+                }
 
-        PrimaryActionButton(
-            text = if (state.manualSaveBusy) "正在校验连接…" else "校验并保存连接",
-            enabled = !state.manualSaveBusy,
-            onClick = onSaveManual,
-            modifier = Modifier.fillMaxWidth(),
-        )
+                Spacer(Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = state.draftServerUrl,
+                    onValueChange = onDraftUrlChange,
+                    label = { Text("服务端根地址") },
+                    placeholder = { Text("http://192.168.1.10:18492 或 https://otp.example.com") },
+                    singleLine = true,
+                    textStyle = TabularMonoStyle.copy(color = p.ink),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Next,
+                    ),
+                    colors = fy1TextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Spacer(Modifier.height(10.dp))
+
+                OutlinedTextField(
+                    value = state.draftBearerToken,
+                    onValueChange = onDraftTokenChange,
+                    label = {
+                        Text(
+                            if (cred != null && state.draftServerUrl.trim().trimEnd('/') == cred.origin && cred.bearerToken.isNotBlank()) {
+                                "访问密钥 (留空则保留当前地址已有密钥)"
+                            } else {
+                                "访问密钥 (未开启鉴权可留空)"
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { showToken = !showToken },
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (showToken) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showToken) "隐藏访问密钥" else "显示访问密钥",
+                                tint = p.inkMuted,
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    colors = fy1TextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Spacer(Modifier.height(14.dp))
+
+                PrimaryActionButton(
+                    text = if (state.manualSaveBusy) "正在校验连接…" else "校验并保存连接",
+                    enabled = !state.manualSaveBusy,
+                    onClick = onSaveManual,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun SettingsTabContent(
     state: MainUiState,
+    onOpenQrScanner: () -> Unit,
+    onOpenPasteDialog: () -> Unit,
+    onTestConnection: () -> Unit,
+    onRequestUnpair: () -> Unit,
+    onScanLan: () -> Unit,
+    onSelectDiscovered: (com.fy1ng.fy1otp.core.DiscoveredLanServer) -> Unit,
+    onDraftUrlChange: (String) -> Unit,
+    onDraftTokenChange: (String) -> Unit,
+    onSaveManual: () -> Unit,
+    onRequestSmsPermission: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onRequestIgnoreBattery: () -> Unit,
+    onOpenOemAutostart: () -> Unit,
+    onOpenOemBackgroundPower: () -> Unit,
+    onToggleAutostartConfirmed: (Boolean) -> Unit,
+    onTogglePowerConfirmed: (Boolean) -> Unit,
+    onToggleRecentsLockConfirmed: (Boolean) -> Unit,
+    onOpenAppDetails: () -> Unit,
     onRedactedToggle: (Boolean) -> Unit,
     onBootAutoStartToggle: (Boolean) -> Unit,
     onSaveDeviceName: (String) -> Unit,
@@ -1617,7 +1840,39 @@ private fun SettingsTabContent(
     }
     var advancedOpen by remember { mutableStateOf(false) }
 
-    // 1. Privacy & Background Keepalive Preferences
+    // 1. Server Pairing & Connection (merged into Settings)
+    ServerConnectionSection(
+        state = state,
+        onOpenQrScanner = onOpenQrScanner,
+        onOpenPasteDialog = onOpenPasteDialog,
+        onTestConnection = onTestConnection,
+        onRequestUnpair = onRequestUnpair,
+        onScanLan = onScanLan,
+        onSelectDiscovered = onSelectDiscovered,
+        onDraftUrlChange = onDraftUrlChange,
+        onDraftTokenChange = onDraftTokenChange,
+        onSaveManual = onSaveManual,
+    )
+
+    // 2. Keep-Alive Checklist (moved here automatically once all 6/6 steps are complete)
+    if (state.isKeepAliveReady) {
+        PermissionsAndRomCard(
+            permissions = state.permissions,
+            preferences = state.preferences,
+            romGuide = state.romGuide,
+            onRequestSmsPermission = onRequestSmsPermission,
+            onRequestNotificationPermission = onRequestNotificationPermission,
+            onRequestIgnoreBattery = onRequestIgnoreBattery,
+            onOpenOemAutostart = onOpenOemAutostart,
+            onOpenOemBackgroundPower = onOpenOemBackgroundPower,
+            onToggleAutostartConfirmed = onToggleAutostartConfirmed,
+            onTogglePowerConfirmed = onTogglePowerConfirmed,
+            onToggleRecentsLockConfirmed = onToggleRecentsLockConfirmed,
+            onOpenAppDetails = onOpenAppDetails,
+        )
+    }
+
+    // 3. Privacy & Background Keepalive Preferences
     LinearCard {
         Text(
             text = "隐私与后台策略",
@@ -1669,14 +1924,13 @@ private fun SettingsTabContent(
         )
     }
 
-    // 2. Collapsible Advanced Settings (Debug / Simulation)
-    LinearCard {
+    // 4. Collapsible Advanced Settings (full-bleed header click target)
+    LinearCard(contentPadding = PaddingValues(0.dp)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
                 .clickable(role = Role.Button) { advancedOpen = !advancedOpen }
-                .defaultMinSize(minHeight = 44.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -1700,40 +1954,44 @@ private fun SettingsTabContent(
         }
 
         if (advancedOpen) {
-            Spacer(Modifier.height(10.dp))
             HorizontalDivider(thickness = 1.dp, color = p.border)
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = "手机联调测试码模拟",
-                style = MaterialTheme.typography.titleSmall,
-                color = p.ink,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "向当前已绑定的服务端发送一条模拟短信验证码, 用于验证局域网推码与自动填充链路.",
-                style = MaterialTheme.typography.bodySmall,
-                color = p.inkMuted,
-            )
-            Spacer(Modifier.height(10.dp))
-            SecondaryActionButton(
-                text = if (state.simulatePushBusy) "投递中…" else "发送手机联调测试码",
-                icon = Icons.AutoMirrored.Outlined.Send,
-                enabled = state.pairedCredentials != null && !state.simulatePushBusy,
-                onClick = onSendTestPush,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (state.pairedCredentials == null) {
-                Spacer(Modifier.height(6.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+            ) {
                 Text(
-                    text = "请先在「配对连接」页完成服务端配对后再发送测试码.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = p.inkFaint,
+                    text = "手机联调测试码模拟",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = p.ink,
                 )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "向当前已绑定的服务端发送一条模拟短信验证码, 用于验证局域网推码与自动填充链路.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkMuted,
+                )
+                Spacer(Modifier.height(10.dp))
+                SecondaryActionButton(
+                    text = if (state.simulatePushBusy) "投递中…" else "发送手机联调测试码",
+                    icon = Icons.AutoMirrored.Outlined.Send,
+                    enabled = state.pairedCredentials != null && !state.simulatePushBusy,
+                    onClick = onSendTestPush,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (state.pairedCredentials == null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "请先在上方完成服务端配对后再发送测试码.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkFaint,
+                    )
+                }
             }
         }
     }
 
-    // 3. Minimal Permission & Zero-Persistence Boundary Card
+    // 5. Minimal Permission & Zero-Persistence Boundary Card
     LinearCard(subtle = true) {
         Text(
             text = "安全与零落盘边界",
