@@ -32,3 +32,15 @@ desktop.json.bak
 Thumbs.db
 .vscode/
 .idea/
+
+# Android
+/dist/
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/app/release/
+/android/local.properties
+*.apk
+*.aab
+*.jks
+*.keystore

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android <domain-config> only matches hostnames and cannot wildcard RFC1918 IPv4 literals
+  (192.168.x.x / 10.x.x.x / 172.16-31.x.x / Tailscale 100.64.x.x).
+  OS-level cleartext is permitted here ONLY for private LAN/CGNAT literals;
+  EndpointPolicy.kt enforces strictly at the application layer that public IPs and
+  DNS hostnames MUST use HTTPS, and OkHttp disables all redirects.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

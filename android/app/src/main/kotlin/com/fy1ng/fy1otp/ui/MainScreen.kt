@@ -1,0 +1,1463 @@
+package com.fy1ng.fy1otp.ui
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.NetworkCheck
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Radar
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.fy1ng.fy1otp.core.ConnectionHealthState
+import com.fy1ng.fy1otp.core.EndpointPolicy
+import com.fy1ng.fy1otp.core.EndpointValidationResult
+import com.fy1ng.fy1otp.core.RelayActivityItem
+import com.fy1ng.fy1otp.core.RelayEventStatus
+import com.fy1ng.fy1otp.core.ThemeMode
+import com.fy1ng.fy1otp.ui.scanner.QrScannerSheet
+import com.fy1ng.fy1otp.ui.theme.Fy1OtpBrandLogo
+import com.fy1ng.fy1otp.ui.theme.LinearCard
+import com.fy1ng.fy1otp.ui.theme.LocalFy1OtpPalette
+import com.fy1ng.fy1otp.ui.theme.PillTone
+import com.fy1ng.fy1otp.ui.theme.PrimaryActionButton
+import com.fy1ng.fy1otp.ui.theme.SecondaryActionButton
+import com.fy1ng.fy1otp.ui.theme.SegmentedOptionBar
+import com.fy1ng.fy1otp.ui.theme.StatusPill
+import com.fy1ng.fy1otp.ui.theme.TabularMonoStyle
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private val TimeDisplayFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault())
+
+@Composable
+fun MainScreen(
+    viewModel: MainViewModel,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val p = LocalFy1OtpPalette.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val smsPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onSmsPermissionResult(granted)
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshPermissions()
+    }
+
+    // Re-check permissions & battery whitelist honestly whenever user returns from OS Settings.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    Scaffold(
+        containerColor = p.bg,
+        contentColor = p.ink,
+        topBar = {
+            TopHeaderBar(
+                themeMode = state.preferences.themeMode,
+                onCycleTheme = viewModel::cycleThemeMode,
+            )
+        },
+        bottomBar = {
+            BottomTabNavigation(
+                activeTab = state.activeTab,
+                isPaired = state.pairedCredentials != null,
+                onSelectTab = viewModel::selectTab,
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            state.keystoreError?.let { ksErr ->
+                NoticeBanner(
+                    tone = BannerTone.ERROR,
+                    text = ksErr,
+                    onDismiss = null,
+                )
+            }
+
+            state.runtimeState.fgsRestrictedNotice?.let { fgsMsg ->
+                NoticeBanner(
+                    tone = BannerTone.WARN,
+                    text = fgsMsg,
+                    onDismiss = null,
+                )
+            }
+
+            state.notice?.let { banner ->
+                NoticeBanner(
+                    tone = banner.tone,
+                    text = banner.text,
+                    onDismiss = viewModel::dismissNotice,
+                )
+            }
+
+            when (state.activeTab) {
+                NavTab.STATUS -> StatusTabContent(
+                    state = state,
+                    onToggleMonitoring = { want ->
+                        viewModel.setMonitoringEnabled(
+                            enabled = want,
+                            onNeedSmsPermission = {
+                                smsPermLauncher.launch(Manifest.permission.RECEIVE_SMS)
+                            }
+                        )
+                    },
+                    onRequestSmsPermission = {
+                        smsPermLauncher.launch(Manifest.permission.RECEIVE_SMS)
+                    },
+                    onRequestNotificationPermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                    onRequestIgnoreBattery = {
+                        openBatteryOptimizationPrompt(context)
+                    },
+                    onOpenAppDetails = {
+                        openAppDetailsSettings(context)
+                    },
+                    onOpenQrScanner = { viewModel.openQrScanner(true) },
+                    onGoServerTab = { viewModel.selectTab(NavTab.SERVER) },
+                    onSendTestPush = viewModel::sendConnectivityTestOtp,
+                    onTestConnection = viewModel::testCurrentConnection,
+                    onClearActivity = viewModel::clearRecentActivity,
+                )
+
+                NavTab.SERVER -> ServerTabContent(
+                    state = state,
+                    onOpenQrScanner = { viewModel.openQrScanner(true) },
+                    onOpenPasteDialog = { viewModel.openPastePairDialog(true) },
+                    onTestConnection = viewModel::testCurrentConnection,
+                    onRequestUnpair = { viewModel.openUnpairConfirm(true) },
+                    onScanLan = { viewModel.scanLanServers(silent = false) },
+                    onSelectDiscovered = viewModel::selectDiscoveredServer,
+                    onDraftUrlChange = viewModel::updateDraftServerUrl,
+                    onDraftTokenChange = viewModel::updateDraftBearerToken,
+                    onSaveManual = viewModel::saveManualConnection,
+                )
+
+                NavTab.SETTINGS -> SettingsTabContent(
+                    state = state,
+                    onThemeSelect = viewModel::setThemeMode,
+                    onRedactedToggle = viewModel::setRedactedMode,
+                    onBootAutoStartToggle = viewModel::setAutoStartOnBoot,
+                    onSaveDeviceName = viewModel::setDeviceName,
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+
+    if (state.qrScannerOpen) {
+        QrScannerSheet(
+            onDismiss = { viewModel.openQrScanner(false) },
+            onQrDetected = viewModel::pairWithQrPayload,
+            onSwitchToPaste = {
+                viewModel.openQrScanner(false)
+                viewModel.openPastePairDialog(true)
+            },
+        )
+    }
+
+    if (state.pastePairDialogOpen) {
+        PastePairingPayloadDialog(
+            onDismiss = { viewModel.openPastePairDialog(false) },
+            onConfirm = viewModel::pairWithQrPayload,
+        )
+    }
+
+    if (state.unpairConfirmOpen) {
+        AlertDialog(
+            onDismissRequest = { viewModel.openUnpairConfirm(false) },
+            containerColor = p.surface,
+            titleContentColor = p.ink,
+            textContentColor = p.inkMuted,
+            title = { Text("解除服务端绑定?") },
+            text = {
+                Text("解除后将立即停止短信监听、取消在途请求并清空本地硬件加密存储中的访问凭据.")
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmUnpairServer) {
+                    Text("确认解除", color = p.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.openUnpairConfirm(false) }) {
+                    Text("取消", color = p.inkMuted)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun TopHeaderBar(
+    themeMode: ThemeMode,
+    onCycleTheme: () -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(p.surface)
+            .statusBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Fy1OtpBrandLogo(size = 32.dp)
+                Column {
+                    Text(
+                        text = "Fy1OTP",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = p.ink,
+                    )
+                    Text(
+                        text = "短信验证码实时接力",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkFaint,
+                    )
+                }
+            }
+
+            val (themeIcon, themeDesc) = when (themeMode) {
+                ThemeMode.SYSTEM -> Icons.Outlined.BrightnessAuto to "当前外观: 跟随系统 (点击切换)"
+                ThemeMode.LIGHT -> Icons.Outlined.LightMode to "当前外观: 浅色外观 (点击切换)"
+                ThemeMode.DARK -> Icons.Outlined.DarkMode to "当前外观: 深色曜石 (点击切换)"
+            }
+            IconButton(
+                onClick = onCycleTheme,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(8.dp)),
+            ) {
+                Icon(
+                    imageVector = themeIcon,
+                    contentDescription = themeDesc,
+                    tint = p.inkMuted,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = p.border)
+    }
+}
+
+@Composable
+private fun BottomTabNavigation(
+    activeTab: NavTab,
+    isPaired: Boolean,
+    onSelectTab: (NavTab) -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    Column(modifier = Modifier.background(p.surface)) {
+        HorizontalDivider(thickness = 1.dp, color = p.border)
+        NavigationBar(
+            containerColor = p.surface,
+            contentColor = p.ink,
+            tonalElevation = 0.dp,
+            modifier = Modifier.navigationBarsPadding(),
+        ) {
+            val items = listOf(
+                Triple(NavTab.STATUS, Icons.Outlined.Shield, "监听状态"),
+                Triple(NavTab.SERVER, Icons.Outlined.Wifi, if (isPaired) "服务端" else "配对连接"),
+                Triple(NavTab.SETTINGS, Icons.Outlined.Settings, "偏好设置"),
+            )
+            for ((tab, icon, label) in items) {
+                val selected = activeTab == tab
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = { onSelectTab(tab) },
+                    icon = {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = p.accentStrong,
+                        selectedTextColor = p.ink,
+                        indicatorColor = p.accentSoft,
+                        unselectedIconColor = p.inkFaint,
+                        unselectedTextColor = p.inkFaint,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoticeBanner(
+    tone: BannerTone,
+    text: String,
+    onDismiss: (() -> Unit)?,
+) {
+    val p = LocalFy1OtpPalette.current
+    val (bg, fg, border) = when (tone) {
+        BannerTone.INFO -> Triple(p.accentSoft, p.accent, p.accentBorder)
+        BannerTone.SUCCESS -> Triple(p.successBg, p.success, p.successBorder)
+        BannerTone.WARN -> Triple(p.warnBg, p.warn, p.warnBorder)
+        BannerTone.ERROR -> Triple(p.dangerBg, p.danger, p.dangerBorder)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(9.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(9.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = text,
+            color = fg,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f),
+        )
+        if (onDismiss != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "关闭",
+                color = fg,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(role = Role.Button, onClick = onDismiss)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatusTabContent(
+    state: MainUiState,
+    onToggleMonitoring: (Boolean) -> Unit,
+    onRequestSmsPermission: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onRequestIgnoreBattery: () -> Unit,
+    onOpenAppDetails: () -> Unit,
+    onOpenQrScanner: () -> Unit,
+    onGoServerTab: () -> Unit,
+    onSendTestPush: () -> Unit,
+    onTestConnection: () -> Unit,
+    onClearActivity: () -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    val cred = state.pairedCredentials
+    val smsGranted = state.permissions.receiveSmsGranted
+    val effectiveListening = cred != null && smsGranted && state.preferences.monitoringEnabled && state.keystoreError == null
+
+    val (pillText, pillTone) = when {
+        state.keystoreError != null -> "密钥库待恢复" to PillTone.DANGER
+        cred == null -> "未配对" to PillTone.NEUTRAL
+        !smsGranted -> "待授予短信权限" to PillTone.WARN
+        !state.preferences.monitoringEnabled -> "已暂停" to PillTone.NEUTRAL
+        state.runtimeState.health == ConnectionHealthState.AUTH_ERROR -> "鉴权失败" to PillTone.DANGER
+        state.runtimeState.health == ConnectionHealthState.DEGRADED_RETRYING -> "重试排队中" to PillTone.WARN
+        else -> "实时监听中" to PillTone.SUCCESS
+    }
+
+    // 1. Primary Task & Master Control Card
+    LinearCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "短信实时转发",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = p.ink,
+                    )
+                    StatusPill(text = pillText, tone = pillTone)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = state.runtimeState.statusSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkMuted,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = effectiveListening,
+                onCheckedChange = onToggleMonitoring,
+                colors = fy1SwitchColors(),
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(thickness = 1.dp, color = p.border)
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            MetricTile(
+                label = "本次已送达",
+                value = "${state.runtimeState.deliveredCountSession} 条",
+                modifier = Modifier.weight(1f),
+            )
+            MetricTile(
+                label = "内存待重试",
+                value = "${state.runtimeState.pendingQueueCount} 条",
+                modifier = Modifier.weight(1f),
+            )
+            MetricTile(
+                label = "传输模式",
+                value = if (state.preferences.redactedMode) "本地脱敏" else "含摘要原文",
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        when {
+            cred == null || state.keystoreError != null -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PrimaryActionButton(
+                        text = if (state.pairingBusy) "配对中…" else "扫码配对电脑端",
+                        icon = Icons.Outlined.QrCodeScanner,
+                        enabled = !state.pairingBusy,
+                        onClick = onOpenQrScanner,
+                        modifier = Modifier.weight(1.25f),
+                    )
+                    SecondaryActionButton(
+                        text = "局域网 / 手动",
+                        onClick = onGoServerTab,
+                        modifier = Modifier.weight(0.95f),
+                    )
+                }
+            }
+
+            !smsGranted -> {
+                PrimaryActionButton(
+                    text = "授予短信广播接收权限",
+                    icon = Icons.Outlined.Shield,
+                    onClick = onRequestSmsPermission,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            else -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PrimaryActionButton(
+                        text = if (state.simulatePushBusy) "投递中…" else "发送手机联调测试码",
+                        icon = Icons.AutoMirrored.Outlined.Send,
+                        enabled = !state.simulatePushBusy,
+                        onClick = onSendTestPush,
+                        modifier = Modifier.weight(1.3f),
+                    )
+                    SecondaryActionButton(
+                        text = if (state.testConnectionBusy) "检测中…" else "测试连接",
+                        icon = Icons.Outlined.NetworkCheck,
+                        enabled = !state.testConnectionBusy,
+                        onClick = onTestConnection,
+                        modifier = Modifier.weight(0.85f),
+                    )
+                }
+            }
+        }
+    }
+
+    // 2. Permissions & OEM Troubleshooting Checklist Card
+    PermissionsAndRomCard(
+        permissions = state.permissions,
+        romGuide = state.romGuide,
+        onRequestSmsPermission = onRequestSmsPermission,
+        onRequestNotificationPermission = onRequestNotificationPermission,
+        onRequestIgnoreBattery = onRequestIgnoreBattery,
+        onOpenAppDetails = onOpenAppDetails,
+    )
+
+    // 3. RAM-Only Relay Activity Card
+    LinearCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "内存转发动态",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.ink,
+                )
+                StatusPill(text = "零落盘", tone = PillTone.ACCENT)
+            }
+            if (state.recentActivity.isNotEmpty()) {
+                TextButton(
+                    onClick = onClearActivity,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteSweep,
+                        contentDescription = null,
+                        tint = p.inkMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("清空", color = p.inkMuted, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        if (state.recentActivity.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(p.surfaceSubtle)
+                    .border(1.dp, p.border, RoundedCornerShape(9.dp))
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "暂无短信触发记录",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = p.ink,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "收到验证码短信后将自动提取并推送到电脑端; 普通聊天、快递取件码与优惠短信会在本地自动忽略, 不会上传.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkMuted,
+                    )
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (item in state.recentActivity) {
+                    ActivityEventRow(item = item)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalFy1OtpPalette.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(p.surfaceSubtle)
+            .border(1.dp, p.border, RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = p.inkFaint,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+            color = p.ink,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun PermissionsAndRomCard(
+    permissions: SystemPermissionSnapshot,
+    romGuide: com.fy1ng.fy1otp.core.RomTroubleshootingGuide,
+    onRequestSmsPermission: () -> Unit,
+    onRequestNotificationPermission: () -> Unit,
+    onRequestIgnoreBattery: () -> Unit,
+    onOpenAppDetails: () -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    val allCoreReady = permissions.receiveSmsGranted &&
+        permissions.notificationsGranted &&
+        permissions.ignoringBatteryOptimizations
+
+    var expanded by remember(allCoreReady) { mutableStateOf(!permissions.receiveSmsGranted) }
+    var romTipsOpen by remember { mutableStateOf(false) }
+
+    LinearCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button) { expanded = !expanded }
+                .defaultMinSize(minHeight = 44.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = "权限与后台保活状态",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.ink,
+                )
+                StatusPill(
+                    text = if (allCoreReady) "全部就绪" else if (permissions.receiveSmsGranted) "核心已就绪" else "需授权",
+                    tone = if (allCoreReady) PillTone.SUCCESS else if (permissions.receiveSmsGranted) PillTone.ACCENT else PillTone.WARN,
+                )
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = if (expanded) "收起权限详情" else "展开权限详情",
+                tint = p.inkMuted,
+            )
+        }
+
+        if (expanded) {
+            Spacer(Modifier.height(10.dp))
+            PermissionCheckRow(
+                title = "实时短信广播 (RECEIVE_SMS)",
+                subtitle = "仅接收新到达短信广播, 不申请历史短信库读取权限",
+                granted = permissions.receiveSmsGranted,
+                actionLabel = "授权",
+                onAction = onRequestSmsPermission,
+            )
+            Spacer(Modifier.height(8.dp))
+            PermissionCheckRow(
+                title = "常驻状态栏通知",
+                subtitle = "维持静音前台保活服务, 防止锁屏后进程被回收",
+                granted = permissions.notificationsGranted,
+                actionLabel = "开启",
+                onAction = onRequestNotificationPermission,
+            )
+            Spacer(Modifier.height(8.dp))
+            PermissionCheckRow(
+                title = "省电白名单 (忽略电池优化)",
+                subtitle = "允许息屏状态下立即建立局域网连接推送验证码",
+                granted = permissions.ignoringBatteryOptimizations,
+                actionLabel = "去设置",
+                onAction = onRequestIgnoreBattery,
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        HorizontalDivider(thickness = 1.dp, color = p.border)
+        Spacer(Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button) { romTipsOpen = !romTipsOpen }
+                .defaultMinSize(minHeight = 44.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "收不到验证码短信? 查看 ${romGuide.brandTitle} 排查指引",
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = p.inkMuted,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = if (romTipsOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = if (romTipsOpen) "收起机型指引" else "展开机型指引",
+                tint = p.inkFaint,
+            )
+        }
+
+        if (romTipsOpen) {
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(p.surfaceSubtle)
+                    .border(1.dp, p.border, RoundedCornerShape(8.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (tip in romGuide.tips) {
+                    Text(
+                        text = "• $tip",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkMuted,
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                SecondaryActionButton(
+                    text = "打开系统应用详情设置",
+                    onClick = onOpenAppDetails,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionCheckRow(
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(p.surfaceSubtle)
+            .border(1.dp, p.border, RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = p.ink,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = p.inkMuted,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        if (granted) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.CheckCircle,
+                    contentDescription = null,
+                    tint = p.success,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "已开启",
+                    color = p.success,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        } else {
+            SecondaryActionButton(
+                text = actionLabel,
+                onClick = onAction,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActivityEventRow(item: RelayActivityItem) {
+    val p = LocalFy1OtpPalette.current
+    val (pillLabel, pillTone) = when (item.status) {
+        RelayEventStatus.DELIVERED -> "已送达" to PillTone.SUCCESS
+        RelayEventStatus.DEDUPLICATED -> "已去重" to PillTone.ACCENT
+        RelayEventStatus.RETRYING -> "重试中" to PillTone.WARN
+        RelayEventStatus.REJECTED -> "未通过" to PillTone.DANGER
+        RelayEventStatus.EXPIRED -> "已过期" to PillTone.NEUTRAL
+        RelayEventStatus.IGNORED_NON_OTP -> "已忽略" to PillTone.NEUTRAL
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(p.surfaceSubtle)
+            .border(1.dp, p.border, RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = item.maskedSource,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = p.ink,
+                    maxLines = 1,
+                )
+                if (item.simSlot > 0) {
+                    StatusPill(text = "SIM${item.simSlot}", tone = PillTone.NEUTRAL)
+                }
+                if (item.redacted && item.status != RelayEventStatus.IGNORED_NON_OTP) {
+                    StatusPill(text = "脱敏", tone = PillTone.ACCENT)
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = TimeDisplayFormatter.format(Instant.ofEpochMilli(item.timestampEpochMs)),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.inkFaint,
+                )
+                StatusPill(text = pillLabel, tone = pillTone)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = item.detail,
+            style = MaterialTheme.typography.bodySmall,
+            color = p.inkMuted,
+        )
+    }
+}
+
+@Composable
+private fun ServerTabContent(
+    state: MainUiState,
+    onOpenQrScanner: () -> Unit,
+    onOpenPasteDialog: () -> Unit,
+    onTestConnection: () -> Unit,
+    onRequestUnpair: () -> Unit,
+    onScanLan: () -> Unit,
+    onSelectDiscovered: (com.fy1ng.fy1otp.core.DiscoveredLanServer) -> Unit,
+    onDraftUrlChange: (String) -> Unit,
+    onDraftTokenChange: (String) -> Unit,
+    onSaveManual: () -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    val cred = state.pairedCredentials
+    var showToken by remember { mutableStateOf(false) }
+
+    // 1. One-Step QR Pairing Card
+    LinearCard {
+        Text(
+            text = "扫码一键配对 (推荐)",
+            style = MaterialTheme.typography.titleMedium,
+            color = p.ink,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "在电脑端 Fy1OTP 打开「手机配对与测试 -> 生成配对二维码」, 扫码后自动校验可达地址并安全交换单源访问凭据.",
+            style = MaterialTheme.typography.bodySmall,
+            color = p.inkMuted,
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            PrimaryActionButton(
+                text = if (state.pairingBusy) "正在验证配对…" else "打开相机扫码",
+                icon = Icons.Outlined.QrCodeScanner,
+                enabled = !state.pairingBusy,
+                onClick = onOpenQrScanner,
+                modifier = Modifier.weight(1.25f),
+            )
+            SecondaryActionButton(
+                text = "粘贴配对文本",
+                icon = Icons.Outlined.ContentPaste,
+                enabled = !state.pairingBusy,
+                onClick = onOpenPasteDialog,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+
+    // 2. Active Bound Server Card
+    if (cred != null) {
+        val validated = (EndpointPolicy.validate(cred.origin) as? EndpointValidationResult.Valid)?.endpoint
+        LinearCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "当前绑定服务端",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.ink,
+                )
+                StatusPill(
+                    text = if (cred.authRequired || cred.bearerToken.isNotBlank()) "密钥单源绑定" else "局域网免鉴权",
+                    tone = PillTone.SUCCESS,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = cred.origin,
+                style = TabularMonoStyle,
+                color = p.ink,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "服务端验证码有效期: ${cred.serverOtpTtlSeconds} 秒 · 凭据仅对该单一地址生效",
+                style = MaterialTheme.typography.bodySmall,
+                color = p.inkMuted,
+            )
+
+            if (validated?.isCleartextLan == true && (cred.authRequired || cred.bearerToken.isNotBlank())) {
+                Spacer(Modifier.height(8.dp))
+                NoticeBanner(
+                    tone = BannerTone.INFO,
+                    text = "当前为局域网 HTTP 传输, 请仅在受信任的家庭或个人 Wi-Fi 下使用; 跨外部网络请配置 HTTPS 或 Tailscale.",
+                    onDismiss = null,
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SecondaryActionButton(
+                    text = if (state.testConnectionBusy) "测试中…" else "测试连接",
+                    icon = Icons.Outlined.NetworkCheck,
+                    enabled = !state.testConnectionBusy,
+                    onClick = onTestConnection,
+                    modifier = Modifier.weight(1f),
+                )
+                SecondaryActionButton(
+                    text = "解除绑定",
+                    icon = Icons.Outlined.LinkOff,
+                    danger = true,
+                    onClick = onRequestUnpair,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+
+    // 3. LAN UDP Discovery & Manual Configuration Card
+    LinearCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "局域网发现与手动配置",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.ink,
+                )
+                Text(
+                    text = "支持自动识别同一 Wi-Fi 下的服务地址, 或手动连接远程 HTTPS / Tailscale 节点",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkMuted,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        SecondaryActionButton(
+            text = if (state.lanScanBusy) "正在扫描局域网…" else "扫描局域网服务",
+            icon = Icons.Outlined.Radar,
+            enabled = !state.lanScanBusy,
+            onClick = onScanLan,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        if (state.lanScanHint.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = state.lanScanHint,
+                style = MaterialTheme.typography.bodySmall,
+                color = p.inkMuted,
+            )
+        }
+
+        if (state.lanDiscovered.size > 1) {
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (srv in state.lanDiscovered) {
+                    val isSelected = state.draftServerUrl.trim().trimEnd('/') == srv.endpoint.origin
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isSelected) p.accentSoft else p.surfaceSubtle)
+                            .border(
+                                1.dp,
+                                if (isSelected) p.accentBorder else p.border,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable(role = Role.Button) { onSelectDiscovered(srv) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = srv.endpoint.origin,
+                            style = TabularMonoStyle,
+                            color = p.ink,
+                        )
+                        StatusPill(
+                            text = if (srv.authRequired) "需密钥 · ${srv.latencyMs}ms" else "免鉴权 · ${srv.latencyMs}ms",
+                            tone = if (srv.authRequired) PillTone.WARN else PillTone.SUCCESS,
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        OutlinedTextField(
+            value = state.draftServerUrl,
+            onValueChange = onDraftUrlChange,
+            label = { Text("服务端根地址") },
+            placeholder = { Text("http://192.168.1.10:18492 或 https://otp.example.com") },
+            singleLine = true,
+            textStyle = TabularMonoStyle.copy(color = p.ink),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Uri,
+                imeAction = ImeAction.Next,
+            ),
+            colors = fy1TextFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        OutlinedTextField(
+            value = state.draftBearerToken,
+            onValueChange = onDraftTokenChange,
+            label = {
+                Text(
+                    if (cred != null && state.draftServerUrl.trim().trimEnd('/') == cred.origin && cred.bearerToken.isNotBlank()) {
+                        "访问密钥 (留空则保留当前地址已有密钥)"
+                    } else {
+                        "访问密钥 (未开启鉴权可留空)"
+                    }
+                )
+            },
+            singleLine = true,
+            visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(
+                    onClick = { showToken = !showToken },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = if (showToken) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        contentDescription = if (showToken) "隐藏访问密钥" else "显示访问密钥",
+                        tint = p.inkMuted,
+                    )
+                }
+            },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Done,
+            ),
+            colors = fy1TextFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(Modifier.height(14.dp))
+
+        PrimaryActionButton(
+            text = if (state.manualSaveBusy) "正在校验连接…" else "校验并保存连接",
+            enabled = !state.manualSaveBusy,
+            onClick = onSaveManual,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun SettingsTabContent(
+    state: MainUiState,
+    onThemeSelect: (ThemeMode) -> Unit,
+    onRedactedToggle: (Boolean) -> Unit,
+    onBootAutoStartToggle: (Boolean) -> Unit,
+    onSaveDeviceName: (String) -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    val focusManager = LocalFocusManager.current
+    var nameDraft by remember(state.preferences.deviceName) {
+        mutableStateOf(state.preferences.deviceName)
+    }
+
+    // 1. Dual-Mode Appearance Card
+    LinearCard {
+        Text(
+            text = "界面外观",
+            style = MaterialTheme.typography.titleMedium,
+            color = p.ink,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "支持跟随系统自动切换浅色与深色曜石主题",
+            style = MaterialTheme.typography.bodySmall,
+            color = p.inkMuted,
+        )
+        Spacer(Modifier.height(12.dp))
+        SegmentedOptionBar(
+            options = listOf(
+                ThemeMode.SYSTEM to "跟随系统",
+                ThemeMode.LIGHT to "浅色外观",
+                ThemeMode.DARK to "深色曜石",
+            ),
+            selected = state.preferences.themeMode,
+            onSelect = onThemeSelect,
+        )
+    }
+
+    // 2. Privacy & Background Keepalive Preferences
+    LinearCard {
+        Text(
+            text = "隐私与后台策略",
+            style = MaterialTheme.typography.titleMedium,
+            color = p.ink,
+        )
+        Spacer(Modifier.height(12.dp))
+
+        SettingToggleRow(
+            title = "本地脱敏模式 (仅传验证码)",
+            subtitle = "在手机本地提取验证码与品牌来源后仅上传结果, 不向服务端发送原始短信正文",
+            checked = state.preferences.redactedMode,
+            onCheckedChange = onRedactedToggle,
+        )
+
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(thickness = 1.dp, color = p.border)
+        Spacer(Modifier.height(12.dp))
+
+        SettingToggleRow(
+            title = "开机解锁后自动恢复监听",
+            subtitle = "设备重启并首次解锁后自动拉起静音前台监听服务",
+            checked = state.preferences.autoStartOnBoot,
+            onCheckedChange = onBootAutoStartToggle,
+        )
+
+        Spacer(Modifier.height(14.dp))
+        HorizontalDivider(thickness = 1.dp, color = p.border)
+        Spacer(Modifier.height(12.dp))
+
+        OutlinedTextField(
+            value = nameDraft,
+            onValueChange = {
+                nameDraft = it
+                onSaveDeviceName(it)
+            },
+            label = { Text("设备显示名称 (自动保存)") },
+            supportingText = {
+                Text(
+                    text = "桌面端与浏览器扩展将显示为「短信 · ${nameDraft.ifBlank { "Android 手机" }} (SIM1)」",
+                    color = p.inkFaint,
+                )
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+            colors = fy1TextFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+
+    // 3. Minimal Permission & Zero-Persistence Boundary Card
+    LinearCard(subtle = true) {
+        Text(
+            text = "安全与零落盘边界",
+            style = MaterialTheme.typography.titleSmall,
+            color = p.ink,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Fy1OTP Android 端仅监听实时到达短信广播, 不读取历史短信数据库、通讯录或通话记录; 验证码与待重试队列仅驻留进程内存 (最长 300 秒自动销毁), 关闭开关或解除绑定时立即清空.",
+            style = MaterialTheme.typography.bodySmall,
+            color = p.inkMuted,
+        )
+    }
+}
+
+@Composable
+private fun SettingToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = p.ink,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = p.inkMuted,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = fy1SwitchColors(),
+        )
+    }
+}
+
+@Composable
+private fun PastePairingPayloadDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    val clipboard = LocalClipboardManager.current
+    var text by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        val clip = clipboard.getText()?.text?.trim().orEmpty()
+        if (clip.startsWith("{") && clip.contains("pairingToken")) {
+            text = clip
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.surface,
+        titleContentColor = p.ink,
+        textContentColor = p.inkMuted,
+        title = { Text("粘贴配对二维码内容") },
+        text = {
+            Column {
+                Text(
+                    text = "粘贴从 Fy1OTP 桌面端二维码解码出的 JSON 配对文本:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkMuted,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = { Text("""{"v":1,"endpoints":[...],"pairingToken":"..."}""") },
+                    minLines = 3,
+                    maxLines = 6,
+                    textStyle = TabularMonoStyle.copy(color = p.ink),
+                    colors = fy1TextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = text.isNotBlank(),
+                onClick = { onConfirm(text) },
+            ) {
+                Text("验证并配对", color = p.accentStrong, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = p.inkMuted)
+            }
+        },
+    )
+}
+
+@Composable
+private fun fy1SwitchColors() = SwitchDefaults.colors(
+    checkedThumbColor = LocalFy1OtpPalette.current.primaryFg,
+    checkedTrackColor = LocalFy1OtpPalette.current.primaryBg,
+    uncheckedThumbColor = LocalFy1OtpPalette.current.inkMuted,
+    uncheckedTrackColor = LocalFy1OtpPalette.current.surfaceSubtle,
+    uncheckedBorderColor = LocalFy1OtpPalette.current.borderStrong,
+)
+
+@Composable
+private fun fy1TextFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = LocalFy1OtpPalette.current.ink,
+    unfocusedTextColor = LocalFy1OtpPalette.current.ink,
+    focusedContainerColor = LocalFy1OtpPalette.current.surfaceSubtle,
+    unfocusedContainerColor = LocalFy1OtpPalette.current.surfaceSubtle,
+    focusedBorderColor = LocalFy1OtpPalette.current.accentStrong,
+    unfocusedBorderColor = LocalFy1OtpPalette.current.border,
+    focusedLabelColor = LocalFy1OtpPalette.current.accentStrong,
+    unfocusedLabelColor = LocalFy1OtpPalette.current.inkMuted,
+    cursorColor = LocalFy1OtpPalette.current.accentStrong,
+)
+
+@SuppressLint("BatteryLife")
+private fun openBatteryOptimizationPrompt(context: android.content.Context) {
+    try {
+        val intent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}")
+        )
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        try {
+            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        } catch (_: Exception) {
+            openAppDetailsSettings(context)
+        }
+    }
+}
+
+private fun openAppDetailsSettings(context: android.content.Context) {
+    try {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)
+        )
+        context.startActivity(intent)
+    } catch (_: Exception) {
+    }
+}
