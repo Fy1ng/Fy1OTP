@@ -260,6 +260,7 @@ a:focus-visible {
 
 .page-header {
   padding: 18px 24px 12px;
+  min-height: 66px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -270,6 +271,7 @@ a:focus-visible {
 
 .page-header.page-header-below-chrome {
   padding: 4px 24px 12px;
+  min-height: 52px;
 }
 
 .page-title {
@@ -303,6 +305,12 @@ a:focus-visible {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.page-header-actions .btn {
+  height: 36px;
+  padding-top: 0;
+  padding-bottom: 0;
 }
 
 .win-controls {
