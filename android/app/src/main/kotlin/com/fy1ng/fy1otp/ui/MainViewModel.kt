@@ -775,6 +775,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         container?.credentialStore?.updatePreferences { it.copy(autoStartOnBoot = enabled) }
     }
 
+    fun setOemAutostartConfirmed(confirmed: Boolean) {
+        container?.credentialStore?.updatePreferences { it.copy(oemAutostartConfirmed = confirmed) }
+    }
+
+    fun setOemPowerUnrestrictedConfirmed(confirmed: Boolean) {
+        container?.credentialStore?.updatePreferences { it.copy(oemPowerUnrestrictedConfirmed = confirmed) }
+    }
+
+    fun setRecentsLockConfirmed(confirmed: Boolean) {
+        container?.credentialStore?.updatePreferences { it.copy(recentsLockConfirmed = confirmed) }
+    }
+
+    fun showInfoNotice(message: String) {
+        _uiState.update { it.copy(notice = InlineNotice(BannerTone.INFO, message)) }
+    }
+
     fun setDeviceName(name: String) {
         val clean = name.trim().take(48).ifEmpty { AppPreferences.defaultDeviceName() }
         container?.credentialStore?.updatePreferences { it.copy(deviceName = clean) }

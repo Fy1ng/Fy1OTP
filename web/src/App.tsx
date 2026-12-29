@@ -33,6 +33,7 @@ import type {
   OAuthCapability,
   OAuthFlowStatus,
   OTPEntry,
+  PairedDevice,
   PairingSession,
   ServerInfo,
   ServerSettings,
@@ -109,6 +110,8 @@ export function App() {
   const [pairing, setPairing] = useState<PairingSession | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [pairingBusy, setPairingBusy] = useState(false);
+  const [devices, setDevices] = useState<PairedDevice[]>([]);
+  const [lastPairedDevice, setLastPairedDevice] = useState<PairedDevice | null>(null);
   const [firewallBusy, setFirewallBusy] = useState(false);
   const [simChannel, setSimChannel] = useState<'sms' | 'email'>('sms');
   const [simSender, setSimSender] = useState('10690012345');
@@ -143,6 +146,8 @@ export function App() {
   const noticeTimerRef = useRef<number | null>(null);
   const epochRef = useRef<number>(0);
   const lastSeqRef = useRef<number>(0);
+  const tabRef = useRef<Tab>(tab);
+  tabRef.current = tab;
   const reconnectDelayRef = useRef<number>(2000);
   const lanScanSeqRef = useRef<number>(0);
   const lanScanAbortRef = useRef<AbortController | null>(null);
@@ -187,6 +192,8 @@ export function App() {
     setPairing(null);
     setQrDataUrl('');
     setPairingBusy(false);
+    setDevices([]);
+    setLastPairedDevice(null);
     setTestResults({});
   }, []);
 
@@ -250,12 +257,13 @@ export function App() {
         });
       }
 
-      const [otpRes, accRes, setRes, infoRes, oauthRes] = await Promise.all([
+      const [otpRes, accRes, setRes, infoRes, oauthRes, devRes] = await Promise.all([
         api.listOTPs(true),
         api.listAccounts(),
         api.getSettings(),
         api.info(),
         api.getOAuthProviders(),
+        api.listDevices().catch(() => ({ devices: [] as PairedDevice[] })),
       ]);
       if (ep !== epochRef.current) return false;
 
@@ -265,6 +273,7 @@ export function App() {
         setOtps(otpRes.items ?? []);
       }
       setAccounts(accRes.accounts ?? []);
+      setDevices(devRes.devices ?? []);
       setSettings(setRes);
       setInfo(infoRes);
       setOAuthCaps(oauthRes.providers ?? []);
@@ -359,8 +368,13 @@ export function App() {
 
           if (msg.type === 'snapshot') {
             lastSeqRef.current = msg.seq ?? 0;
-            const snap = msg.data as { otps?: OTPEntry[]; accounts?: AccountStatus[] } | undefined;
+            const snap = msg.data as
+              | { otps?: OTPEntry[]; accounts?: AccountStatus[]; devices?: PairedDevice[] }
+              | undefined;
             setOtps(snap?.otps ?? []);
+            if (snap?.devices) {
+              setDevices(snap.devices);
+            }
             if (snap?.accounts) {
               const statusMap = new Map(snap.accounts.map((a) => [a.accountId, a]));
               setAccounts((prev) =>
@@ -412,6 +426,35 @@ export function App() {
               setAccounts((prev) =>
                 prev.map((acc) => (acc.id === st.accountId ? { ...acc, status: st } : acc))
               );
+              break;
+            }
+            case 'pairing.claimed': {
+              const d = msg.data as { pairId?: string; device?: PairedDevice } | undefined;
+              if (d?.device) {
+                const dev = d.device;
+                setDevices((prev) => [dev, ...prev.filter((x) => x.id !== dev.id)]);
+                setLastPairedDevice(dev);
+                setPairing(null);
+                setQrDataUrl('');
+                if (tabRef.current !== 'pairing') {
+                  flashNotice('success', `已成功配对手机设备: ${dev.name}`);
+                }
+              }
+              break;
+            }
+            case 'device.updated': {
+              const dev = msg.data as PairedDevice | undefined;
+              if (dev?.id) {
+                setDevices((prev) => [dev, ...prev.filter((x) => x.id !== dev.id)]);
+              }
+              break;
+            }
+            case 'device.removed': {
+              const d = msg.data as { id?: string } | undefined;
+              if (d?.id) {
+                setDevices((prev) => prev.filter((x) => x.id !== d.id));
+                setLastPairedDevice((prev) => (prev?.id === d.id ? null : prev));
+              }
               break;
             }
           }
@@ -732,6 +775,7 @@ export function App() {
       if (ep !== epochRef.current) return;
       setPairing(ps);
       setQrDataUrl(url);
+      setLastPairedDevice(null);
     } catch (err) {
       if (ep !== epochRef.current) return;
       flashNotice('error', err instanceof Error ? err.message : '生成配对码失败');
@@ -772,6 +816,7 @@ export function App() {
       if (ep !== epochRef.current) return;
       setPairing(ps);
       setQrDataUrl(url);
+      setLastPairedDevice(null);
       flashNotice('success', '已开启局域网接入并生成最新 5 分钟配对二维码.');
     } catch (err) {
       if (ep !== epochRef.current) return;
@@ -781,6 +826,30 @@ export function App() {
         setPairingBusy(false);
       }
     }
+  }
+
+  async function handleRemoveDevice(dev: PairedDevice) {
+    try {
+      await api.deleteDevice(dev.id);
+      setDevices((prev) => prev.filter((x) => x.id !== dev.id));
+      setLastPairedDevice((prev) => (prev?.id === dev.id ? null : prev));
+      flashNotice('info', `已移除设备记录: ${dev.name}`);
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : '移除设备失败');
+    }
+  }
+
+  function formatRelativeTime(iso: string): string {
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return '-';
+    const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+    if (diffSec < 15) return '刚刚';
+    if (diffSec < 60) return `${diffSec} 秒前`;
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin} 分钟前`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr} 小时前`;
+    return new Date(ts).toLocaleString('zh-CN', { hour12: false });
   }
 
   async function handleEnsureDesktopFirewall() {
@@ -1554,6 +1623,30 @@ export function App() {
                     </div>
                   )}
 
+                {lastPairedDevice && !pairing && (
+                  <div
+                    className="banner success"
+                    style={{
+                      marginBottom: 12,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                    }}
+                  >
+                    <span>
+                      已成功配对设备「{lastPairedDevice.name}」, 手机端现在可以发送联调测试码或实时转发短信验证码.
+                    </span>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setLastPairedDevice(null)}
+                    >
+                      知道了
+                    </button>
+                  </div>
+                )}
+
                 {pairing ? (
                   <div className="qr-grid">
                     <div className="qr-box">
@@ -1561,7 +1654,7 @@ export function App() {
                     </div>
                     <div style={{ minWidth: 0 }}>
                       <p style={{ marginTop: 0 }}>
-                        配对码为 5 分钟一次性令牌, 不会在二维码中明文暴露长期访问密钥.
+                        配对码为 5 分钟一次性令牌, 手机扫码认领成功后将自动收起二维码并通知桌面端.
                       </p>
                       <div className="field-hint">当前生效的接入地址:</div>
                       <pre className="code-block" translate="no">
@@ -1573,6 +1666,47 @@ export function App() {
                   <p className="field-hint" style={{ margin: 0 }}>
                     点击右上角按钮生成一次性配对二维码, 供纯原生 Android 端扫码绑定; 也可先用下方 Webhook 接口对接 SmsForwarder 联调.
                   </p>
+                )}
+              </div>
+
+              <div className="card">
+                <div className="card-header">
+                  <h3 className="card-title">
+                    已配对手机设备 {devices.length > 0 ? `(${devices.length})` : ''}
+                  </h3>
+                  <span className="field-hint">仅保留设备名称与活跃时间, 验证码零落盘</span>
+                </div>
+                {devices.length === 0 ? (
+                  <p className="field-hint" style={{ margin: 0 }}>
+                    暂无已配对手机设备. 使用 Android 客户端扫码配对或发送一次联调测试码后将自动显示在此处.
+                  </p>
+                ) : (
+                  <div>
+                    {devices.map((dev) => (
+                      <div key={dev.id} className="account-row">
+                        <div className="account-info">
+                          <div className="account-title">
+                            <Smartphone size={15} aria-hidden="true" />
+                            <span>{dev.name}</span>
+                            <span className="pill ok">已绑定</span>
+                          </div>
+                          <div className="account-sub">
+                            最近活跃: {formatRelativeTime(dev.lastSeenAt || dev.pairedAt)} · 配对时间:{' '}
+                            {new Date(dev.pairedAt).toLocaleString('zh-CN', { hour12: false })}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => void handleRemoveDevice(dev)}
+                          title="仅移除桌面端展示记录, 如需撤销访问请在设置页重置访问密钥"
+                        >
+                          <Trash2 size={14} aria-hidden="true" />
+                          <span>移除记录</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
 

@@ -703,3 +703,108 @@ func TestHealthServiceIdentityAndDiscoveryLoopbackGuard(t *testing.T) {
 	}
 }
 
+func TestPairingClaimBroadcastsAndDeviceLifecycle(t *testing.T) {
+	_, ts := newTestServer(t)
+
+	// 1. Connect WebSocket client first and verify initial snapshot includes empty devices list.
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial ws: %v", err)
+	}
+	defer conn.Close()
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var snap struct {
+		Type string `json:"type"`
+		Data struct {
+			Devices []config.PairedDevice `json:"devices"`
+		} `json:"data"`
+	}
+	if err := conn.ReadJSON(&snap); err != nil {
+		t.Fatalf("read ws snapshot: %v", err)
+	}
+	if snap.Type != "snapshot" || len(snap.Data.Devices) != 0 {
+		t.Fatalf("expected empty devices snapshot, got %+v", snap)
+	}
+
+	// 2. Create one-time pairing session & claim it as a mobile device.
+	rCreate, err := http.Post(ts.URL+"/api/v1/pairing/session", "application/json", nil)
+	if err != nil || rCreate.StatusCode != http.StatusOK {
+		t.Fatalf("create pairing failed: err=%v resp=%v", err, rCreate)
+	}
+	var sessionResp struct {
+		PairID    string `json:"pairId"`
+		QRPayload string `json:"qrPayload"`
+	}
+	_ = json.NewDecoder(rCreate.Body).Decode(&sessionResp)
+	rCreate.Body.Close()
+	var qr struct {
+		PairingToken string `json:"pairingToken"`
+	}
+	_ = json.Unmarshal([]byte(sessionResp.QRPayload), &qr)
+
+	rClaim, err := http.Post(
+		ts.URL+"/api/v1/pairing/claim",
+		"application/json",
+		strings.NewReader(`{"pairingToken":"`+qr.PairingToken+`","deviceId":"and-iqoo123","deviceName":"iQOO Neo7"}`),
+	)
+	if err != nil || rClaim.StatusCode != http.StatusOK {
+		t.Fatalf("pairing claim failed: err=%v resp=%v", err, rClaim)
+	}
+	rClaim.Body.Close()
+
+	// 3. WebSocket MUST immediately receive pairing.claimed with matching pairId and device metadata!
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var claimedEvt struct {
+		Type string `json:"type"`
+		Data struct {
+			PairID string              `json:"pairId"`
+			Device config.PairedDevice `json:"device"`
+		} `json:"data"`
+	}
+	if err := conn.ReadJSON(&claimedEvt); err != nil {
+		t.Fatalf("read pairing.claimed ws event: %v", err)
+	}
+	if claimedEvt.Type != "pairing.claimed" || claimedEvt.Data.PairID != sessionResp.PairID ||
+		claimedEvt.Data.Device.ID != "and-iqoo123" || claimedEvt.Data.Device.Name != "iQOO Neo7" {
+		t.Fatalf("unexpected pairing.claimed event: %+v", claimedEvt)
+	}
+
+	// 4. GET /api/v1/devices must list the paired device.
+	rDevs, err := http.Get(ts.URL + "/api/v1/devices")
+	if err != nil || rDevs.StatusCode != http.StatusOK {
+		t.Fatalf("list devices failed: err=%v resp=%v", err, rDevs)
+	}
+	var devsResp struct {
+		Devices []config.PairedDevice `json:"devices"`
+	}
+	_ = json.NewDecoder(rDevs.Body).Decode(&devsResp)
+	rDevs.Body.Close()
+	if len(devsResp.Devices) != 1 || devsResp.Devices[0].ID != "and-iqoo123" {
+		t.Fatalf("expected 1 paired device, got %+v", devsResp.Devices)
+	}
+
+	// 5. DELETE /api/v1/devices/{id} removes the device and broadcasts device.removed.
+	reqDel, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/devices/and-iqoo123", nil)
+	rDel, err := http.DefaultClient.Do(reqDel)
+	if err != nil || rDel.StatusCode != http.StatusOK {
+		t.Fatalf("delete device failed: err=%v resp=%v", err, rDel)
+	}
+	rDel.Body.Close()
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var removedEvt struct {
+		Type string `json:"type"`
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := conn.ReadJSON(&removedEvt); err != nil {
+		t.Fatalf("read device.removed ws event: %v", err)
+	}
+	if removedEvt.Type != "device.removed" || removedEvt.Data.ID != "and-iqoo123" {
+		t.Fatalf("unexpected device.removed event: %+v", removedEvt)
+	}
+}
+

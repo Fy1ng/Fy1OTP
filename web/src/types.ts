@@ -123,6 +123,13 @@ export interface PairingSession {
   authRequired: boolean;
 }
 
+export interface PairedDevice {
+  id: string;
+  name: string;
+  pairedAt: string;
+  lastSeenAt: string;
+}
+
 export interface OAuthCapability {
   provider: string;
   loopbackPkce: boolean;

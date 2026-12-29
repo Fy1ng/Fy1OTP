@@ -5,6 +5,7 @@ import type {
   OAuthCapability,
   OAuthFlowStatus,
   OTPEntry,
+  PairedDevice,
   PairingSession,
   ServerInfo,
   ServerSettings,
@@ -199,6 +200,16 @@ export const api = {
 
   createPairing() {
     return req<PairingSession>('/api/v1/pairing/session', { method: 'POST' });
+  },
+
+  listDevices() {
+    return req<{ devices: PairedDevice[] }>('/api/v1/devices');
+  },
+
+  deleteDevice(id: string) {
+    return req<{ deleted: boolean }>(`/api/v1/devices/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
   },
 
   listAccounts() {

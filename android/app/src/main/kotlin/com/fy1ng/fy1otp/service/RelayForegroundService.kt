@@ -42,7 +42,13 @@ class RelayForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureNotificationChannel()
 
-        // Always fulfill Android's 5-second startForeground() contract immediately before any branch.
+        // Always fulfill Android's 5-second startForeground() contract immediately using live in-memory status
+        // (never overwriting an already-ready notification with a stale "initializing" placeholder on repeat starts).
+        val container = Fy1OtpApp.containerOrNull(this)
+        val initialText = container?.relayEngine?.runtimeState?.value?.statusSummary
+            ?.takeIf { it.isNotBlank() }
+            ?: "短信验证码实时监听就绪"
+
         val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
         } else {
@@ -52,7 +58,7 @@ class RelayForegroundService : Service() {
             ServiceCompat.startForeground(
                 this,
                 NOTIFICATION_ID,
-                buildStatusNotification("正在初始化短信验证码实时监听…"),
+                buildStatusNotification(initialText),
                 fgsType
             )
         } catch (_: Exception) {
@@ -60,7 +66,6 @@ class RelayForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        val container = Fy1OtpApp.containerOrNull(this)
         if (container == null) {
             stopForegroundAndSelf()
             return START_NOT_STICKY
@@ -90,6 +95,13 @@ class RelayForegroundService : Service() {
                     nm?.notify(NOTIFICATION_ID, buildStatusNotification(state.statusSummary))
                 }
             }
+        } else {
+            // Re-sync live status immediately on repeat startForegroundService() calls.
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(
+                NOTIFICATION_ID,
+                buildStatusNotification(container.relayEngine.runtimeState.value.statusSummary)
+            )
         }
 
         return START_STICKY

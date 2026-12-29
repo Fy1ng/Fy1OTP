@@ -36,6 +36,9 @@ data class AppPreferences(
     val deviceId: String = "",
     val deviceName: String = defaultDeviceName(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val oemAutostartConfirmed: Boolean = false,
+    val oemPowerUnrestrictedConfirmed: Boolean = false,
+    val recentsLockConfirmed: Boolean = false,
 ) {
     companion object {
         fun defaultDeviceName(): String {
@@ -151,6 +154,9 @@ class AndroidFileStorageBackend(context: Context) : CredentialStorageBackend {
             deviceId = deviceId,
             deviceName = deviceName,
             themeMode = ThemeMode.fromKey(prefs.getString("theme_mode", ThemeMode.SYSTEM.storageKey)),
+            oemAutostartConfirmed = prefs.getBoolean("oem_autostart_confirmed", false),
+            oemPowerUnrestrictedConfirmed = prefs.getBoolean("oem_power_confirmed", false),
+            recentsLockConfirmed = prefs.getBoolean("recents_lock_confirmed", false),
         )
     }
 
@@ -162,6 +168,9 @@ class AndroidFileStorageBackend(context: Context) : CredentialStorageBackend {
             .putString("device_id", prefs.deviceId)
             .putString("device_name", prefs.deviceName.trim().take(48).ifEmpty { AppPreferences.defaultDeviceName() })
             .putString("theme_mode", prefs.themeMode.storageKey)
+            .putBoolean("oem_autostart_confirmed", prefs.oemAutostartConfirmed)
+            .putBoolean("oem_power_confirmed", prefs.oemPowerUnrestrictedConfirmed)
+            .putBoolean("recents_lock_confirmed", prefs.recentsLockConfirmed)
             .apply()
     }
 

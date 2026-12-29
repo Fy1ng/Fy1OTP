@@ -7,7 +7,7 @@ import org.junit.Test
 class RomGuideTest {
 
     @Test
-    fun allSupportedOemGuidesIncludeRecentsLockAndKeepAliveSteps() {
+    fun allSupportedOemGuidesIncludeAutostartPowerTargetsAndRecentsLockSteps() {
         val devices = listOf(
             Triple("vivo", "iQOO", "vivo / iQOO"),
             Triple("Xiaomi", "Redmi", "小米 / Redmi"),
@@ -28,9 +28,15 @@ class RomGuideTest {
                 guide.recentsLockHint.contains("锁定") || guide.recentsLockHint.contains("加锁"),
             )
             assertTrue(
-                "Expected non-empty power/autostart keep-alive hint for ${guide.brandTitle}",
-                guide.backgroundPowerHint.isNotBlank(),
+                "Expected non-empty autostart & power keep-alive hints for ${guide.brandTitle}",
+                guide.autostartHint.isNotBlank() && guide.backgroundPowerHint.isNotBlank(),
             )
+            if (!expectedTitle.contains("通用")) {
+                assertTrue(
+                    "Expected OEM deep-link targets for ${guide.brandTitle}",
+                    guide.autostartTargets.isNotEmpty() && guide.backgroundPowerTargets.isNotEmpty(),
+                )
+            }
             assertTrue(
                 "Expected Android 13+ restricted settings tip and SMS/RCS tips for ${guide.brandTitle}",
                 guide.smsTips.any { it.contains("受限制的设置") } && guide.smsTips.any { it.contains("5G") || it.contains("RCS") },

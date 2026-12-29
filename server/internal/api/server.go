@@ -251,6 +251,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/ingest/simulate", s.requireAuth(http.HandlerFunc(s.handleSimulate)))
 
 	mux.Handle("POST /api/v1/pairing/session", s.requireAuth(http.HandlerFunc(s.handleCreatePairing)))
+	mux.Handle("GET /api/v1/devices", s.requireAuth(http.HandlerFunc(s.handleListDevices)))
+	mux.Handle("DELETE /api/v1/devices/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteDevice)))
 	mux.Handle("POST /api/v1/discovery/lan", s.requireAuth(http.HandlerFunc(s.handleDiscoverLAN)))
 
 	mux.Handle("GET /api/v1/accounts", s.requireAuth(http.HandlerFunc(s.handleListAccounts)))
@@ -927,6 +929,9 @@ func (s *Server) processSMSIngest(w http.ResponseWriter, p smsIngestPayload, sim
 		SourceTimestamp: srcTS,
 		AgeSeconds:      p.AgeSeconds,
 	})
+	if res.Accepted && deviceID != "webhook" && strings.TrimSpace(p.DeviceName) != "" {
+		s.recordDeviceActivity(deviceID, strings.TrimSpace(p.DeviceName), false)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"accepted":  res.Accepted,
 		"duplicate": res.Duplicate,
@@ -1025,6 +1030,31 @@ func (s *Server) handlePairingClaim(w http.ResponseWriter, r *http.Request) {
 	delete(s.pairings, body.PairingToken)
 	s.mu.Unlock()
 
+	devID := strings.TrimSpace(body.DeviceID)
+	if len(devID) > 64 {
+		devID = devID[:64]
+	}
+	if devID == "" {
+		devID = "dev_" + randomToken(6)
+	}
+	devName := strings.TrimSpace(body.DeviceName)
+	if len(devName) > 64 {
+		devName = devName[:64]
+	}
+	if devName == "" {
+		devName = "Android 手机"
+	}
+	pairedDev := s.recordDeviceActivity(devID, devName, true)
+	s.hub.Publish(func() (hub.Event, bool) {
+		return hub.Event{
+			Type: "pairing.claimed",
+			Data: map[string]any{
+				"pairId": ps.PairID,
+				"device": pairedDev,
+			},
+		}, true
+	})
+
 	cfg := s.cfgStore.Get()
 	resp := map[string]any{
 		"paired":       true,
@@ -1036,6 +1066,132 @@ func (s *Server) handlePairingClaim(w http.ResponseWriter, r *http.Request) {
 		resp["token"] = cfg.SharedSecret
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+const maxPairedDevices = 20
+
+func (s *Server) recordDeviceActivity(deviceID, deviceName string, isPairing bool) config.PairedDevice {
+	now := time.Now().UTC()
+	nowISO := now.Format(time.RFC3339)
+	cleanID := strings.TrimSpace(deviceID)
+	if len(cleanID) > 64 {
+		cleanID = cleanID[:64]
+	}
+	cleanName := strings.TrimSpace(deviceName)
+	if len(cleanName) > 64 {
+		cleanName = cleanName[:64]
+	}
+	if cleanName == "" {
+		cleanName = "Android 手机"
+	}
+
+	var saved config.PairedDevice
+	shouldPersist := true
+	if !isPairing {
+		// Avoid disk write amplification if an already-known device sends multiple SMS within 30s with unchanged name.
+		cur := s.cfgStore.Get()
+		for _, d := range cur.PairedDevices {
+			if d.ID == cleanID {
+				saved = d
+				saved.LastSeenAt = nowISO
+				if d.Name == cleanName {
+					if prevTS, err := time.Parse(time.RFC3339, d.LastSeenAt); err == nil && now.Sub(prevTS) < 30*time.Second {
+						shouldPersist = false
+					}
+				}
+				break
+			}
+		}
+	}
+
+	if shouldPersist {
+		_, err := s.cfgStore.Update(func(cfg *config.ServerConfig) error {
+			existingPairedAt := nowISO
+			filtered := make([]config.PairedDevice, 0, len(cfg.PairedDevices)+1)
+			for _, d := range cfg.PairedDevices {
+				if d.ID == cleanID {
+					if d.PairedAt != "" && !isPairing {
+						existingPairedAt = d.PairedAt
+					}
+					continue
+				}
+				filtered = append(filtered, d)
+			}
+			saved = config.PairedDevice{
+				ID:         cleanID,
+				Name:       cleanName,
+				PairedAt:   existingPairedAt,
+				LastSeenAt: nowISO,
+			}
+			updated := append([]config.PairedDevice{saved}, filtered...)
+			if len(updated) > maxPairedDevices {
+				updated = updated[:maxPairedDevices]
+			}
+			cfg.PairedDevices = updated
+			return nil
+		})
+		if err != nil {
+			saved = config.PairedDevice{
+				ID:         cleanID,
+				Name:       cleanName,
+				PairedAt:   nowISO,
+				LastSeenAt: nowISO,
+			}
+		}
+	}
+
+	if !isPairing {
+		s.hub.Publish(func() (hub.Event, bool) {
+			return hub.Event{
+				Type: "device.updated",
+				Data: saved,
+			}, true
+		})
+	}
+	return saved
+}
+
+func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfgStore.Get()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"devices": cfg.PairedDevices,
+	})
+}
+
+func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "missing device id")
+		return
+	}
+	removed := false
+	_, err := s.cfgStore.Update(func(cfg *config.ServerConfig) error {
+		next := make([]config.PairedDevice, 0, len(cfg.PairedDevices))
+		for _, d := range cfg.PairedDevices {
+			if d.ID == id {
+				removed = true
+				continue
+			}
+			next = append(next, d)
+		}
+		cfg.PairedDevices = next
+		return nil
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !removed {
+		writeError(w, http.StatusNotFound, "device not found")
+		return
+	}
+	s.hub.Publish(func() (hub.Event, bool) {
+		return hub.Event{
+			Type: "device.removed",
+			Data: map[string]any{"id": id},
+		}, true
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
 
 type accountWithStatus struct {
@@ -1781,6 +1937,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			return map[string]any{
 				"otps":     items,
 				"accounts": s.mailMgr.Statuses(),
+				"devices":  s.cfgStore.Get().PairedDevices,
 			}
 		},
 	)

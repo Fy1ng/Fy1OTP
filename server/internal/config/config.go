@@ -132,6 +132,14 @@ func (a EmailAccount) Public() PublicAccount {
 	}
 }
 
+// PairedDevice holds non-sensitive metadata for a paired mobile client (strictly zero OTP persistence).
+type PairedDevice struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	PairedAt   string `json:"pairedAt"`
+	LastSeenAt string `json:"lastSeenAt"`
+}
+
 // ServerConfig is persisted as <dataDir>/server.json (strictly server-scoped).
 type ServerConfig struct {
 	Version         int            `json:"version"`
@@ -145,6 +153,7 @@ type ServerConfig struct {
 	SharedSecret    string         `json:"-"`
 	EncSharedSecret string         `json:"encSharedSecret,omitempty"`
 	Accounts        []EmailAccount `json:"accounts"`
+	PairedDevices   []PairedDevice `json:"pairedDevices,omitempty"`
 }
 
 // EffectiveMonitorSpam returns true by default when MonitorSpam has not been explicitly configured.
@@ -238,6 +247,7 @@ func OpenStore(dataDir string) (*Store, error) {
 			AllowedHosts:  []string{},
 			OTPTTLSeconds: otp.DefaultTTLSeconds,
 			Accounts:      []EmailAccount{},
+			PairedDevices: []PairedDevice{},
 		},
 	}
 
@@ -280,6 +290,9 @@ func normalizeServerConfig(cfg *ServerConfig) {
 	}
 	if cfg.Accounts == nil {
 		cfg.Accounts = []EmailAccount{}
+	}
+	if cfg.PairedDevices == nil {
+		cfg.PairedDevices = []PairedDevice{}
 	}
 	for i := range cfg.Accounts {
 		if cfg.Accounts[i].Mailbox == "" {
@@ -518,6 +531,7 @@ func cloneServerConfig(cfg ServerConfig) ServerConfig {
 	cp := cfg
 	cp.AllowedHosts = append([]string(nil), cfg.AllowedHosts...)
 	cp.Accounts = append([]EmailAccount(nil), cfg.Accounts...)
+	cp.PairedDevices = append([]PairedDevice(nil), cfg.PairedDevices...)
 	return cp
 }
 

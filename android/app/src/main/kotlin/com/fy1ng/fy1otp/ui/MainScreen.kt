@@ -35,6 +35,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DarkMode
@@ -218,6 +220,27 @@ fun MainScreen(
                     onRequestIgnoreBattery = {
                         openBatteryOptimizationPrompt(context)
                     },
+                    onOpenOemAutostart = {
+                        val direct = com.fy1ng.fy1otp.core.RomGuide.openOemSettingsOrAppDetails(
+                            context,
+                            state.romGuide.autostartTargets,
+                        )
+                        if (!direct) {
+                            viewModel.showInfoNotice("已打开系统应用详情页, 请按指引开启「允许自启动」")
+                        }
+                    },
+                    onOpenOemBackgroundPower = {
+                        val direct = com.fy1ng.fy1otp.core.RomGuide.openOemSettingsOrAppDetails(
+                            context,
+                            state.romGuide.backgroundPowerTargets,
+                        )
+                        if (!direct) {
+                            viewModel.showInfoNotice("已打开系统应用详情页, 请在「电量/耗电管理」中设为允许后台高耗电或无限制")
+                        }
+                    },
+                    onToggleAutostartConfirmed = viewModel::setOemAutostartConfirmed,
+                    onTogglePowerConfirmed = viewModel::setOemPowerUnrestrictedConfirmed,
+                    onToggleRecentsLockConfirmed = viewModel::setRecentsLockConfirmed,
                     onOpenAppDetails = {
                         openAppDetailsSettings(context)
                     },
@@ -459,6 +482,11 @@ private fun StatusTabContent(
     onRequestSmsPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestIgnoreBattery: () -> Unit,
+    onOpenOemAutostart: () -> Unit,
+    onOpenOemBackgroundPower: () -> Unit,
+    onToggleAutostartConfirmed: (Boolean) -> Unit,
+    onTogglePowerConfirmed: (Boolean) -> Unit,
+    onToggleRecentsLockConfirmed: (Boolean) -> Unit,
     onOpenAppDetails: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onGoServerTab: () -> Unit,
@@ -596,13 +624,19 @@ private fun StatusTabContent(
         }
     }
 
-    // 2. Permissions & OEM Troubleshooting Checklist Card
+    // 2. Permissions & Interactive OEM Keep-Alive Checklist Card
     PermissionsAndRomCard(
         permissions = state.permissions,
+        preferences = state.preferences,
         romGuide = state.romGuide,
         onRequestSmsPermission = onRequestSmsPermission,
         onRequestNotificationPermission = onRequestNotificationPermission,
         onRequestIgnoreBattery = onRequestIgnoreBattery,
+        onOpenOemAutostart = onOpenOemAutostart,
+        onOpenOemBackgroundPower = onOpenOemBackgroundPower,
+        onToggleAutostartConfirmed = onToggleAutostartConfirmed,
+        onTogglePowerConfirmed = onTogglePowerConfirmed,
+        onToggleRecentsLockConfirmed = onToggleRecentsLockConfirmed,
         onOpenAppDetails = onOpenAppDetails,
     )
 
@@ -709,30 +743,42 @@ private fun MetricTile(
 @Composable
 private fun PermissionsAndRomCard(
     permissions: SystemPermissionSnapshot,
+    preferences: com.fy1ng.fy1otp.core.AppPreferences,
     romGuide: com.fy1ng.fy1otp.core.RomTroubleshootingGuide,
     onRequestSmsPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestIgnoreBattery: () -> Unit,
+    onOpenOemAutostart: () -> Unit,
+    onOpenOemBackgroundPower: () -> Unit,
+    onToggleAutostartConfirmed: (Boolean) -> Unit,
+    onTogglePowerConfirmed: (Boolean) -> Unit,
+    onToggleRecentsLockConfirmed: (Boolean) -> Unit,
     onOpenAppDetails: () -> Unit,
 ) {
     val p = LocalFy1OtpPalette.current
-    val allCoreReady = permissions.receiveSmsGranted &&
-        permissions.notificationsGranted &&
-        permissions.ignoringBatteryOptimizations
+    val autoChecks = listOf(
+        permissions.receiveSmsGranted,
+        permissions.notificationsGranted,
+        permissions.ignoringBatteryOptimizations,
+    )
+    val manualChecks = listOf(
+        preferences.oemAutostartConfirmed,
+        preferences.oemPowerUnrestrictedConfirmed,
+        preferences.recentsLockConfirmed,
+    )
+    val completedCount = autoChecks.count { it } + manualChecks.count { it }
+    val totalCount = autoChecks.size + manualChecks.size
+    val allKeepAliveDone = completedCount == totalCount
 
-    // Keep system permission rows expanded until SMS + Notification + Battery whitelist are all ready.
-    var expanded by remember(allCoreReady) { mutableStateOf(!allCoreReady) }
+    // Stay expanded while any of the 6 keep-alive steps is incomplete; collapse cleanly once 6/6 done.
+    var expanded by remember(allKeepAliveDone) { mutableStateOf(!allKeepAliveDone) }
     var romTipsOpen by remember { mutableStateOf(false) }
 
     val (statusLabel, statusTone) = when {
         !permissions.receiveSmsGranted -> "需授予短信权限" to PillTone.WARN
-        !allCoreReady -> "保活待完善" to PillTone.WARN
-        else -> "系统权限已就绪" to PillTone.SUCCESS
+        !allKeepAliveDone -> "保活进度 $completedCount/$totalCount" to PillTone.WARN
+        else -> "保活已就绪 ($totalCount/$totalCount)" to PillTone.SUCCESS
     }
-
-    val keepAliveBg = if (allCoreReady) p.accentSoft else p.warnBg
-    val keepAliveBorder = if (allCoreReady) p.accentBorder else p.warnBorder
-    val keepAliveAccent = if (allCoreReady) p.accent else p.warn
 
     LinearCard {
         Row(
@@ -750,7 +796,7 @@ private fun PermissionsAndRomCard(
                 modifier = Modifier.weight(1f),
             ) {
                 Text(
-                    text = "权限与后台保活",
+                    text = "权限与后台保活清单",
                     style = MaterialTheme.typography.titleMedium,
                     color = p.ink,
                 )
@@ -761,13 +807,19 @@ private fun PermissionsAndRomCard(
             }
             Icon(
                 imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                contentDescription = if (expanded) "收起权限详情" else "展开权限详情",
+                contentDescription = if (expanded) "收起保活清单" else "展开保活清单",
                 tint = p.inkMuted,
             )
         }
 
         if (expanded) {
             Spacer(Modifier.height(10.dp))
+            Text(
+                text = "系统自动检测项",
+                style = MaterialTheme.typography.labelMedium,
+                color = p.inkFaint,
+            )
+            Spacer(Modifier.height(6.dp))
             PermissionCheckRow(
                 title = "实时短信广播 (RECEIVE_SMS)",
                 subtitle = "仅接收新到达短信广播, 不申请历史短信库读取权限",
@@ -791,19 +843,8 @@ private fun PermissionsAndRomCard(
                 actionLabel = "去设置",
                 onAction = onRequestIgnoreBattery,
             )
-        }
 
-        // Always-visible high-contrast keep-alive & Recents background lock callout.
-        Spacer(Modifier.height(10.dp))
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(9.dp))
-                .background(keepAliveBg)
-                .border(1.dp, keepAliveBorder, RoundedCornerShape(9.dp))
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+            Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -811,55 +852,56 @@ private fun PermissionsAndRomCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Lock,
                         contentDescription = null,
-                        tint = keepAliveAccent,
-                        modifier = Modifier.size(16.dp),
+                        tint = p.accent,
+                        modifier = Modifier.size(14.dp),
                     )
                     Text(
-                        text = "后台保活与多任务加锁",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = keepAliveAccent,
+                        text = "${romGuide.brandTitle} 厂商保活与加锁 (完成后手动勾选)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.accent,
                     )
                 }
-                StatusPill(
-                    text = "防杀后台",
-                    tone = if (allCoreReady) PillTone.ACCENT else PillTone.WARN,
-                )
             }
+            Spacer(Modifier.height(6.dp))
 
-            Text(
-                text = "1. 多任务后台加锁: ${romGuide.recentsLockHint}",
-                style = MaterialTheme.typography.bodySmall,
-                color = p.ink,
+            ManualKeepAliveCheckRow(
+                title = "允许应用自启动",
+                subtitle = romGuide.autostartHint,
+                confirmed = preferences.oemAutostartConfirmed,
+                onToggleConfirmed = onToggleAutostartConfirmed,
+                actionLabel = "前往自启动",
+                onAction = onOpenOemAutostart,
             )
-            Text(
-                text = "2. 电量与自启动 (${romGuide.brandTitle}): ${romGuide.backgroundPowerHint}",
-                style = MaterialTheme.typography.bodySmall,
-                color = p.ink,
+            Spacer(Modifier.height(8.dp))
+            ManualKeepAliveCheckRow(
+                title = "后台高耗电 / 省电无限制",
+                subtitle = romGuide.backgroundPowerHint,
+                confirmed = preferences.oemPowerUnrestrictedConfirmed,
+                onToggleConfirmed = onTogglePowerConfirmed,
+                actionLabel = "前往电量",
+                onAction = onOpenOemBackgroundPower,
+            )
+            Spacer(Modifier.height(8.dp))
+            ManualKeepAliveCheckRow(
+                title = "多任务后台加锁 (防一键清理)",
+                subtitle = romGuide.recentsLockHint,
+                confirmed = preferences.recentsLockConfirmed,
+                onToggleConfirmed = onToggleRecentsLockConfirmed,
+                actionLabel = null,
+                onAction = null,
             )
 
-            Row(
+            Spacer(Modifier.height(8.dp))
+            SecondaryActionButton(
+                text = "打开系统应用详情设置",
+                onClick = onOpenAppDetails,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (!permissions.ignoringBatteryOptimizations) {
-                    SecondaryActionButton(
-                        text = "忽略电池优化",
-                        onClick = onRequestIgnoreBattery,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                SecondaryActionButton(
-                    text = "打开应用详情设置",
-                    onClick = onOpenAppDetails,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            )
         }
 
         Spacer(Modifier.height(10.dp))
@@ -906,6 +948,92 @@ private fun PermissionsAndRomCard(
                         color = p.inkMuted,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManualKeepAliveCheckRow(
+    title: String,
+    subtitle: String,
+    confirmed: Boolean,
+    onToggleConfirmed: (Boolean) -> Unit,
+    actionLabel: String?,
+    onAction: (() -> Unit)?,
+) {
+    val p = LocalFy1OtpPalette.current
+    val bg = if (confirmed) p.surfaceSubtle else p.warnBg
+    val border = if (confirmed) p.border else p.warnBorder
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = p.ink,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkMuted,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (actionLabel != null && onAction != null) {
+                SecondaryActionButton(
+                    text = actionLabel,
+                    onClick = onAction,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 44.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (confirmed) p.successBg else p.surface)
+                    .border(
+                        1.dp,
+                        if (confirmed) p.successBorder else p.borderStrong,
+                        RoundedCornerShape(8.dp),
+                    )
+                    .clickable(role = Role.Checkbox) { onToggleConfirmed(!confirmed) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    imageVector = if (confirmed) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+                    contentDescription = null,
+                    tint = if (confirmed) p.success else p.inkMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = if (confirmed) "已完成" else "标记已完成",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (confirmed) p.success else p.ink,
+                )
             }
         }
     }
