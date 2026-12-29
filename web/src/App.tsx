@@ -8,6 +8,7 @@ import {
   GripVertical,
   KeyRound,
   Mail,
+  Pencil,
   Plus,
   QrCode,
   RefreshCw,
@@ -22,11 +23,14 @@ import {
   X,
 } from 'lucide-react';
 import { APIError, api, humanizeConnectionError, wsURL } from './api';
+import { ActionMenu, type ActionMenuItem } from './components/ActionMenu';
 import {
   buildAccountSubline,
   collectPlatformCounts,
   filterAndSortAccounts,
+  getAccountPrimaryBadge,
   moveAccountIdByStep,
+  needsInlineOAuthAction,
   reorderAccountIds,
   type AccountSortMode,
 } from './components/accountListUtils';
@@ -51,28 +55,10 @@ import type {
   PairingSession,
   ServerInfo,
   ServerSettings,
-  WorkerState,
 } from './types';
 
 type Tab = 'otps' | 'accounts' | 'pairing' | 'settings';
 type ConnState = 'connecting' | 'connected' | 'disconnected' | 'auth_required';
-
-function stateLabel(st?: WorkerState, mode?: string): { text: string; cls: string } {
-  switch (st) {
-    case 'idle':
-      return { text: '实时推送 (IDLE)', cls: 'ok' };
-    case 'polling':
-      return { text: mode === 'gmail_api' ? 'Gmail API 轮询' : '轮询监听', cls: 'ok' };
-    case 'connecting':
-      return { text: '连接中…', cls: 'blue' };
-    case 'reconnecting':
-      return { text: '断线重连中', cls: 'warn' };
-    case 'auth_error':
-      return { text: '认证失败', cls: 'err' };
-    default:
-      return { text: '已停用', cls: '' };
-  }
-}
 
 function formatRemaining(expiresAtISO: string, nowMs: number): string {
   const diffSec = Math.max(0, Math.floor((Date.parse(expiresAtISO) - nowMs) / 1000));
@@ -129,7 +115,8 @@ export function App() {
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<EmailAccount | null>(null);
   const [testingId, setTestingId] = useState('');
-  const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string }>>({});
+  const [checkingId, setCheckingId] = useState('');
+  const [togglingId, setTogglingId] = useState('');
   const [accountPlatformFilter, setAccountPlatformFilter] = useState<string>('all');
   const [accountSearchQuery, setAccountSearchQuery] = useState<string>('');
   const [accountSortMode, setAccountSortMode] = useState<AccountSortMode>(() => {
@@ -270,7 +257,9 @@ export function App() {
     setPairingBusy(false);
     setDevices([]);
     setLastPairedDevice(null);
-    setTestResults({});
+    setTestingId('');
+    setCheckingId('');
+    setTogglingId('');
   }, []);
 
   const flashNotice = useCallback((kind: 'info' | 'success' | 'error', text: string) => {
@@ -948,27 +937,49 @@ export function App() {
     }
   }
 
-  async function handleTestAccount(id: string) {
-    setTestingId(id);
+  async function handleTestAccount(acc: EmailAccount) {
+    if (testingId === acc.id) return;
+    setTestingId(acc.id);
+    flashNotice('info', `正在测试 ${acc.name} 连接…`);
     try {
-      const res = await api.testAccount(id);
-      setTestResults((prev) => ({ ...prev, [id]: res }));
+      const res = await api.testAccount(acc.id);
+      flashNotice(
+        res.ok ? 'success' : 'error',
+        `${acc.name} 连接测试${res.ok ? '成功' : '失败'}: ${res.message}`
+      );
     } catch (err) {
-      setTestResults((prev) => ({
-        ...prev,
-        [id]: { ok: false, message: err instanceof Error ? err.message : '测试失败' },
-      }));
+      flashNotice(
+        'error',
+        `${acc.name} 连接测试失败: ${err instanceof Error ? err.message : '未知错误'}`
+      );
     } finally {
-      setTestingId('');
+      setTestingId((cur) => (cur === acc.id ? '' : cur));
+    }
+  }
+
+  async function handleCheckAccountNow(acc: EmailAccount) {
+    if (!acc.enabled || checkingId === acc.id) return;
+    setCheckingId(acc.id);
+    try {
+      await api.checkAccountNow(acc.id);
+      flashNotice('info', `已触发 ${acc.name} 立即检查最新邮件.`);
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : '触发检查失败');
+    } finally {
+      setCheckingId((cur) => (cur === acc.id ? '' : cur));
     }
   }
 
   async function handleToggleAccount(acc: EmailAccount) {
+    if (togglingId === acc.id) return;
+    setTogglingId(acc.id);
     try {
       await api.updateAccount(acc.id, { enabled: !acc.enabled });
       await loadAll();
     } catch (err) {
       flashNotice('error', err instanceof Error ? err.message : '切换失败');
+    } finally {
+      setTogglingId((cur) => (cur === acc.id ? '' : cur));
     }
   }
 
@@ -1913,8 +1924,9 @@ export function App() {
                 ) : (
                   <div ref={accountListRef} className="accounts-list">
                     {visibleAccounts.map((acc) => {
-                      const st = stateLabel(acc.status?.state, acc.status?.mode);
-                      const testRes = testResults[acc.id];
+                      const badge = getAccountPrimaryBadge(acc);
+                      const showInlineOAuth = needsInlineOAuthAction(acc);
+                      const isOAuth = acc.authType !== 'password';
                       const subline = buildAccountSubline(acc);
                       const canDrag = accountSortMode === 'custom' && accounts.length > 1;
                       const isDraggingSelf = dragState?.draggedId === acc.id;
@@ -1929,12 +1941,54 @@ export function App() {
                         dragState?.targetId === acc.id &&
                         dragState?.position === 'after';
 
+                      const triggerOAuth = () =>
+                        void openOAuthModal(
+                          acc,
+                          acc.authType === 'oauth_microsoft' ||
+                            (acc.authType === 'oauth_google' && Boolean(acc.oauthClientId))
+                        );
+
+                      const menuItems: ActionMenuItem[] = [
+                        {
+                          id: 'edit',
+                          label: '编辑',
+                          icon: <Pencil size={14} />,
+                          onSelect: () => openEditAccountModal(acc),
+                        },
+                        {
+                          id: 'test',
+                          label: testingId === acc.id ? '测试连接中…' : '测试连接',
+                          icon: <Wifi size={14} />,
+                          disabled: testingId === acc.id,
+                          onSelect: () => void handleTestAccount(acc),
+                        },
+                        ...(isOAuth
+                          ? [
+                              {
+                                id: 'reauth',
+                                label: acc.hasOAuthToken ? '重新授权' : 'OAuth 授权',
+                                icon: <KeyRound size={14} />,
+                                onSelect: triggerOAuth,
+                              },
+                            ]
+                          : []),
+                        {
+                          id: 'delete',
+                          label: '删除邮箱',
+                          icon: <Trash2 size={14} />,
+                          danger: true,
+                          dividerBefore: true,
+                          onSelect: () => void handleDeleteAccount(acc),
+                        },
+                      ];
+
                       return (
                         <div
                           key={acc.id}
                           data-account-id={acc.id}
                           className={[
                             'account-row',
+                            'account-row-email',
                             isDraggingSelf ? 'is-dragging' : '',
                             isDropBefore ? 'drop-before' : '',
                             isDropAfter ? 'drop-after' : '',
@@ -1942,106 +1996,86 @@ export function App() {
                             .filter(Boolean)
                             .join(' ')}
                         >
-                          {canDrag && (
-                            <button
-                              type="button"
-                              className="account-drag-handle"
-                              aria-label={`拖拽调整 ${acc.name} 排序 (聚焦后可用上下方向键移动)`}
-                              title="按住拖拽排序 (聚焦后也可用上下方向键)"
-                              onPointerDown={(e) => handleAccountDragStart(acc.id, e)}
-                              onPointerMove={handleAccountDragMove}
-                              onPointerUp={handleAccountDragEnd}
-                              onPointerCancel={cancelAccountDrag}
-                              onLostPointerCapture={cancelAccountDrag}
-                              onKeyDown={(e) => handleAccountHandleKeyDown(acc.id, e)}
-                            >
-                              <GripVertical size={15} aria-hidden="true" />
-                            </button>
-                          )}
-                          <div className="account-info">
-                            <div className="account-title">
-                              <ProviderLogo provider={acc.provider} size={22} />
-                              <span>{acc.name}</span>
-                              <span className={`pill ${st.cls}`}>{st.text}</span>
-                              {acc.markReadMode === 'on_extract' && (
-                                <span className="pill blue">提取后已读</span>
-                              )}
-                              {acc.markReadMode === 'on_used' && (
-                                <span className="pill blue">使用后已读</span>
-                              )}
-                              {acc.authType !== 'password' && (
-                                <span className={`pill ${acc.hasOAuthToken ? 'ok' : 'warn'}`}>
-                                  {acc.hasOAuthToken ? 'OAuth 已授权' : '待 OAuth 授权'}
-                                </span>
-                              )}
-                            </div>
-                            {subline && (
-                              <div className="account-sub" translate="no">
-                                {subline}
-                              </div>
-                            )}
-                            {acc.status?.lastError && (
-                              <div className="account-err">监听异常: {acc.status.lastError}</div>
-                            )}
-                            {testRes && (
-                              <div
-                                className="account-sub"
-                                style={{ color: testRes.ok ? 'var(--success)' : 'var(--danger)', marginTop: 4 }}
-                              >
-                                连接测试: {testRes.message}
-                              </div>
-                            )}
-                          </div>
-                          <div className="account-actions">
-                            {acc.authType !== 'password' && (
+                          <div className="account-row-main">
+                            {canDrag && (
                               <button
                                 type="button"
-                                className="btn btn-primary"
-                                onClick={() =>
-                                  void openOAuthModal(
-                                    acc,
-                                    acc.authType === 'oauth_microsoft' ||
-                                      (acc.authType === 'oauth_google' && Boolean(acc.oauthClientId))
-                                  )
-                                }
+                                className="account-drag-handle"
+                                aria-label={`拖拽调整 ${acc.name} 排序 (聚焦后可用上下方向键移动)`}
+                                title="按住拖拽排序 (聚焦后也可用上下方向键)"
+                                onPointerDown={(e) => handleAccountDragStart(acc.id, e)}
+                                onPointerMove={handleAccountDragMove}
+                                onPointerUp={handleAccountDragEnd}
+                                onPointerCancel={cancelAccountDrag}
+                                onLostPointerCapture={cancelAccountDrag}
+                                onKeyDown={(e) => handleAccountHandleKeyDown(acc.id, e)}
                               >
-                                {acc.hasOAuthToken ? '重新授权' : 'OAuth 授权'}
+                                <GripVertical size={15} aria-hidden="true" />
                               </button>
                             )}
-                            <button
-                              type="button"
-                              className="btn"
-                              disabled={testingId === acc.id}
-                              onClick={() => handleTestAccount(acc.id)}
-                            >
-                              {testingId === acc.id ? '测试中…' : '测试连接'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn"
-                              disabled={!acc.enabled}
-                              onClick={async () => {
-                                await api.checkAccountNow(acc.id);
-                                flashNotice('info', `已触发 ${acc.name} 立即检查最新邮件.`);
-                              }}
-                            >
-                              <RefreshCw size={13} aria-hidden="true" />
-                              <span>立即检查</span>
-                            </button>
-                            <button type="button" className="btn" onClick={() => openEditAccountModal(acc)}>
-                              编辑
-                            </button>
-                            <button type="button" className="btn" onClick={() => handleToggleAccount(acc)}>
-                              {acc.enabled ? '停用' : '启用'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-danger"
-                              onClick={() => handleDeleteAccount(acc)}
-                            >
-                              删除
-                            </button>
+                            <div className="account-info">
+                              <div className="account-title-line">
+                                <ProviderLogo provider={acc.provider} size={20} />
+                                <span
+                                  className={`account-name truncate ${!acc.enabled ? 'is-disabled' : ''}`}
+                                  title={acc.name}
+                                >
+                                  {acc.name}
+                                </span>
+                                <span className={`pill ${badge.cls} account-status-pill`}>{badge.text}</span>
+                              </div>
+                              <div
+                                className="account-sub account-sub-single"
+                                translate="no"
+                                title={subline}
+                              >
+                                {subline}
+                              </div>
+                            </div>
+                            <div className="account-actions">
+                              {showInlineOAuth && (
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-sm"
+                                  onClick={triggerOAuth}
+                                >
+                                  {acc.hasOAuthToken ? '重新授权' : 'OAuth 授权'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="row-icon-btn"
+                                disabled={!acc.enabled || checkingId === acc.id}
+                                aria-label={`立即检查 ${acc.name} 最新邮件`}
+                                title={acc.enabled ? '立即检查最新邮件' : '启用后可立即检查'}
+                                onClick={() => void handleCheckAccountNow(acc)}
+                              >
+                                <RefreshCw
+                                  size={15}
+                                  aria-hidden="true"
+                                  className={checkingId === acc.id ? 'icon-spin' : undefined}
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={acc.enabled}
+                                aria-label={`${acc.enabled ? '停用' : '启用'} ${acc.name} 监听`}
+                                title={acc.enabled ? '已启用 (点击停用)' : '已停用 (点击启用)'}
+                                disabled={togglingId === acc.id}
+                                className={`toggle-switch ${acc.enabled ? 'is-on' : ''}`}
+                                onClick={() => void handleToggleAccount(acc)}
+                              >
+                                <span className="toggle-switch-thumb" aria-hidden="true" />
+                              </button>
+                              <ActionMenu ariaLabel={`${acc.name} 更多操作`} items={menuItems} />
+                            </div>
                           </div>
+                          {acc.status?.lastError && (
+                            <div className={`account-err ${canDrag ? 'account-err-indented' : ''}`}>
+                              监听异常: {acc.status.lastError}
+                            </div>
+                          )}
                         </div>
                       );
                     })}

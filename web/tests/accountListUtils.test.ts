@@ -4,7 +4,9 @@ import {
   buildAccountSubline,
   collectPlatformCounts,
   filterAndSortAccounts,
+  getAccountPrimaryBadge,
   moveAccountIdByStep,
+  needsInlineOAuthAction,
   reorderAccountIds,
   type AccountSortableItem,
 } from '../src/components/accountListUtils.ts';
@@ -99,4 +101,103 @@ test('buildAccountSubline omits IMAP host/port and avoids repeating identical em
     proxyUrl: 'http://127.0.0.1:7890',
   });
   assert.equal(emailNamed, 'QQ 邮箱 · 代理: http://127.0.0.1:7890');
+});
+
+test('buildAccountSubline folds OAuth and mark-read strategy cleanly into one metadata line', () => {
+  assert.equal(
+    buildAccountSubline({
+      name: 'user@outlook.com',
+      email: 'user@outlook.com',
+      provider: 'outlook',
+      authType: 'oauth_microsoft',
+      markReadMode: 'off',
+    }),
+    'Outlook 个人版 · OAuth'
+  );
+
+  assert.equal(
+    buildAccountSubline({
+      name: '主力 Gmail',
+      email: 'me@gmail.com',
+      provider: 'gmail',
+      authType: 'oauth_google',
+      markReadMode: 'on_extract',
+    }),
+    'me@gmail.com · OAuth · 提取后已读'
+  );
+
+  assert.equal(
+    buildAccountSubline({
+      name: 'me@qq.com',
+      email: 'me@qq.com',
+      provider: 'qq',
+      authType: 'password',
+      markReadMode: 'on_used',
+      proxyUrl: 'http://127.0.0.1:7890',
+    }),
+    'QQ 邮箱 · 使用后已读 · 代理: http://127.0.0.1:7890'
+  );
+});
+
+test('getAccountPrimaryBadge and needsInlineOAuthAction keep healthy OAuth rows calm while surfacing auth issues', () => {
+  // Healthy authorized OAuth account: single IDLE pill, NO inline re-auth CTA
+  const healthyOAuth = {
+    enabled: true,
+    authType: 'oauth_microsoft',
+    hasOAuthToken: true,
+    status: { state: 'idle' },
+  };
+  assert.deepEqual(getAccountPrimaryBadge(healthyOAuth), { text: '实时推送 (IDLE)', cls: 'ok' });
+  assert.equal(needsInlineOAuthAction(healthyOAuth), false);
+
+  // Unauthorized OAuth account: warning badge + inline OAuth CTA
+  const pendingOAuth = {
+    enabled: true,
+    authType: 'oauth_google',
+    hasOAuthToken: false,
+    status: { state: 'stopped' },
+  };
+  assert.deepEqual(getAccountPrimaryBadge(pendingOAuth), { text: '待授权', cls: 'warn' });
+  assert.equal(needsInlineOAuthAction(pendingOAuth), true);
+
+  // Auth error on OAuth account: error badge + inline re-auth CTA
+  const brokenOAuth = {
+    enabled: true,
+    authType: 'oauth_microsoft',
+    hasOAuthToken: true,
+    status: { state: 'auth_error' },
+  };
+  assert.deepEqual(getAccountPrimaryBadge(brokenOAuth), { text: '认证失败', cls: 'err' });
+  assert.equal(needsInlineOAuthAction(brokenOAuth), true);
+
+  // Auth error on password account: error badge, NO OAuth CTA
+  const brokenPwd = {
+    enabled: true,
+    authType: 'password',
+    hasOAuthToken: false,
+    status: { state: 'auth_error' },
+  };
+  assert.deepEqual(getAccountPrimaryBadge(brokenPwd), { text: '认证失败', cls: 'err' });
+  assert.equal(needsInlineOAuthAction(brokenPwd), false);
+
+  // Disabled OAuth account without token: calm disabled badge, NO inline CTA
+  const disabledOAuth = {
+    enabled: false,
+    authType: 'oauth_microsoft',
+    hasOAuthToken: false,
+    status: { state: 'stopped' },
+  };
+  assert.deepEqual(getAccountPrimaryBadge(disabledOAuth), { text: '已停用', cls: '' });
+  assert.equal(needsInlineOAuthAction(disabledOAuth), false);
+
+  // Gmail API polling mode
+  assert.deepEqual(
+    getAccountPrimaryBadge({
+      enabled: true,
+      authType: 'oauth_google',
+      hasOAuthToken: true,
+      status: { state: 'polling', mode: 'gmail_api' },
+    }),
+    { text: 'Gmail API 轮询', cls: 'ok' }
+  );
 });

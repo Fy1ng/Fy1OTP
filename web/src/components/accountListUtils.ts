@@ -161,6 +161,60 @@ export function moveAccountIdByStep(
   return reorderAccountIds(allIds, id, neighborId, delta < 0 ? 'before' : 'after');
 }
 
+export interface AccountPrimaryBadge {
+  text: string;
+  cls: '' | 'ok' | 'blue' | 'warn' | 'err';
+}
+
+export interface AccountRowStatusInput {
+  enabled: boolean;
+  authType?: string;
+  hasOAuthToken?: boolean;
+  status?: {
+    state?: string;
+    mode?: string;
+  };
+}
+
+/**
+ * Resolves the single primary status badge displayed on an email account row.
+ * Keeps healthy rows to one calm badge while surfacing auth issues immediately.
+ */
+export function getAccountPrimaryBadge(acc: AccountRowStatusInput): AccountPrimaryBadge {
+  if (!acc.enabled) {
+    return { text: '已停用', cls: '' };
+  }
+  const isOAuth = Boolean(acc.authType && acc.authType !== 'password');
+  if (isOAuth && !acc.hasOAuthToken) {
+    return { text: '待授权', cls: 'warn' };
+  }
+  switch (acc.status?.state) {
+    case 'idle':
+      return { text: '实时推送 (IDLE)', cls: 'ok' };
+    case 'polling':
+      return { text: acc.status?.mode === 'gmail_api' ? 'Gmail API 轮询' : '轮询监听', cls: 'ok' };
+    case 'connecting':
+      return { text: '连接中…', cls: 'blue' };
+    case 'reconnecting':
+      return { text: '断线重连中', cls: 'warn' };
+    case 'auth_error':
+      return { text: '认证失败', cls: 'err' };
+    default:
+      return { text: '连接中…', cls: 'blue' };
+  }
+}
+
+/**
+ * Returns whether an inline OAuth authorization button should be surfaced directly on the row.
+ * Healthy authorized OAuth accounts tuck "重新授权" inside the overflow menu to keep rows compact.
+ */
+export function needsInlineOAuthAction(acc: AccountRowStatusInput): boolean {
+  if (!acc.enabled) return false;
+  const isOAuth = Boolean(acc.authType && acc.authType !== 'password');
+  if (!isOAuth) return false;
+  return !acc.hasOAuthToken || acc.status?.state === 'auth_error';
+}
+
 /**
  * Clean secondary line for an email account row — strictly omits raw IMAP domain and port.
  */
@@ -169,6 +223,8 @@ export function buildAccountSubline(acc: {
   email: string;
   provider: string;
   proxyUrl?: string;
+  authType?: string;
+  markReadMode?: string;
 }): string {
   const parts: string[] = [];
   const sameAsEmail = acc.name.trim().toLowerCase() === acc.email.trim().toLowerCase();
@@ -176,6 +232,14 @@ export function buildAccountSubline(acc: {
     parts.push(getProviderDisplayName(acc.provider));
   } else {
     parts.push(acc.email);
+  }
+  if (acc.authType && acc.authType !== 'password') {
+    parts.push('OAuth');
+  }
+  if (acc.markReadMode === 'on_extract') {
+    parts.push('提取后已读');
+  } else if (acc.markReadMode === 'on_used') {
+    parts.push('使用后已读');
   }
   const proxy = (acc.proxyUrl ?? '').trim();
   if (proxy) {
