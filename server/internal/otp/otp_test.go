@@ -416,3 +416,154 @@ func TestAutoMarkEligibleRejectsNonOTPCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractAdobeAndWidenedMultilingualHTMLAndSpacedOTPs(t *testing.T) {
+	cases := []struct {
+		name         string
+		in           ExtractInput
+		wantCode     string
+		wantAutoMark bool
+		wantHint     string
+	}{
+		{
+			name: "Adobe EN email with tracking pixel img style=display:none and is: colon",
+			in: ExtractInput{
+				Channel:    "email",
+				Sender:     "message@adobe.com",
+				SenderName: "Adobe",
+				Subject:    "Verification code",
+				HTMLBody: `<html><body>
+					<img src="https://t.adobe.com/open.gif" width="1" height="1" style="display:none;" />
+					<div style="opacity: 0.95;">
+						<p>Your verification code is:</p>
+						<p style="font-size:28px;font-weight:bold;">006085</p>
+						<p>Use this code to finish signing in.</p>
+					</div>
+					<footer>Adobe Systems Software Ireland Limited. Registered number: 344992</footer>
+				</body></html>`,
+			},
+			wantCode:     "006085",
+			wantAutoMark: true,
+			wantHint:     "adobe.com",
+		},
+		{
+			name: "Adobe CN email using 验证代码 with zero-width joiners and distant styled card",
+			in: ExtractInput{
+				Channel:    "email",
+				Sender:     "message@adobe.com",
+				SenderName: "Adobe",
+				Subject:    "请验证您的身份",
+				HTMLBody: `<html><body>
+					<div style="display:none;max-height:0;">999999</div>
+					<p>您好，我们检测到您正在登录 Adobe 账户，为了保护您的账户安全，请在登录页面输入下方 6 位一次性验证代码（有效期 10 分钟，请勿分享给他人）：</p>
+					<table><tr><td>7&#8203;4</td><td>8&zwnj;2</td><td>91</td></tr></table>
+					<p>您的验证代码是：</p>
+					<div>318 904</div>
+				</body></html>`,
+			},
+			wantCode:     "318904",
+			wantAutoMark: true,
+			wantHint:     "adobe.com",
+		},
+		{
+			name: "Adobe JP email using 確認用コード with footer registration number",
+			in: ExtractInput{
+				Channel:    "email",
+				Sender:     "message@adobe.com",
+				SenderName: "Adobe",
+				Subject:    "Adobe 確認用コード",
+				TextBody:   "確認用コード：\n\n006085\n\nこの確認用コードを使用して、ログインを完了してください。\n登録番号：344992",
+			},
+			wantCode:     "006085",
+			wantAutoMark: true,
+			wantHint:     "adobe.com",
+		},
+		{
+			name: "Traditional Chinese verification code",
+			in: ExtractInput{
+				Channel:    "email",
+				Sender:     "account-noreply@adobe.com",
+				SenderName: "Adobe",
+				Subject:    "驗證您的電子郵件地址",
+				TextBody:   "您的驗證代碼為：629401，請在 10 分鐘內完成登入。",
+			},
+			wantCode:     "629401",
+			wantAutoMark: true,
+			wantHint:     "adobe.com",
+		},
+		{
+			name: "HTML per-digit table cells (td per digit)",
+			in: ExtractInput{
+				Channel:    "email",
+				Sender:     "noreply@auth.example.com",
+				SenderName: "Example",
+				Subject:    "Verify your identity",
+				HTMLBody:   `<html><body><p>Enter this code to sign in:</p><table><tr><td>4</td><td>8</td><td>2</td><td>9</td><td>1</td><td>0</td></tr></table></body></html>`,
+			},
+			wantCode:     "482910",
+			wantAutoMark: true,
+		},
+		{
+			name: "HTML stacked single-digit divs",
+			in: ExtractInput{
+				Channel:    "email",
+				Sender:     "noreply@auth.example.com",
+				SenderName: "Example",
+				Subject:    "安全验证",
+				HTMLBody:   `<html><body><p>请使用以下一次性代码完成身份验证</p><div>5</div><div>1</div><div>9</div><div>3</div><div>0</div><div>7</div></body></html>`,
+			},
+			wantCode:     "519307",
+			wantAutoMark: true,
+		},
+		{
+			name: "Uppercase alphanumeric 6-char OTP under strong anchor",
+			in: ExtractInput{
+				Channel:    "email",
+				Sender:     "security@steam.example.com",
+				SenderName: "Steam",
+				Subject:    "Steam Guard",
+				TextBody:   "Your temporary access code is: K8M4P2. Valid for 10min.",
+			},
+			wantCode:     "K8M4P2",
+			wantAutoMark: true,
+		},
+		{
+			name: "Verbose Chinese HTML email with >300 UTF-8 bytes between keyword and standalone code",
+			in: ExtractInput{
+				Channel:    "email",
+				Sender:     "noreply@service.example.com",
+				SenderName: "Service",
+				Subject:    "账户安全验证",
+				TextBody: "您好！系统检测到您正尝试从新的浏览器或设备登录您的账户，为确保您的账号和数据安全，请核对本次登录请求是否为您本人操作，并在验证页面输入下方一次性动态安全代码完成确认（本代码十分钟内有效，切勿泄露给任何人）：\n\n849203\n\n若非本人操作请尽快修改密码。",
+			},
+			wantCode:     "849203",
+			wantAutoMark: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := Extract(tc.in)
+			if !res.Found {
+				t.Fatalf("expected Found=true for %s, got %+v", tc.name, res)
+			}
+			if res.Code != tc.wantCode {
+				t.Fatalf("Code=%q want %q (res=%+v)", res.Code, tc.wantCode, res)
+			}
+			if res.AutoMarkEligible != tc.wantAutoMark {
+				t.Fatalf("AutoMarkEligible=%v want %v", res.AutoMarkEligible, tc.wantAutoMark)
+			}
+			if tc.wantHint != "" {
+				hit := false
+				for _, h := range res.DomainHints {
+					if h == tc.wantHint {
+						hit = true
+					}
+				}
+				if !hit {
+					t.Fatalf("expected hint %q in %v", tc.wantHint, res.DomainHints)
+				}
+			}
+		})
+	}
+}

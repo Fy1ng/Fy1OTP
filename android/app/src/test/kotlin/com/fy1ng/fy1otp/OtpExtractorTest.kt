@@ -138,4 +138,57 @@ class OtpExtractorTest {
         assertFalse(OtpExtractor.validateClientCode("12345678901234567"))
         assertFalse(OtpExtractor.validateClientCode("1234<script>"))
     }
+
+    @Test
+    fun extractsAdobeMultilingualSpacedAlnumAndBankPaymentVerificationSms() {
+        val adobeEn = OtpExtractor.extractSms(
+            sender = "Adobe",
+            body = "Your verification code is: 006085. Use this code to sign in to Adobe."
+        )
+        assertTrue(adobeEn.found)
+        assertTrue(adobeEn.outboundEligible)
+        assertEquals("006085", adobeEn.code)
+
+        val adobeCn = OtpExtractor.extractSms(
+            sender = "10690001",
+            body = "【Adobe】您的登录验证代码是：318 904，有效期 10 分钟。"
+        )
+        assertTrue(adobeCn.found)
+        assertTrue(adobeCn.outboundEligible)
+        assertEquals("318904", adobeCn.code)
+        assertEquals("Adobe", adobeCn.issuer)
+
+        val bank3ds = OtpExtractor.extractSms(
+            sender = "95555",
+            body = "【招商银行】您尾号8812的卡正在消费金额128.00元，验证码：654321，请勿向他人泄露。"
+        )
+        assertTrue(bank3ds.found)
+        assertTrue("Authentic bank payment OTP must be outboundEligible", bank3ds.outboundEligible)
+        assertEquals("654321", bank3ds.code)
+        assertEquals("招商银行", bank3ds.issuer)
+
+        val alipayPayOtp = OtpExtractor.extractSms(
+            sender = "95188",
+            body = "【支付宝】您正在进行付款扣款验证，校验码 482910，切勿泄露。"
+        )
+        assertTrue(alipayPayOtp.found)
+        assertTrue(alipayPayOtp.outboundEligible)
+        assertEquals("482910", alipayPayOtp.code)
+
+        val alnumOtp = OtpExtractor.extractSms(
+            sender = "Steam",
+            body = "Your temporary access code is: K8M4P2. Valid for 10min."
+        )
+        assertTrue(alnumOtp.found)
+        assertTrue(alnumOtp.outboundEligible)
+        assertEquals("K8M4P2", alnumOtp.code)
+
+        val tradCn = OtpExtractor.extractSms(
+            sender = "+886900000000",
+            body = "【Adobe】您的驗證代碼為：629401，請在 10 分鐘內完成驗證。"
+        )
+        assertTrue(tradCn.found)
+        assertTrue(tradCn.outboundEligible)
+        assertEquals("629401", tradCn.code)
+    }
 }

@@ -9,82 +9,123 @@ data class OtpExtractResult(
 
 /**
  * 1:1 Kotlin port of server/internal/otp/extract.go for SMS verification codes,
- * including exact UTF-8 byte-offset distance scoring and strict outbound eligibility
- * gating so promo codes, parcel pickup codes, order numbers, ZIP codes, and personal
- * chat messages are NEVER transmitted off the device.
+ * with widened multilingual/punctuation/spaced/alphanumeric detection and bank-payment OTP
+ * support while still blocking pure promo codes, parcel pickup codes, order numbers,
+ * ZIP codes, non-OTP balance/debit notices, and personal chat messages from leaving the phone.
  */
 object OtpExtractor {
+
+    private const val DIRECT_CODE_GROUP =
+        """([A-Za-z]{1,2}-[0-9]{4,8}|[A-Za-z0-9]{3,4}-[A-Za-z0-9]{3,4}|[0-9]{3,4}[ \t]+[0-9]{3,4}|[0-9](?:[ \t]+[0-9]){3,7}|[0-9]{4,8}|[A-Za-z0-9]{5,8})"""
 
     private val reSmsBracketCn = Regex("""【([^】]{1,24})】""")
     private val reSmsBracketEn = Regex("""^\s*\[([^\]]{1,24})]""")
 
     private val reStrongDirectPatterns = listOf(
         Regex(
-            """(?i)(?:验证码|校验码|动态码|安全码|确认码|登录码|注册码|动态密码|一次性密码|口令)\s*(?:为|是|：|:|為)?\s*[「【\["']?\s*([A-Za-z0-9]{1,2}-[0-9]{4,6}|[0-9]{4,8}|[A-Z0-9]{3,4}-[A-Z0-9]{3,4})(?![A-Za-z0-9_])"""
+            """(?i)(?:验证码|校验码|动态码|安全码|确认码|登录码|注册码|动态密码|一次性密码|一次性代码|验证代码|安全代码|确认代码|登录代码|注册代码|动态代码|认证码|认证代码|身份验证码|双重验证码|短信码|口令|驗證碼|校驗碼|動態碼|安全碼|確認碼|登入碼|註冊碼|動態密碼|一次性密碼|驗證代碼|安全代碼|確認代碼|認證碼|確認用コード|確認コード|認証コード|セキュリティコード|ワンタイムパスコード|ワンタイムコード)\s*(?:(?:为|是|為)\s*)?(?:[:：=]\s*)?[「【\["'（(]?\s*$DIRECT_CODE_GROUP(?![A-Za-z0-9_])"""
         ),
         Regex(
-            """(?i)(?<![A-Za-z0-9_])(?:verification|security|login|sign[- ]?in|confirmation|authentication|one[- ]?time)\s+(?:code|pin|password|token)\s*(?:is|:|：|=)?\s*[「【\["']?\s*([A-Z]-[0-9]{4,8}|[0-9]{4,8}|[A-Z0-9]{3,4}-[A-Z0-9]{3,4})(?![A-Za-z0-9_])"""
+            """(?i)(?<![A-Za-z0-9_])(?:verification|verify|security|login|log[- ]?in|sign[- ]?in|signin|confirmation|confirm|authentication|auth|one[- ]?time|onetime|access|account|identity|temporary|temp|single[- ]?use|email|sms|two[- ]?factor|two[- ]?step|2[- ]?step|mfa)\s+(?:code|pin|password|passcode|token|number)\s*(?:is(?![A-Za-z0-9_])\s*)?(?:[:：=]\s*)?[「【\["'(]?\s*$DIRECT_CODE_GROUP(?![A-Za-z0-9_])"""
         ),
         Regex(
-            """(?i)(?<![A-Za-z0-9_])(?:2fa|otp|passcode)\s*(?:code|pin|password|token)?\s*(?:is|:|：|=)?\s*[「【\["']?\s*([A-Z]-[0-9]{4,8}|[0-9]{4,8}|[A-Z0-9]{3,4}-[A-Z0-9]{3,4})(?![A-Za-z0-9_])"""
+            """(?i)(?<![A-Za-z0-9_])(?:2fa|otp|passcode)\s*(?:code|pin|password|token)?\s*(?:is(?![A-Za-z0-9_])\s*)?(?:[:：=]\s*)?[「【\["'(]?\s*$DIRECT_CODE_GROUP(?![A-Za-z0-9_])"""
         ),
         Regex(
-            """(?i)(?<![A-Za-z0-9_])([A-Z]-[0-9]{4,8}|[0-9]{4,8})\s*(?:is your|is the)\s*(?:[a-z0-9-]+\s+){0,3}(?:(?:verification|security|login|sign[- ]?in|confirmation|authentication|one[- ]?time)\s+(?:code|pin|password|passcode|token)|otp(?:\s+code)?|passcode)(?![A-Za-z0-9_])"""
+            """(?i)(?<![A-Za-z0-9_])([A-Za-z]{1,2}-[0-9]{4,8}|[0-9]{3,4}[ \t]+[0-9]{3,4}|[0-9]{4,8})\s*(?:is your|is the)\s*(?:[a-z0-9-]+\s+){0,4}(?:(?:verification|security|login|log[- ]?in|sign[- ]?in|signin|confirmation|authentication|auth|one[- ]?time|onetime|access|identity|temporary|single[- ]?use)\s+(?:code|pin|password|passcode|token)|otp(?:\s+code)?|passcode)(?![A-Za-z0-9_])"""
+        ),
+        Regex(
+            """([A-Za-z]{1,2}-[0-9]{4,8}|[0-9]{3,4}[ \t]+[0-9]{3,4}|[0-9]{4,8})\s*(?:是|为|為)(?:您|你)?(?:的)?(?:[^\n。，,.]{0,16}?)(?:验证码|校验码|动态码|安全码|确认码|登录码|注册码|动态密码|一次性密码|验证代码|安全代码|一次性代码|确认代码|登录代码|認證碼|驗證碼|驗證代碼)"""
         ),
     )
 
     private val reGenericDirectPatterns = listOf(
-        Regex("""(?i)(?<![A-Za-z0-9_])(?:code|pin|pass|confirmation)\s*(?:is|:|：)\s*([0-9]{4,8})(?![A-Za-z0-9_])"""),
+        Regex("""(?i)(?<![A-Za-z0-9_])(?:code|pin|pass|confirmation)\s*(?:is(?![A-Za-z0-9_])\s*)?(?:[:：=]\s*|\s+is\s+)([0-9]{3,4}[ \t]+[0-9]{3,4}|[0-9]{4,8})(?![A-Za-z0-9_])"""),
         Regex("""(?i)(?<![A-Za-z0-9_])([0-9]{4,8})\s*(?:is your|is the)\s*(?:[a-z0-9-]+\s+){0,3}code(?![A-Za-z0-9_])"""),
+        Regex("""(?:代码|代碼|コード)\s*(?:(?:为|是|為)\s*)?(?:[:：=]\s*)[「【\["'（(]?\s*([0-9]{3,4}[ \t]+[0-9]{3,4}|[0-9]{4,8})(?![A-Za-z0-9_])"""),
     )
 
     private val reCandidateToken = Regex(
-        """(?<![A-Za-z0-9_])([A-Z]-[0-9]{5,6}|[0-9]{4,8}|[A-Z0-9]{3}-[A-Z0-9]{3}|[A-Z0-9]{4}-[A-Z0-9]{4})(?![A-Za-z0-9_])"""
+        """(?<![A-Za-z0-9_])([A-Z]{1,2}-[0-9]{4,8}|[A-Z0-9]{3,4}-[A-Z0-9]{3,4}|[0-9]{3,4}[ \t]+[0-9]{3,4}|[0-9](?:[ \t]+[0-9]){3,7}|[0-9]{4,8}|[A-Z0-9]{6,8})(?![A-Za-z0-9_])"""
+    )
+    private val reNonOtpUnit = Regex(
+        """(?i)^\d+(?:min|mins|minute|minutes|sec|secs|second|seconds|hr|hrs|hour|hours|h|m|s|d|day|days|st|nd|rd|th|px|em|rem|pt|mb|kb|gb|tb|usd|cny|rmb|eur|gbp|jpy|inr|hkd|twd|fa|ds|g|k|w|x)$"""
     )
     private val reUrl = Regex("""https?://[^\s<>"]+""")
     private val reHexColor = Regex("""(?i)#[0-9a-f]{3,8}(?![A-Za-z0-9_])""")
     private val reDateLike = Regex("""(?<![0-9])(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}(?![0-9])""")
     private val reTimeLike = Regex("""(?<![0-9])\d{1,2}:\d{2}(?::\d{2})?(?![0-9])""")
     private val rePhoneCn = Regex("""(?<![0-9])1[3-9]\d{9}(?![0-9])""")
+    private val reZeroWidth = Regex("""[\u200B\u200C\u200D\u2060\uFEFF\u00AD\u034F]""")
 
     private val contextKeywords = listOf(
+        // Simplified Chinese
         "验证码", "校验码", "动态码", "安全码", "确认码", "登录码", "注册码", "一次性密码", "动态密码", "短信码",
-        "verification", "verify", "security code", "passcode",
+        "验证代码", "安全代码", "确认代码", "登录代码", "注册代码", "动态代码", "一次性代码", "认证码", "认证代码",
+        "身份验证码", "双重验证码", "登录验证", "身份验证", "安全验证", "邮箱验证", "手机验证",
+        "输入此代码", "输入以下代码", "使用此代码", "使用以下代码", "验证您的", "确认您的",
+        // Traditional Chinese
+        "驗證碼", "校驗碼", "動態碼", "安全碼", "確認碼", "登入碼", "註冊碼", "一次性密碼", "動態密碼",
+        "驗證代碼", "安全代碼", "確認代碼", "一次性代碼", "認證碼", "身份驗證", "雙重驗證", "驗證您的",
+        // Japanese
+        "確認用コード", "確認コード", "認証コード", "セキュリティコード", "ワンタイムパスコード", "ワンタイムコード",
+        // English
+        "verification", "verify", "security code", "security pin", "passcode",
         "one-time code", "one-time password", "one-time passcode", "one-time pin", "one-time token",
         "onetime code", "onetime password", "onetime passcode", "onetime pin",
-        "otp", "2fa",
-        "login code", "sign-in code", "sign in code", "confirmation code", "authentication code",
-        "confirm your", "your code", "enter this code", "use code", "auth code",
+        "otp", "2fa", "two-factor", "two-step verification", "2-step verification",
+        "login code", "log-in code", "log in code", "sign-in code", "sign in code", "signin code",
+        "confirmation code", "authentication code", "auth code", "access code", "temporary code", "single-use code",
+        "confirm your", "verify your", "your code", "enter this code", "enter the code", "use code", "use this code",
+        "complete your sign", "to sign in",
     )
 
     private val strongOtpKeywords = listOf(
-        "验证码", "校验码", "动态码", "安全码", "确认码", "登录码", "注册码", "一次性密码", "动态密码", "短信码", "身份认证", "二次验证",
-        "verification code", "verify your", "security code", "passcode",
+        // Simplified Chinese
+        "验证码", "校验码", "动态码", "安全码", "确认码", "登录码", "注册码", "一次性密码", "动态密码", "短信码",
+        "验证代码", "安全代码", "确认代码", "登录代码", "注册代码", "动态代码", "一次性代码", "认证码", "认证代码",
+        "身份验证码", "双重验证码", "身份认证", "身份验证", "二次验证", "登录验证", "安全验证", "邮箱验证", "手机验证",
+        // Traditional Chinese
+        "驗證碼", "校驗碼", "動態碼", "安全碼", "確認碼", "登入碼", "註冊碼", "一次性密碼", "動態密碼",
+        "驗證代碼", "安全代碼", "確認代碼", "一次性代碼", "認證碼", "身份驗證", "雙重驗證",
+        // Japanese
+        "確認用コード", "確認コード", "認証コード", "セキュリティコード", "ワンタイムパスコード", "ワンタイムコード",
+        // English
+        "verification code", "verify your", "security code", "security pin", "passcode",
         "one-time code", "one-time password", "one-time passcode", "one-time pin", "one-time token",
         "onetime code", "onetime password", "onetime passcode", "onetime pin",
-        "2fa", "two-factor",
-        "login code", "sign-in code", "sign in code", "confirmation code", "authentication code", "auth code", "otp",
+        "2fa", "two-factor", "two-step verification", "2-step verification",
+        "login code", "log-in code", "log in code", "sign-in code", "sign in code", "signin code",
+        "confirmation code", "authentication code", "auth code", "access code", "temporary code", "single-use code",
+        "confirm your email", "confirm your identity", "otp",
     )
 
-    private val nonOtpDisqualifiers = listOf(
+    // Hard disqualifiers (promo, parcel, boarding, ZIP, order-confirmation) that never represent login/payment OTPs.
+    private val hardNonOtpDisqualifiers = listOf(
         "discount code", "promo code", "coupon code", "voucher code", "referral code", "gift code", "redeem code",
         "order code", "order number", "order confirmation", "booking confirmation", "reservation confirmation", "flight confirmation",
         "tracking number", "tracking pin", "pickup code", "locker pin", "delivery pin",
         "boarding pass", "zip code", "postal code", "area code",
+        "优惠码", "折扣码", "兑换码", "礼品码", "取件码", "提货码", "快递单号", "运单号", "订单号", "促销", "满减", "邮编", "登机牌",
+    )
+
+    // Soft financial-notice cues: block non-OTP bank/debit receipts, but NEVER block genuine 3DS / payment OTPs
+    // that carry an explicit strong OTP match (e.g. "消费金额128元，验证码：654321").
+    private val softFinancialNoticeCues = listOf(
         "one-time payment", "one-time charge", "one-time fee", "one-time purchase",
         "payment of", "payment received", "amount debited", "amount credited", "debited from", "credited to",
-        "优惠码", "折扣码", "兑换码", "礼品码", "取件码", "提货码", "快递单号", "运单号", "订单号", "促销", "满减", "邮编", "登机牌",
         "消费金额", "付款金额", "交易金额", "扣款", "到账", "账户余额",
     )
 
     private val reThreeOrMoreDigits = Regex("""\d{3,}""")
     private val issuerOtpPromptWords = listOf(
         "验证码", "校验码", "动态码", "安全码", "确认码", "登录码", "注册码", "口令", "动态密码",
+        "验证代码", "安全代码", "确认代码", "一次性代码", "認證碼", "驗證碼", "驗證代碼",
         "verification", "passcode", "otp", "2fa", "code", "pin", "token", "password"
     )
 
     fun extractSms(sender: String, body: String): OtpExtractResult {
-        val plain = body.trim()
+        val plain = cleanInvisibleChars(body).trim()
         if (plain.isEmpty()) return OtpExtractResult(found = false, outboundEligible = false)
 
         val issuer = extractIssuer(sender, plain)
@@ -208,21 +249,36 @@ object OtpExtractor {
         }
     }
 
+    private fun cleanInvisibleChars(text: String): String =
+        reZeroWidth.replace(text, "").replace('\u00A0', ' ')
+
+    private fun normalizeExtractedCode(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.contains(' ') || trimmed.contains('\t')) {
+            val compact = trimmed.filterNot { it == ' ' || it == '\t' }
+            if (compact.isNotEmpty() && compact.all { it in '0'..'9' }) {
+                return compact
+            }
+        }
+        return trimmed
+    }
+
     private fun matchDirect(text: String): Pair<String, Boolean>? {
         val sanitized = stripNoiseForExtraction(text)
         for (re in reStrongDirectPatterns) {
             for (m in re.findAll(sanitized)) {
                 val token = m.groupValues.getOrNull(1).orEmpty()
-                if (isPlausibleOtp(token, sanitized)) {
-                    return token to true
+                if (isPlausibleOtp(token, sanitized, strongAnchor = true)) {
+                    return normalizeExtractedCode(token) to true
                 }
             }
         }
         for (re in reGenericDirectPatterns) {
             for (m in re.findAll(sanitized)) {
                 val token = m.groupValues.getOrNull(1).orEmpty()
-                if (isPlausibleOtp(token, sanitized)) {
-                    return token to false
+                if (isPlausibleOtp(token, sanitized, strongAnchor = false)) {
+                    return normalizeExtractedCode(token) to false
                 }
             }
         }
@@ -235,18 +291,32 @@ object OtpExtractor {
         code: String,
         strongDirectMatch: Boolean,
     ): Boolean {
-        if (hasNonOtpDisqualifier(allRepresentations)) {
+        if (hasHardNonOtpDisqualifier(allRepresentations)) {
             return false
         }
         if (strongDirectMatch) {
             return true
         }
-        return hasStrongOtpKeywordNearCode(matchedText, code, maxByteDist = 140)
+        val nearStrong = hasStrongOtpKeywordNearCode(matchedText, code, maxByteDist = 160)
+        if (!nearStrong) {
+            return false
+        }
+        // If message has soft financial-notice cues (e.g. debit/balance receipt) without a direct strong match,
+        // require the strong OTP keyword to be closely anchored (<= 90 bytes) to avoid mistaking card tail digits for OTP.
+        if (hasSoftFinancialNoticeCue(allRepresentations)) {
+            return hasStrongOtpKeywordNearCode(matchedText, code, maxByteDist = 90)
+        }
+        return true
     }
 
-    private fun hasNonOtpDisqualifier(text: String): Boolean {
+    private fun hasHardNonOtpDisqualifier(text: String): Boolean {
         val lower = text.lowercase()
-        return nonOtpDisqualifiers.any { kw -> containsKeyword(lower, kw) }
+        return hardNonOtpDisqualifiers.any { kw -> containsKeyword(lower, kw) }
+    }
+
+    private fun hasSoftFinancialNoticeCue(text: String): Boolean {
+        val lower = text.lowercase()
+        return softFinancialNoticeCues.any { kw -> containsKeyword(lower, kw) }
     }
 
     private fun hasOtpContext(text: String): Boolean {
@@ -268,6 +338,15 @@ object OtpExtractor {
             if (pos < 0) break
             codeBytePositions.add(byteOffsets[pos])
             searchIdx = pos + lowerCode.length
+        }
+        if (codeBytePositions.isEmpty()) {
+            val sanitizedBytes = utf8ByteOffsets(sanitized)
+            for (m in reCandidateToken.findAll(sanitized)) {
+                val g = m.groups[1] ?: continue
+                if (normalizeExtractedCode(g.value).equals(code, ignoreCase = true)) {
+                    codeBytePositions.add(sanitizedBytes[g.range.first])
+                }
+            }
         }
         if (codeBytePositions.isEmpty()) return false
 
@@ -318,8 +397,8 @@ object OtpExtractor {
 
         for (m in reCandidateToken.findAll(sanitized)) {
             val group = m.groups[1] ?: continue
-            val token = group.value
-            if (!isPlausibleOtp(token, sanitized)) continue
+            val rawToken = group.value
+            if (!isPlausibleOtp(rawToken, sanitized, strongAnchor = false)) continue
 
             val startChar = group.range.first
             if (startChar > 0) {
@@ -343,16 +422,17 @@ object OtpExtractor {
                 val d = kotlin.math.abs(tokenByteStart - kp)
                 if (d < minDist) minDist = d
             }
-            if (minDist > 260) continue
+            if (minDist > 600) continue
 
-            var score = 100 - minDist / 3
+            val token = normalizeExtractedCode(rawToken)
+            var score = 100 - minDist / 8
             val digitsOnly = token.all { it in '0'..'9' }
             score += when {
-                digitsOnly && token.length == 6 -> 40
-                digitsOnly && token.length == 4 -> 20
-                digitsOnly && (token.length == 5 || token.length == 7 || token.length == 8) -> 18
+                digitsOnly && token.length == 6 -> 42
+                digitsOnly && token.length == 4 -> 22
+                digitsOnly && (token.length == 5 || token.length == 7 || token.length == 8) -> 20
                 token.contains('-') -> 28
-                else -> 0
+                else -> 18
             }
             if (isLikelyYear(token)) {
                 score -= 80
@@ -367,7 +447,8 @@ object OtpExtractor {
     }
 
     private fun stripNoiseForExtraction(text: String): String {
-        var s = reUrl.replace(text, " ")
+        var s = cleanInvisibleChars(text)
+        s = reUrl.replace(s, " ")
         s = reHexColor.replace(s, " ")
         s = reDateLike.replace(s, " ")
         s = reTimeLike.replace(s, " ")
@@ -375,16 +456,39 @@ object OtpExtractor {
         return s
     }
 
-    private fun isPlausibleOtp(rawToken: String, context: String): Boolean {
-        val token = rawToken.trim()
+    private fun isPlausibleOtp(rawToken: String, context: String, strongAnchor: Boolean): Boolean {
+        val token = normalizeExtractedCode(rawToken)
         if (token.length !in 4..12) return false
+        if (reNonOtpUnit.matches(token)) return false
         if (isLikelyYear(token) &&
             !context.lowercase().contains("code is $token") &&
-            !context.contains("验证码$token")
+            !context.lowercase().contains("code is: $token") &&
+            !context.contains("验证码$token") &&
+            !context.contains("验证代码$token")
         ) {
             return false
         }
-        return token.any { it.isDigit() }
+
+        var digits = 0
+        var uppers = 0
+        var lowers = 0
+        for (ch in token) {
+            when {
+                ch in '0'..'9' -> digits++
+                ch in 'A'..'Z' -> uppers++
+                ch in 'a'..'z' -> lowers++
+            }
+        }
+        if (digits == 0) return false
+        if ((uppers > 0 || lowers > 0) && !token.contains('-')) {
+            if (token.length !in 5..8) return false
+            if (strongAnchor) {
+                if (digits < 2 && lowers > 0) return false
+            } else {
+                if (lowers > 0 || digits < 2 || uppers < 1 || token.length < 6) return false
+            }
+        }
+        return true
     }
 
     private fun isLikelyYear(token: String): Boolean {
