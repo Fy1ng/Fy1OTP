@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Radar
@@ -719,8 +720,19 @@ private fun PermissionsAndRomCard(
         permissions.notificationsGranted &&
         permissions.ignoringBatteryOptimizations
 
-    var expanded by remember(allCoreReady) { mutableStateOf(!permissions.receiveSmsGranted) }
+    // Keep system permission rows expanded until SMS + Notification + Battery whitelist are all ready.
+    var expanded by remember(allCoreReady) { mutableStateOf(!allCoreReady) }
     var romTipsOpen by remember { mutableStateOf(false) }
+
+    val (statusLabel, statusTone) = when {
+        !permissions.receiveSmsGranted -> "需授予短信权限" to PillTone.WARN
+        !allCoreReady -> "保活待完善" to PillTone.WARN
+        else -> "系统权限已就绪" to PillTone.SUCCESS
+    }
+
+    val keepAliveBg = if (allCoreReady) p.accentSoft else p.warnBg
+    val keepAliveBorder = if (allCoreReady) p.accentBorder else p.warnBorder
+    val keepAliveAccent = if (allCoreReady) p.accent else p.warn
 
     LinearCard {
         Row(
@@ -738,13 +750,13 @@ private fun PermissionsAndRomCard(
                 modifier = Modifier.weight(1f),
             ) {
                 Text(
-                    text = "权限与后台保活状态",
+                    text = "权限与后台保活",
                     style = MaterialTheme.typography.titleMedium,
                     color = p.ink,
                 )
                 StatusPill(
-                    text = if (allCoreReady) "全部就绪" else if (permissions.receiveSmsGranted) "核心已就绪" else "需授权",
-                    tone = if (allCoreReady) PillTone.SUCCESS else if (permissions.receiveSmsGranted) PillTone.ACCENT else PillTone.WARN,
+                    text = statusLabel,
+                    tone = statusTone,
                 )
             }
             Icon(
@@ -781,6 +793,75 @@ private fun PermissionsAndRomCard(
             )
         }
 
+        // Always-visible high-contrast keep-alive & Recents background lock callout.
+        Spacer(Modifier.height(10.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(9.dp))
+                .background(keepAliveBg)
+                .border(1.dp, keepAliveBorder, RoundedCornerShape(9.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = null,
+                        tint = keepAliveAccent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "后台保活与多任务加锁",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = keepAliveAccent,
+                    )
+                }
+                StatusPill(
+                    text = "防杀后台",
+                    tone = if (allCoreReady) PillTone.ACCENT else PillTone.WARN,
+                )
+            }
+
+            Text(
+                text = "1. 多任务后台加锁: ${romGuide.recentsLockHint}",
+                style = MaterialTheme.typography.bodySmall,
+                color = p.ink,
+            )
+            Text(
+                text = "2. 电量与自启动 (${romGuide.brandTitle}): ${romGuide.backgroundPowerHint}",
+                style = MaterialTheme.typography.bodySmall,
+                color = p.ink,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!permissions.ignoringBatteryOptimizations) {
+                    SecondaryActionButton(
+                        text = "忽略电池优化",
+                        onClick = onRequestIgnoreBattery,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                SecondaryActionButton(
+                    text = "打开应用详情设置",
+                    onClick = onOpenAppDetails,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
         Spacer(Modifier.height(10.dp))
         HorizontalDivider(thickness = 1.dp, color = p.border)
         Spacer(Modifier.height(8.dp))
@@ -795,7 +876,7 @@ private fun PermissionsAndRomCard(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "收不到验证码短信? 查看 ${romGuide.brandTitle} 排查指引",
+                text = "部分验证码收不到且不在动态中? 查看 ${romGuide.brandTitle} 排查",
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                 color = p.inkMuted,
                 modifier = Modifier.weight(1f),
@@ -818,19 +899,13 @@ private fun PermissionsAndRomCard(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                for (tip in romGuide.tips) {
+                for (tip in romGuide.smsTips) {
                     Text(
                         text = "• $tip",
                         style = MaterialTheme.typography.bodySmall,
                         color = p.inkMuted,
                     )
                 }
-                Spacer(Modifier.height(2.dp))
-                SecondaryActionButton(
-                    text = "打开系统应用详情设置",
-                    onClick = onOpenAppDetails,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
         }
     }
