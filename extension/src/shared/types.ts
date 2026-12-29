@@ -102,6 +102,8 @@ export interface StatusSnapshot {
 export type ContentToSWMessage =
   | { type: 'CONTENT_GET_STATE'; hasDetectedField: boolean }
   | { type: 'CONTENT_CLAIM_OTP'; otpId: string; mode: 'manual' | 'auto' }
+  | { type: 'CONTENT_MARK_READ'; otpId: string }
+  | { type: 'CONTENT_MARK_ALL_READ'; otpIds?: string[] }
   | { type: 'CONTENT_OPEN_OPTIONS' };
 
 export type SWToContentMessage =
@@ -137,6 +139,7 @@ export type TrustedUIToSWMessage =
     }
   | { type: 'UI_TEST_CONNECTION'; serverUrl: string; sessionSecret?: string }
   | { type: 'UI_MARK_USED'; otpId: string }
+  | { type: 'UI_MARK_ALL_USED'; otpIds?: string[] }
   | { type: 'UI_DELETE_OTP'; otpId: string }
   | { type: 'UI_FILL_ACTIVE_TAB'; otpId: string }
   | { type: 'UI_TOGGLE_SITE_DISABLED'; host: string; disabled: boolean }
@@ -163,6 +166,13 @@ export interface ClaimOTPResponse {
   code?: string;
   issuer?: string;
   sourceLabel?: string;
+  reason?: string;
+}
+
+export interface MarkReadBatchResponse {
+  ok: boolean;
+  markedCount: number;
+  failedCount: number;
   reason?: string;
 }
 

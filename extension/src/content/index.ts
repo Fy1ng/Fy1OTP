@@ -5,6 +5,7 @@ import type {
   ContentStateResponse,
   ContentToSWMessage,
   DesensitizedCandidate,
+  MarkReadBatchResponse,
   SWToContentMessage,
   ThemeMode,
   TriggerPosition,
@@ -56,6 +57,7 @@ let state: LocalContentState = {
 
 let activeTarget: OTPTarget | null = null;
 let claimInFlight = false;
+let markReadInFlight = false;
 let suppressFocusDropdownUntil = 0;
 const attemptedAutoFillIds = new Set<string>();
 let scanDebounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -88,6 +90,12 @@ const overlay = new OTPOverlay({
   onSelectCandidate: (otpId) => {
     void claimAndFill(otpId, 'manual');
   },
+  onMarkCandidateRead: (otpId) => {
+    void markCandidateRead(otpId);
+  },
+  onMarkAllRead: (otpIds) => {
+    void markAllCandidatesRead(otpIds);
+  },
   onOpenOptions: () => {
     try {
       chrome.runtime.sendMessage({ type: 'CONTENT_OPEN_OPTIONS' } satisfies ContentToSWMessage);
@@ -99,6 +107,60 @@ const overlay = new OTPOverlay({
     overlay.update({ dropdownOpen: false });
   },
 });
+
+async function markCandidateRead(otpId: string): Promise<void> {
+  if (!otpId || claimInFlight || markReadInFlight) return;
+  markReadInFlight = true;
+  overlay.update({ markingRead: true });
+  try {
+    const resp = (await chrome.runtime.sendMessage({
+      type: 'CONTENT_MARK_READ',
+      otpId,
+    } satisfies ContentToSWMessage)) as MarkReadBatchResponse | undefined;
+    await requestStateFromSW(Boolean(activeTarget));
+    if (!resp?.ok) {
+      overlay.showToast(
+        resp?.reason === 'auth_required'
+          ? '需要访问密钥, 请在扩展弹窗中解锁'
+          : '标记已读失败, 请检查与 Fy1OTP 的连接'
+      );
+    }
+  } catch {
+    overlay.showToast('标记已读失败, 请检查与 Fy1OTP 的连接');
+  } finally {
+    markReadInFlight = false;
+    overlay.update({ markingRead: false });
+  }
+}
+
+async function markAllCandidatesRead(otpIds: string[]): Promise<void> {
+  if (otpIds.length === 0 || claimInFlight || markReadInFlight) return;
+  markReadInFlight = true;
+  overlay.update({ markingRead: true });
+  try {
+    const resp = (await chrome.runtime.sendMessage({
+      type: 'CONTENT_MARK_ALL_READ',
+      otpIds,
+    } satisfies ContentToSWMessage)) as MarkReadBatchResponse | undefined;
+    await requestStateFromSW(Boolean(activeTarget));
+    if (resp?.ok) {
+      if (resp.markedCount > 0) {
+        overlay.showToast(`已将 ${resp.markedCount} 条验证码标为已读`, { persistMs: 2200 });
+      }
+    } else if (resp?.reason === 'auth_required') {
+      overlay.showToast('需要访问密钥, 请在扩展弹窗中解锁');
+    } else if (resp && resp.markedCount > 0) {
+      overlay.showToast(`已标记 ${resp.markedCount} 条, 有 ${resp.failedCount} 条失败`);
+    } else {
+      overlay.showToast('批量标记已读失败, 请检查与 Fy1OTP 的连接');
+    }
+  } catch {
+    overlay.showToast('批量标记已读失败, 请检查与 Fy1OTP 的连接');
+  } finally {
+    markReadInFlight = false;
+    overlay.update({ markingRead: false });
+  }
+}
 
 function clearInteractionGeometryTimers(): void {
   if (interactionRecheckTimerFast !== null) {

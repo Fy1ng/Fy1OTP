@@ -56,6 +56,14 @@
         <button id="btn-toggle-site" type="button" class="btn btn-sm" hidden>暂停本站</button>
       </section>
 
+      <section id="list-header" class="list-header" hidden>
+        <span id="otp-count-label" class="list-title">待用验证码 (0)</span>
+        <button id="btn-mark-all-read" type="button" class="btn btn-sm btn-inline-icon">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>
+          <span id="btn-mark-all-read-label">一键已读</span>
+        </button>
+      </section>
+
       <main id="otp-list" class="otp-list" aria-live="polite"></main>
 
       <div id="popup-toast" class="popup-toast" role="status" aria-live="polite" hidden></div>

@@ -5,7 +5,13 @@ import {
   themeModeLabel,
   watchSystemThemeChange,
 } from '../shared/theme';
-import type { AutofillMode, PopupStateResponse, ThemeMode, TrustedUIToSWMessage } from '../shared/types';
+import type {
+  AutofillMode,
+  MarkReadBatchResponse,
+  PopupStateResponse,
+  ThemeMode,
+  TrustedUIToSWMessage,
+} from '../shared/types';
 
 let activeThemeMode: ThemeMode = bootCachedExtensionTheme();
 watchSystemThemeChange(() => activeThemeMode);
@@ -26,6 +32,10 @@ const btnOptions = document.getElementById('btn-options') as HTMLButtonElement;
 const modeDropdown = document.getElementById('mode-dropdown') as HTMLButtonElement;
 const modeAuto = document.getElementById('mode-auto') as HTMLButtonElement;
 const btnToggleSite = document.getElementById('btn-toggle-site') as HTMLButtonElement;
+const listHeader = document.getElementById('list-header') as HTMLElement;
+const otpCountLabel = document.getElementById('otp-count-label') as HTMLSpanElement;
+const btnMarkAllRead = document.getElementById('btn-mark-all-read') as HTMLButtonElement;
+const btnMarkAllReadLabel = document.getElementById('btn-mark-all-read-label') as HTMLSpanElement;
 const otpList = document.getElementById('otp-list') as HTMLElement;
 const toastEl = document.getElementById('popup-toast') as HTMLDivElement;
 
@@ -33,6 +43,7 @@ let currentState: PopupStateResponse | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let refreshInFlight = false;
 let refreshQueued = false;
+let markAllBusy = false;
 
 function showToast(msg: string): void {
   toastEl.textContent = msg;
@@ -132,6 +143,12 @@ function render(st: PopupStateResponse): void {
   } else {
     btnToggleSite.hidden = true;
   }
+
+  // List header with count + one-click mark-all-read
+  listHeader.hidden = st.otps.length === 0;
+  otpCountLabel.textContent = `待用验证码 (${st.otps.length})`;
+  btnMarkAllRead.disabled = markAllBusy || st.otps.length === 0;
+  btnMarkAllReadLabel.textContent = markAllBusy ? '处理中…' : '一键已读';
 
   // OTP list
   otpList.replaceChildren();
@@ -240,10 +257,22 @@ function render(st: PopupStateResponse): void {
     const btnUsed = document.createElement('button');
     btnUsed.type = 'button';
     btnUsed.className = 'btn btn-sm';
-    btnUsed.textContent = '标记已用';
+    btnUsed.textContent = '标记已读';
+    btnUsed.disabled = markAllBusy;
     btnUsed.addEventListener('click', async () => {
-      await sendToSW({ type: 'UI_MARK_USED', otpId: item.id });
-      await refresh();
+      if (markAllBusy) return;
+      btnUsed.disabled = true;
+      btnUsed.textContent = '处理中…';
+      try {
+        const res = await sendToSW<MarkReadBatchResponse>({ type: 'UI_MARK_USED', otpId: item.id });
+        if (!res?.ok) {
+          showToast(res?.reason === 'auth_required' ? '需要访问密钥, 请先解锁' : '标记已读失败, 请检查服务连接');
+        }
+      } catch {
+        showToast('标记已读失败, 请检查服务连接');
+      } finally {
+        await refresh();
+      }
     });
 
     actions.append(btnCopy, btnFill, btnUsed);
@@ -284,6 +313,35 @@ btnToggleSite.addEventListener('click', async () => {
     disabled: nextDisabled,
   });
   await refresh();
+});
+
+btnMarkAllRead.addEventListener('click', async () => {
+  if (markAllBusy || !currentState || currentState.otps.length === 0) return;
+  const otpIds = currentState.otps.map((o) => o.id);
+  markAllBusy = true;
+  render(currentState);
+  try {
+    const res = await sendToSW<MarkReadBatchResponse>({
+      type: 'UI_MARK_ALL_USED',
+      otpIds,
+    });
+    if (res?.ok) {
+      if (res.markedCount > 0) {
+        showToast(`已将 ${res.markedCount} 条验证码标为已读`);
+      }
+    } else if (res?.reason === 'auth_required') {
+      showToast('需要访问密钥, 请先解锁');
+    } else if (res && res.markedCount > 0) {
+      showToast(`已标记 ${res.markedCount} 条, 有 ${res.failedCount} 条失败`);
+    } else {
+      showToast('批量标记已读失败, 请检查服务连接');
+    }
+  } catch {
+    showToast('批量标记已读失败, 请检查服务连接');
+  } finally {
+    markAllBusy = false;
+    await refresh();
+  }
 });
 
 btnSaveSecret.addEventListener('click', async () => {

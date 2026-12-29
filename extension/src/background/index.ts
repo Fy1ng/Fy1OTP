@@ -12,6 +12,7 @@ import {
   loadSettings,
   saveSettingsWithSecretHygiene,
 } from '../shared/storage';
+import { markOtpsReadBatch, normalizeMarkReadIds, type SingleMarkReadResult } from '../shared/mark-read';
 import { OTPSyncState } from '../shared/sync-state';
 import type {
   ClaimOTPResponse,
@@ -19,6 +20,7 @@ import type {
   ContentToSWMessage,
   DesensitizedCandidate,
   ExtensionSettings,
+  MarkReadBatchResponse,
   OTPEntry,
   PopupStateResponse,
   SWToContentMessage,
@@ -537,6 +539,70 @@ async function fetchRestSnapshotIfDisconnected(notifyPopups = false): Promise<vo
   }
 }
 
+async function markSingleOtpOnServer(otpId: string): Promise<SingleMarkReadResult> {
+  try {
+    const resp = await authedFetch(`/api/v1/otps/${encodeURIComponent(otpId)}/used`, {
+      method: 'POST',
+    });
+    if (resp.status === 404) {
+      return { status: 'not_found' };
+    }
+    if (resp.status === 401 || resp.status === 403) {
+      return { status: 'auth_required' };
+    }
+    if (!resp.ok) {
+      return { status: 'error', reason: `server_error_${resp.status}` };
+    }
+    let usedAt: string | null | undefined;
+    try {
+      const d = (await resp.json()) as { otp?: OTPEntry };
+      usedAt = d.otp?.usedAt;
+    } catch {
+      // tolerate empty 200 payload
+    }
+    return { status: 'ok', usedAt };
+  } catch {
+    return { status: 'error', reason: 'network_error' };
+  }
+}
+
+async function handleMarkOtpsRead(rawIds?: readonly string[]): Promise<MarkReadBatchResponse> {
+  const targetIds =
+    rawIds !== undefined
+      ? normalizeMarkReadIds(rawIds)
+      : syncState.getActiveUnused().map((item) => item.id);
+  const res = await markOtpsReadBatch(targetIds, markSingleOtpOnServer, (id, usedAt) => {
+    syncState.markUsedLocalOptimistic(id, usedAt);
+  });
+  if (res.markedCount > 0) {
+    await refreshBadge();
+    await pushUpdatesToTrackedFrames();
+    notifyOpenPopups();
+  }
+  return res;
+}
+
+async function handleContentMarkOtpsRead(
+  frame: TrackedFrame,
+  rawIds?: readonly string[]
+): Promise<MarkReadBatchResponse> {
+  const settings = await getSettingsCached();
+  if (isHostDisabled(frame.host, settings.disabledHosts)) {
+    return { ok: false, markedCount: 0, failedCount: 0, reason: 'site_disabled' };
+  }
+  const activeUnused = syncState.getActiveUnused();
+  const activeIdSet = new Set(activeUnused.map((entry) => entry.id));
+  const candidateIds =
+    rawIds !== undefined
+      ? normalizeMarkReadIds(rawIds).filter((id) => activeIdSet.has(id))
+      : activeUnused.map((entry) => entry.id);
+  if (candidateIds.length === 0) {
+    await pushUpdatesToTrackedFrames();
+    return { ok: true, markedCount: 0, failedCount: 0 };
+  }
+  return handleMarkOtpsRead(candidateIds);
+}
+
 async function handleContentClaimOTP(
   frame: TrackedFrame,
   otpId: string,
@@ -821,6 +887,8 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
       if (
         rawMsg.type === 'CONTENT_GET_STATE' ||
         rawMsg.type === 'CONTENT_CLAIM_OTP' ||
+        rawMsg.type === 'CONTENT_MARK_READ' ||
+        rawMsg.type === 'CONTENT_MARK_ALL_READ' ||
         rawMsg.type === 'CONTENT_OPEN_OPTIONS'
       ) {
         if (rawMsg.type === 'CONTENT_OPEN_OPTIONS') {
@@ -852,6 +920,18 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
 
         if (rawMsg.type === 'CONTENT_CLAIM_OTP') {
           const res = await handleContentClaimOTP(frame, rawMsg.otpId, rawMsg.mode);
+          sendResponse(res);
+          return;
+        }
+
+        if (rawMsg.type === 'CONTENT_MARK_READ') {
+          const res = await handleContentMarkOtpsRead(frame, [rawMsg.otpId]);
+          sendResponse(res);
+          return;
+        }
+
+        if (rawMsg.type === 'CONTENT_MARK_ALL_READ') {
+          const res = await handleContentMarkOtpsRead(frame, rawMsg.otpIds);
           sendResponse(res);
           return;
         }
@@ -909,16 +989,11 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
           return;
         }
         case 'UI_MARK_USED': {
-          const resp = await authedFetch(`/api/v1/otps/${encodeURIComponent(rawMsg.otpId)}/used`, {
-            method: 'POST',
-          });
-          if (resp.ok) {
-            const d = (await resp.json()) as { otp?: OTPEntry };
-            syncState.markUsedLocalOptimistic(rawMsg.otpId, d.otp?.usedAt);
-            await refreshBadge();
-            await pushUpdatesToTrackedFrames();
-          }
-          sendResponse({ ok: resp.ok });
+          sendResponse(await handleMarkOtpsRead([rawMsg.otpId]));
+          return;
+        }
+        case 'UI_MARK_ALL_USED': {
+          sendResponse(await handleMarkOtpsRead(rawMsg.otpIds));
           return;
         }
         case 'UI_DELETE_OTP': {

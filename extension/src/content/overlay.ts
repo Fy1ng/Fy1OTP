@@ -3,6 +3,8 @@ import { getTargetBoundingRect, type OTPTarget } from './detector';
 
 export interface OverlayCallbacks {
   onSelectCandidate: (otpId: string) => void;
+  onMarkCandidateRead?: (otpId: string) => void;
+  onMarkAllRead?: (otpIds: string[]) => void;
   onOpenOptions: () => void;
   onDismiss: () => void;
 }
@@ -15,6 +17,7 @@ export interface OverlayRenderState {
   dropdownOpen: boolean;
   triggerPosition: TriggerPosition;
   themeMode: ThemeMode;
+  markingRead?: boolean;
 }
 
 const HOST_ATTR = 'data-fy1otp-host';
@@ -152,29 +155,68 @@ const SHADOW_CSS = `
   padding: 6px;
   gap: 2px;
 }
-.cand-btn {
+.cand-row {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
+  gap: 4px;
+  padding: 3px 4px 3px 3px;
   border: 1px solid transparent;
   border-radius: 8px;
+  background: transparent;
+  transition: background-color 100ms, border-color 100ms;
+}
+.cand-row:hover, .cand-row.active {
+  background: var(--surface-hover);
+}
+.cand-row.active {
+  border-color: var(--border-strong);
+}
+.cand-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 4px 6px 7px;
+  border: none;
+  border-radius: 6px;
   background: transparent;
   color: var(--ink);
   text-align: left;
   cursor: pointer;
-  transition: background-color 100ms, border-color 100ms;
 }
-.cand-btn:hover, .cand-btn.active {
-  background: var(--surface-hover);
-}
-.cand-btn.active {
-  border-color: var(--border-strong);
-}
-.cand-btn:focus-visible {
+.cand-main:focus-visible {
   outline: 2px solid var(--accent-strong);
   outline-offset: -2px;
+}
+.cand-read-btn {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 100ms, border-color 100ms, color 100ms;
+}
+.cand-read-btn:hover {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+.cand-read-btn:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 1px;
+}
+.cand-read-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .cand-icon {
   width: 32px;
@@ -320,6 +362,42 @@ const SHADOW_CSS = `
 .status-dot.warn { background: #f59e0b; }
 .status-dot.err { background: #ef4444; }
 
+.footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.footer-read-all-btn {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 120ms, color 120ms, border-color 120ms;
+}
+.footer-read-all-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+.footer-read-all-btn:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+.footer-read-all-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .gear-btn {
   width: 28px;
   height: 28px;
@@ -332,6 +410,7 @@ const SHADOW_CSS = `
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
+  touch-action: manipulation;
   transition: background-color 120ms, color 120ms, border-color 120ms;
 }
 .gear-btn:hover {
@@ -341,6 +420,16 @@ const SHADOW_CSS = `
 .gear-btn:focus-visible {
   outline: 2px solid var(--accent-strong);
   outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trigger-btn,
+  .cand-row,
+  .cand-read-btn,
+  .footer-read-all-btn,
+  .gear-btn {
+    transition: none;
+  }
 }
 
 .toast {
@@ -448,6 +537,44 @@ function svgChannelIcon(channel: string): SVGSVGElement {
     const p = document.createElementNS(ns, 'path');
     p.setAttribute('d', 'm22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7');
     svg.append(r, p);
+  }
+  return svg;
+}
+
+function svgCheck(): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(ns, 'path');
+  p.setAttribute('d', 'M20 6 9 17l-5-5');
+  svg.appendChild(p);
+  return svg;
+}
+
+function svgCheckCheck(): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '13');
+  svg.setAttribute('height', '13');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of ['M18 6 7 17l-5-5', 'm22 10-7.5 7.5L13 16']) {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
   }
   return svg;
 }
@@ -824,6 +951,7 @@ export class OTPOverlay {
     dropdownOpen: false,
     triggerPosition: 'auto',
     themeMode: 'system',
+    markingRead: false,
   };
 
   constructor(callbacks: OverlayCallbacks) {
@@ -1103,11 +1231,14 @@ export class OTPOverlay {
       list.className = 'dropdown-list';
 
       this.state.candidates.forEach((cand, idx) => {
-        const row = document.createElement('button');
-        row.type = 'button';
-        row.className = idx === this.activeIdx ? 'cand-btn active' : 'cand-btn';
+        const row = document.createElement('div');
+        row.className = idx === this.activeIdx ? 'cand-row active' : 'cand-row';
         row.setAttribute('role', 'option');
         row.setAttribute('aria-selected', String(idx === this.activeIdx));
+
+        const mainBtn = document.createElement('button');
+        mainBtn.type = 'button';
+        mainBtn.className = 'cand-main';
 
         const iconWrap = document.createElement('span');
         iconWrap.className = cand.fromSpam
@@ -1171,7 +1302,29 @@ export class OTPOverlay {
 
         sub.append(mask, src, ttl);
         body.append(top, sub);
-        row.append(iconWrap, body);
+        mainBtn.append(iconWrap, body);
+
+        mainBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.callbacks.onSelectCandidate(cand.id);
+        });
+
+        const readBtn = document.createElement('button');
+        readBtn.type = 'button';
+        readBtn.className = 'cand-read-btn';
+        readBtn.title = '标记已读';
+        readBtn.setAttribute('aria-label', `将 ${cand.issuer || '验证码'} 验证码标记已读`);
+        readBtn.disabled = Boolean(this.state.markingRead);
+        readBtn.appendChild(svgCheck());
+        readBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (this.state.markingRead) return;
+          this.callbacks.onMarkCandidateRead?.(cand.id);
+        });
+
+        row.append(mainBtn, readBtn);
 
         row.addEventListener('mouseenter', () => {
           this.activeIdx = idx;
@@ -1179,11 +1332,6 @@ export class OTPOverlay {
             child.classList.toggle('active', ci === idx);
             child.setAttribute('aria-selected', String(ci === idx));
           });
-        });
-        row.addEventListener('click', (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          this.callbacks.onSelectCandidate(cand.id);
         });
         list.appendChild(row);
       });
@@ -1238,6 +1386,31 @@ export class OTPOverlay {
             : 'Fy1OTP · 未连接';
     status.append(sDot, sText);
 
+    const footerActions = document.createElement('div');
+    footerActions.className = 'footer-actions';
+
+    if (this.state.candidates.length > 0) {
+      const readAllBtn = document.createElement('button');
+      readAllBtn.type = 'button';
+      readAllBtn.className = 'footer-read-all-btn';
+      readAllBtn.disabled = Boolean(this.state.markingRead);
+      readAllBtn.title = '将当前列表全部验证码标记为已读';
+      readAllBtn.appendChild(svgCheckCheck());
+      const readAllLabel = document.createElement('span');
+      readAllLabel.textContent = this.state.markingRead ? '处理中…' : '一键已读';
+      readAllBtn.appendChild(readAllLabel);
+      readAllBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (this.state.markingRead) return;
+        const ids = this.state.candidates.map((c) => c.id);
+        if (ids.length > 0) {
+          this.callbacks.onMarkAllRead?.(ids);
+        }
+      });
+      footerActions.appendChild(readAllBtn);
+    }
+
     const gearBtn = document.createElement('button');
     gearBtn.type = 'button';
     gearBtn.className = 'gear-btn';
@@ -1251,7 +1424,8 @@ export class OTPOverlay {
       this.callbacks.onDismiss();
     });
 
-    footer.append(status, gearBtn);
+    footerActions.appendChild(gearBtn);
+    footer.append(status, footerActions);
     this.dropdownEl.appendChild(footer);
   }
 
@@ -1319,7 +1493,7 @@ export class OTPOverlay {
 
     if (this.dropdownEl) {
       this.dropdownEl.style.display = 'flex';
-      const ddW = Math.min(326, vw - 16);
+      const ddW = Math.min(328, vw - 16);
       const ddH = this.dropdownEl.offsetHeight || 160;
       let left = rect.left;
       if (left + ddW > vw - 8) {
