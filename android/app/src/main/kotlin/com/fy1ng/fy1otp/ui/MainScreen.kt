@@ -1,11 +1,7 @@
 package com.fy1ng.fy1otp.ui
 
 import android.Manifest
-import android.annotation.SuppressLint
-import android.content.Intent
-import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -224,24 +220,24 @@ fun MainScreen(
                         }
                     },
                     onRequestIgnoreBattery = {
-                        openBatteryOptimizationPrompt(context)
+                        RomGuide.openBatteryOptimizationSettings(context)
                     },
                     onOpenOemAutostart = {
-                        val direct = com.fy1ng.fy1otp.core.RomGuide.openOemSettingsOrAppDetails(
+                        val direct = RomGuide.openOemSettingsOrAppDetails(
                             context,
                             state.romGuide.autostartTargets,
                         )
                         if (!direct) {
-                            viewModel.showInfoNotice("已打开系统应用详情页, 请按指引开启「允许自启动」")
+                            viewModel.showInfoNotice("已直达 Fy1OTP 应用信息页, 请在「权限 / 耗电管理」中开启自启动")
                         }
                     },
                     onOpenOemBackgroundPower = {
-                        val direct = com.fy1ng.fy1otp.core.RomGuide.openOemSettingsOrAppDetails(
+                        val direct = RomGuide.openOemSettingsOrAppDetails(
                             context,
                             state.romGuide.backgroundPowerTargets,
                         )
                         if (!direct) {
-                            viewModel.showInfoNotice("已打开系统应用详情页, 请在「电量/耗电管理」中设为允许后台高耗电或无限制")
+                            viewModel.showInfoNotice("已直达 Fy1OTP 应用信息页, 请在「电量 / 耗电管理」中选择允许后台高耗电或无限制")
                         }
                     },
                     onToggleAutostartConfirmed = viewModel::setOemAutostartConfirmed,
@@ -263,7 +259,7 @@ fun MainScreen(
                     onDismissRedactionAlert = viewModel::dismissNotificationRedactionAlert,
                     onCopiedNotice = { msg -> viewModel.showInfoNotice(msg) },
                     onOpenAppDetails = {
-                        openAppDetailsSettings(context)
+                        RomGuide.openAppDetailsSettings(context)
                     },
                     onOpenQrScanner = { viewModel.openQrScanner(true) },
                     onGoServerTab = { viewModel.selectTab(NavTab.SERVER) },
@@ -1876,31 +1872,3 @@ private fun fy1TextFieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedLabelColor = LocalFy1OtpPalette.current.inkMuted,
     cursorColor = LocalFy1OtpPalette.current.accentStrong,
 )
-
-@SuppressLint("BatteryLife")
-private fun openBatteryOptimizationPrompt(context: android.content.Context) {
-    try {
-        val intent = Intent(
-            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-            Uri.parse("package:${context.packageName}")
-        )
-        context.startActivity(intent)
-    } catch (_: Exception) {
-        try {
-            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-        } catch (_: Exception) {
-            openAppDetailsSettings(context)
-        }
-    }
-}
-
-private fun openAppDetailsSettings(context: android.content.Context) {
-    try {
-        val intent = Intent(
-            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.fromParts("package", context.packageName, null)
-        )
-        context.startActivity(intent)
-    } catch (_: Exception) {
-    }
-}

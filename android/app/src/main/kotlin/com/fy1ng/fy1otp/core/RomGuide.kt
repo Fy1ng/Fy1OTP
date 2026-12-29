@@ -1,17 +1,40 @@
 package com.fy1ng.fy1otp.core
 
+import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Process
 import android.provider.Settings
 
+/**
+ * Single-app OEM settings deep-link target. Every candidate MUST scope directly to Fy1OTP
+ * (via package extra or action targeting our app) rather than opening a global all-app list.
+ */
 data class OemComponentTarget(
-    val packageName: String,
-    val className: String,
-    val passPackageExtras: Boolean = false,
+    val packageName: String = "",
+    val className: String = "",
+    val action: String? = null,
+    val extraPackageKey: String? = null,
+    val extraLabelKey: String? = null,
+    val addDefaultCategory: Boolean = false,
+)
+
+/**
+ * Pure-Kotlin representation of an outgoing settings Intent so JVM unit tests can assert
+ * exact actions, component names, extras, and AOSP list-highlight arguments directly.
+ */
+data class LaunchIntentSpec(
+    val action: String? = null,
+    val componentPackage: String? = null,
+    val componentClass: String? = null,
+    val dataUri: String? = null,
+    val categories: List<String> = emptyList(),
+    val stringExtras: Map<String, String> = emptyMap(),
+    val highlightKey: String? = null,
 )
 
 data class RomTroubleshootingGuide(
@@ -25,10 +48,14 @@ data class RomTroubleshootingGuide(
 )
 
 /**
- * Device-aware background keep-alive (including OEM deep-link candidates + Recents task locking)
+ * Device-aware background keep-alive (zero-scroll per-app OEM deep links, App Details direct
+ * landing, AOSP Settings highlight extras on list fallbacks, and Recents task locking)
  * and SMS broadcast troubleshooting guidance for Android 13+ Restricted Settings and OEM protections.
  */
 object RomGuide {
+
+    const val EXTRA_SETTINGS_FRAGMENT_ARG_KEY = ":settings:fragment_args_key"
+    const val EXTRA_SETTINGS_SHOW_FRAGMENT_ARGS = ":settings:show_fragment_args"
 
     fun detectForCurrentDevice(
         manufacturer: String = Build.MANUFACTURER.orEmpty(),
@@ -48,14 +75,33 @@ object RomGuide {
             tag.contains("xiaomi") || tag.contains("redmi") || tag.contains("poco") -> {
                 RomTroubleshootingGuide(
                     brandTitle = "小米 / Redmi (HyperOS · MIUI)",
-                    autostartHint = "在自启动管理中为 Fy1OTP 开启「允许自启动」.",
-                    backgroundPowerHint = "在「应用详情 -> 省电策略」选择「无限制」.",
+                    autostartHint = "直达 Fy1OTP 权限/应用详情页, 开启「自启动」即可 (无需在应用总表翻找).",
+                    backgroundPowerHint = "直达 Fy1OTP 省电策略页 (或应用详情 -> 省电策略), 选择「无限制」.",
                     recentsLockHint = "上滑进入多任务(最近任务)界面, 长按 Fy1OTP 卡片点击「锁形图标」加锁.",
                     autostartTargets = listOf(
-                        OemComponentTarget("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+                        OemComponentTarget(
+                            action = "miui.intent.action.APP_PERM_EDITOR",
+                            extraPackageKey = "extra_pkgname",
+                            addDefaultCategory = true,
+                        ),
+                        OemComponentTarget(
+                            packageName = "com.miui.securitycenter",
+                            className = "com.miui.permcenter.permissions.PermissionsEditorActivity",
+                            extraPackageKey = "extra_pkgname",
+                        ),
+                        OemComponentTarget(
+                            packageName = "com.miui.securitycenter",
+                            className = "com.miui.appmanager.ApplicationsDetailsActivity",
+                            extraPackageKey = "package_name",
+                        ),
                     ),
                     backgroundPowerTargets = listOf(
-                        OemComponentTarget("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity", passPackageExtras = true),
+                        OemComponentTarget(
+                            packageName = "com.miui.powerkeeper",
+                            className = "com.miui.powerkeeper.ui.HiddenAppsConfigActivity",
+                            extraPackageKey = "package_name",
+                            extraLabelKey = "package_label",
+                        ),
                     ),
                     smsTips = listOf(
                         "若部分验证码收不到且未出现在动态中: 进入系统「应用详情 -> 权限管理」, 额外允许「通知类短信」权限.",
@@ -67,19 +113,29 @@ object RomGuide {
             tag.contains("vivo") || tag.contains("iqoo") -> {
                 RomTroubleshootingGuide(
                     brandTitle = "vivo / iQOO (OriginOS)",
-                    autostartHint = "在自启动管理(或应用详情 -> 权限 -> 自启动)中开启「允许自启动」.",
-                    backgroundPowerHint = "在「应用详情 -> 电量」或「设置 -> 电池 -> 后台高耗电」中开启「允许后台高耗电」.",
+                    autostartHint = "直达 Fy1OTP 权限/应用信息页, 点「权限 -> 自启动」开启即可 (无需在应用总表翻找).",
+                    backgroundPowerHint = "直达 Fy1OTP 应用信息页, 点「电量 / 耗电管理」选择「允许后台高耗电」即可 (无需在总表翻找).",
                     recentsLockHint = "上滑悬停进入多任务(最近任务)界面, 下拉 Fy1OTP 卡片(或点右上角菜单选「锁定」)完成加锁.",
                     autostartTargets = listOf(
-                        OemComponentTarget("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
-                        OemComponentTarget("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"),
-                        OemComponentTarget("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+                        OemComponentTarget(
+                            packageName = "com.vivo.permissionmanager",
+                            className = "com.vivo.permissionmanager.activity.SoftPermissionDetailActivity",
+                            action = "secure.intent.action.softPermissionDetail",
+                            extraPackageKey = "packagename",
+                        ),
+                        OemComponentTarget(
+                            action = "secure.intent.action.softPermissionDetail",
+                            extraPackageKey = "packagename",
+                        ),
+                        OemComponentTarget(
+                            packageName = "com.iqoo.secure",
+                            className = "com.iqoo.secure.safeguard.SoftPermissionDetailActivity",
+                            extraPackageKey = "packagename",
+                        ),
                     ),
-                    backgroundPowerTargets = listOf(
-                        OemComponentTarget("com.vivo.abe", "com.vivo.applicationbehaviorengine.ui.ExcessivePowerManagerActivity"),
-                        OemComponentTarget("com.iqoo.powersaving", "com.iqoo.powersaving.PowerSavingManagerActivity"),
-                        OemComponentTarget("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"),
-                    ),
+                    // vivo OriginOS exposes per-app battery control inside Fy1OTP's own App Details page
+                    // without scrolling through the global ExcessivePowerManagerActivity list.
+                    backgroundPowerTargets = emptyList(),
                     smsTips = listOf(
                         "如需走零通知权限的标准短信广播: 打开系统「信息 -> 设置」, 关闭「智慧信息服务」「免费网络信息」「隐私保护 -> 验证码安全保护 / 财务信息保护」及「5G 消息」.",
                         "如需保留「智慧信息服务」卡片短信或 5G 消息: 可开启下方「系统信息通知兜底」开关并授予通知使用权.",
@@ -90,18 +146,11 @@ object RomGuide {
             tag.contains("oppo") || tag.contains("oneplus") || tag.contains("realme") -> {
                 RomTroubleshootingGuide(
                     brandTitle = "OPPO / 一加 / 真我 (ColorOS)",
-                    autostartHint = "在自启动管理(或应用详情 -> 耗电管理)中开启「允许应用自启动」.",
-                    backgroundPowerHint = "在「应用详情 -> 耗电管理」中开启「允许完全后台行为」.",
+                    autostartHint = "直达 Fy1OTP 应用信息页, 点「耗电管理」开启「允许应用自启动」即可 (无需在总表翻找).",
+                    backgroundPowerHint = "直达 Fy1OTP 应用信息页, 点「耗电管理」开启「允许完全后台行为」即可 (无需在总表翻找).",
                     recentsLockHint = "进入多任务(最近任务)界面, 点击 Fy1OTP 卡片右上角菜单选择「锁定」加锁.",
-                    autostartTargets = listOf(
-                        OemComponentTarget("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
-                        OemComponentTarget("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"),
-                        OemComponentTarget("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"),
-                    ),
-                    backgroundPowerTargets = listOf(
-                        OemComponentTarget("com.oplus.battery", "com.oplus.powermanager.fuelgaue.PowerUsageModelActivity"),
-                        OemComponentTarget("com.coloros.oppoguardelf", "com.coloros.powermanager.fuelgaue.PowerUsageModelActivity"),
-                    ),
+                    autostartTargets = emptyList(),
+                    backgroundPowerTargets = emptyList(),
                     smsTips = listOf(
                         "若部分验证码收不到且未出现在动态中: 打开系统「信息 -> 右上角菜单 -> 设置 -> 隐私保护」, 关闭「验证码安全保护」开关.",
                         rcsTip,
@@ -111,17 +160,11 @@ object RomGuide {
             tag.contains("huawei") || tag.contains("honor") -> {
                 RomTroubleshootingGuide(
                     brandTitle = "华为 / 荣耀 (MagicOS · 鸿蒙)",
-                    autostartHint = "在「应用启动管理」中关闭自动管理, 手动开启「允许自启动」.",
-                    backgroundPowerHint = "在「应用启动管理」中勾选「允许后台活动」与「允许关联启动」.",
+                    autostartHint = "直达 Fy1OTP 应用信息页, 点「耗电详情 -> 应用启动管理」, 关闭自动管理并开启「允许自启动」.",
+                    backgroundPowerHint = "直达 Fy1OTP 应用信息页, 点「耗电详情 -> 应用启动管理」, 勾选「允许后台活动」与「允许关联启动」.",
                     recentsLockHint = "进入多任务(最近任务)界面, 下拉 Fy1OTP 卡片出现锁形图标即完成后台加锁.",
-                    autostartTargets = listOf(
-                        OemComponentTarget("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
-                        OemComponentTarget("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"),
-                    ),
-                    backgroundPowerTargets = listOf(
-                        OemComponentTarget("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
-                        OemComponentTarget("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"),
-                    ),
+                    autostartTargets = emptyList(),
+                    backgroundPowerTargets = emptyList(),
                     smsTips = listOf(
                         "若部分验证码收不到且未出现在动态中: 打开系统「信息 -> 更多 -> 设置 -> 高级」, 关闭「验证码安全保护」开关.",
                         rcsTip,
@@ -131,8 +174,8 @@ object RomGuide {
             else -> {
                 RomTroubleshootingGuide(
                     brandTitle = "通用 Android 系统",
-                    autostartHint = "若系统带有应用自启动管理, 请为 Fy1OTP 开启后台自启动.",
-                    backgroundPowerHint = "在「应用详情 -> 电池」中选择「不受限制」以防息屏后服务挂起.",
+                    autostartHint = "直达 Fy1OTP 应用信息页; 若系统带有自启动开关, 请开启后台自启动.",
+                    backgroundPowerHint = "直达 Fy1OTP 应用信息页, 点「电池」选择「不受限制」以防息屏后服务挂起.",
                     recentsLockHint = "进入多任务(最近任务)界面锁定/固定 Fy1OTP 应用卡片, 避免一键清理结束进程.",
                     smsTips = listOf(rcsTip),
                 )
@@ -146,46 +189,158 @@ object RomGuide {
         return guide.copy(smsTips = combinedSmsTips)
     }
 
+    fun buildOemTargetIntentSpec(
+        target: OemComponentTarget,
+        packageName: String,
+        appLabel: String = "Fy1OTP",
+    ): LaunchIntentSpec {
+        val extras = buildMap {
+            target.extraPackageKey?.takeIf { it.isNotBlank() }?.let { put(it, packageName) }
+            target.extraLabelKey?.takeIf { it.isNotBlank() }?.let { put(it, appLabel) }
+        }
+        return LaunchIntentSpec(
+            action = target.action?.takeIf { it.isNotBlank() },
+            componentPackage = target.packageName.takeIf { it.isNotBlank() },
+            componentClass = target.className.takeIf { it.isNotBlank() },
+            categories = if (target.addDefaultCategory) listOf(Intent.CATEGORY_DEFAULT) else emptyList(),
+            stringExtras = extras,
+        )
+    }
+
+    fun buildAppDetailsIntentSpec(packageName: String): LaunchIntentSpec {
+        return LaunchIntentSpec(
+            action = Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            dataUri = "package:$packageName",
+        )
+    }
+
+    fun buildNotificationListenerIntentSpecs(
+        packageName: String,
+        listenerClassName: String,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+    ): List<LaunchIntentSpec> {
+        val flattenedComponent = "$packageName/$listenerClassName"
+        return buildList {
+            if (sdkInt >= Build.VERSION_CODES.R) {
+                add(
+                    LaunchIntentSpec(
+                        action = Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS,
+                        stringExtras = mapOf(
+                            Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME to flattenedComponent,
+                        ),
+                        highlightKey = flattenedComponent,
+                    )
+                )
+            }
+            add(
+                LaunchIntentSpec(
+                    action = Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS,
+                    highlightKey = flattenedComponent,
+                )
+            )
+            add(
+                LaunchIntentSpec(
+                    action = Settings.ACTION_APP_NOTIFICATION_SETTINGS,
+                    stringExtras = mapOf(Settings.EXTRA_APP_PACKAGE to packageName),
+                )
+            )
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    fun buildBatteryOptimizationIntentSpecs(packageName: String): List<LaunchIntentSpec> {
+        return listOf(
+            LaunchIntentSpec(
+                action = Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                dataUri = "package:$packageName",
+            ),
+            LaunchIntentSpec(
+                action = Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                highlightKey = packageName,
+            ),
+            buildAppDetailsIntentSpec(packageName),
+        )
+    }
+
+    internal fun tryLaunchSpecs(
+        specs: List<LaunchIntentSpec>,
+        launcher: (LaunchIntentSpec) -> Unit,
+    ): Boolean {
+        for (spec in specs) {
+            try {
+                launcher(spec)
+                return true
+            } catch (_: Exception) {
+                // Component not exported, blocked on this ROM, or action unavailable; try next candidate.
+            }
+        }
+        return false
+    }
+
+    private fun toAndroidIntent(spec: LaunchIntentSpec): Intent {
+        return Intent().apply {
+            spec.action?.let { action = it }
+            if (!spec.componentPackage.isNullOrBlank() && !spec.componentClass.isNullOrBlank()) {
+                component = ComponentName(spec.componentPackage, spec.componentClass)
+            }
+            spec.dataUri?.let { raw ->
+                data = if (raw.startsWith("package:")) {
+                    Uri.fromParts("package", raw.removePrefix("package:"), null)
+                } else {
+                    Uri.parse(raw)
+                }
+            }
+            for (category in spec.categories) {
+                addCategory(category)
+            }
+            for ((k, v) in spec.stringExtras) {
+                putExtra(k, v)
+            }
+            spec.highlightKey?.takeIf { it.isNotBlank() }?.let { key ->
+                putExtra(EXTRA_SETTINGS_FRAGMENT_ARG_KEY, key)
+                putExtra(
+                    EXTRA_SETTINGS_SHOW_FRAGMENT_ARGS,
+                    Bundle().apply { putString(EXTRA_SETTINGS_FRAGMENT_ARG_KEY, key) },
+                )
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
     /**
-     * Attempts to launch the first resolvable OEM settings screen, falling back safely to
-     * Android's standard App Details page if the ROM restricts direct component launch.
-     * Returns true when a dedicated OEM page opened directly, false when App Details fallback was used.
+     * Attempts to launch the first per-app OEM settings screen directly via startActivity()
+     * (avoiding PackageManager.resolveActivity false-negatives under targetSdk 35 package visibility),
+     * falling back straight to Fy1OTP's own App Details page instead of any global all-app list.
+     * Returns true when a dedicated OEM per-app page opened directly, false when App Details opened.
      */
     fun openOemSettingsOrAppDetails(
         context: Context,
         targets: List<OemComponentTarget>,
     ): Boolean {
-        val pm = context.packageManager
-        for (target in targets) {
-            try {
-                val intent = Intent().apply {
-                    component = ComponentName(target.packageName, target.className)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    if (target.passPackageExtras) {
-                        putExtra("package_name", context.packageName)
-                        putExtra("package_label", "Fy1OTP")
-                    }
-                }
-                if (pm.resolveActivity(intent, 0) != null) {
-                    context.startActivity(intent)
-                    return true
-                }
-            } catch (_: Exception) {
-                // Component not exported or blocked on this ROM version; try next candidate.
-            }
+        val oemSpecs = targets.map { buildOemTargetIntentSpec(it, context.packageName) }
+        val openedDirect = tryLaunchSpecs(oemSpecs) { spec ->
+            context.startActivity(toAndroidIntent(spec))
+        }
+        if (openedDirect) {
+            return true
         }
 
-        try {
-            val fallback = Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.fromParts("package", context.packageName, null)
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(fallback)
-        } catch (_: Exception) {
-        }
+        openAppDetailsSettings(context)
         return false
+    }
+
+    fun openAppDetailsSettings(context: Context): Boolean {
+        return tryLaunchSpecs(listOf(buildAppDetailsIntentSpec(context.packageName))) { spec ->
+            context.startActivity(toAndroidIntent(spec))
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    fun openBatteryOptimizationSettings(context: Context): Boolean {
+        val specs = buildBatteryOptimizationIntentSpecs(context.packageName)
+        return tryLaunchSpecs(specs) { spec ->
+            context.startActivity(toAndroidIntent(spec))
+        }
     }
 
     /**
@@ -210,35 +365,15 @@ object RomGuide {
     }
 
     fun openNotificationListenerSettings(context: Context): Boolean {
-        val candidates = buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                add(
-                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).apply {
-                        putExtra(
-                            Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
-                            com.fy1ng.fy1otp.service.SmsNotificationListenerService
-                                .componentName(context)
-                                .flattenToString(),
-                        )
-                    }
-                )
-            }
-            add(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            add(
-                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                }
-            )
+        val listenerClassName =
+            com.fy1ng.fy1otp.service.SmsNotificationListenerService::class.java.name
+        val specs = buildNotificationListenerIntentSpecs(
+            packageName = context.packageName,
+            listenerClassName = listenerClassName,
+        )
+        return tryLaunchSpecs(specs) { spec ->
+            context.startActivity(toAndroidIntent(spec))
         }
-        for (intent in candidates) {
-            try {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
-                return true
-            } catch (_: Exception) {
-            }
-        }
-        return false
     }
 
     /**
@@ -246,28 +381,19 @@ object RomGuide {
      * falling back cleanly to Notification Listener or App Notification settings if OEM ROM removed it.
      */
     fun openEnhancedNotificationsOrSettings(context: Context): Boolean {
-        val directTargets = listOf(
-            Intent("android.settings.NOTIFICATION_ASSISTANT_SETTINGS"),
-            Intent().setComponent(
-                ComponentName(
-                    "com.android.settings",
-                    "com.android.settings.Settings\$NotificationAssistantSettingsActivity",
-                )
+        val directSpecs = listOf(
+            LaunchIntentSpec(action = "android.settings.NOTIFICATION_ASSISTANT_SETTINGS"),
+            LaunchIntentSpec(
+                componentPackage = "com.android.settings",
+                componentClass = "com.android.settings.Settings\$NotificationAssistantSettingsActivity",
             ),
-            Intent().setComponent(
-                ComponentName(
-                    "com.android.settings",
-                    "com.android.settings.notification.ConfigureNotificationSettings",
-                )
+            LaunchIntentSpec(
+                componentPackage = "com.android.settings",
+                componentClass = "com.android.settings.notification.ConfigureNotificationSettings",
             ),
         )
-        for (intent in directTargets) {
-            try {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
-                return true
-            } catch (_: Exception) {
-            }
+        if (tryLaunchSpecs(directSpecs) { spec -> context.startActivity(toAndroidIntent(spec)) }) {
+            return true
         }
         openNotificationListenerSettings(context)
         return false
