@@ -131,11 +131,27 @@ func main() {
 			Height:           700,
 			MinWidth:         780,
 			MinHeight:        540,
+			Frameless:        true,
 			BackgroundColour: application.NewRGB(243, 245, 248),
 			Windows: application.WindowsWindow{
-				Theme: application.Light,
+				Theme:                             application.Light,
+				DisableFramelessWindowDecorations: false,
+				NonClientRegionSupport:            true,
+				WebView2CompositionHosting:        true,
 			},
 			URL: ctrl.BridgeURL(),
+		})
+		pushMaxState := func(maximized bool) {
+			w.ExecJS(fmt.Sprintf("window.dispatchEvent(new CustomEvent('fy1otp:window-state',{detail:{maximized:%t}}));", maximized))
+		}
+		w.OnWindowEvent(events.Common.WindowMaximise, func(e *application.WindowEvent) {
+			pushMaxState(true)
+		})
+		w.OnWindowEvent(events.Common.WindowUnMaximise, func(e *application.WindowEvent) {
+			pushMaxState(false)
+		})
+		w.OnWindowEvent(events.Common.WindowRestore, func(e *application.WindowEvent) {
+			pushMaxState(w.IsMaximised())
 		})
 		// Allow destroying window on close to release WebView memory while staying resident in tray.
 		w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
@@ -181,6 +197,48 @@ func main() {
 		},
 	})
 	ctrl.SetOpenURLHandler(app.Browser.OpenURL)
+	ctrl.SetWindowControls(desktop.WindowControls{
+		Title: winTitle,
+		Minimize: func() {
+			winMu.Lock()
+			w := mainWindow
+			winMu.Unlock()
+			if w != nil {
+				w.Minimise()
+			}
+		},
+		ToggleMaximize: func() bool {
+			winMu.Lock()
+			w := mainWindow
+			winMu.Unlock()
+			if w == nil {
+				return false
+			}
+			if w.IsMaximised() {
+				w.UnMaximise()
+				return false
+			}
+			w.Maximise()
+			return true
+		},
+		IsMaximized: func() bool {
+			winMu.Lock()
+			w := mainWindow
+			winMu.Unlock()
+			if w == nil {
+				return false
+			}
+			return w.IsMaximised()
+		},
+		Close: func() {
+			winMu.Lock()
+			w := mainWindow
+			winMu.Unlock()
+			if w != nil {
+				w.Close()
+			}
+		},
+	})
 
 	t := app.SystemTray.New()
 	trayMu.Lock()

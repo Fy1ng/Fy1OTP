@@ -22,7 +22,9 @@ import { BrandLogo } from './components/BrandLogo';
 import { CustomScrollArea } from './components/CustomScrollArea';
 import { CustomSelect } from './components/CustomSelect';
 import { EmailAccountModal, type AccountFormPayload } from './components/EmailAccountModal';
+import { extractCustomWindowBadge, useNonClientRegions } from './components/nonClientRegions';
 import { ProviderLogo } from './components/ProviderLogos';
+import { WindowControls } from './components/WindowControls';
 import type {
   AccountStatus,
   DesktopBootstrap,
@@ -90,6 +92,7 @@ function deviceStatusMeta(
 export function App() {
   const [tab, setTab] = useState<Tab>('otps');
   const [bootstrap, setBootstrap] = useState<DesktopBootstrap | null>(null);
+  const [windowMaximized, setWindowMaximized] = useState(false);
   const [connState, setConnState] = useState<ConnState>('connecting');
   const [connError, setConnError] = useState<string>('');
   const [notice, setNotice] = useState<{ kind: 'info' | 'success' | 'error'; text: string } | null>(null);
@@ -245,6 +248,44 @@ export function App() {
     return () => window.clearInterval(id);
   }, []);
 
+  // Sync host desktop window maximize/restore events (double-click, Aero Snap, Win11 Snap Layouts).
+  useEffect(() => {
+    const onWinState = (e: Event) => {
+      const detail = (e as CustomEvent<{ maximized?: boolean }>).detail;
+      if (typeof detail?.maximized === 'boolean') {
+        setWindowMaximized(detail.maximized);
+      }
+    };
+    window.addEventListener('fy1otp:window-state', onWinState);
+    return () => window.removeEventListener('fy1otp:window-state', onWinState);
+  }, []);
+
+  const hasCustomTitleBar = Boolean(bootstrap?.customTitleBar);
+  const customWindowBadge = useMemo(
+    () => extractCustomWindowBadge(bootstrap?.windowTitle),
+    [bootstrap?.windowTitle]
+  );
+
+  useNonClientRegions(
+    hasCustomTitleBar,
+    `${connState}:${tab}:${accountModalOpen ? 1 : 0}:${oauthAccount ? 1 : 0}:${windowMaximized ? 1 : 0}`
+  );
+
+  const handleWindowMinimize = useCallback(() => {
+    void api.minimizeDesktopWindow().catch(() => {});
+  }, []);
+
+  const handleWindowToggleMaximize = useCallback(() => {
+    void api
+      .toggleMaximizeDesktopWindow()
+      .then((res) => setWindowMaximized(Boolean(res.maximized)))
+      .catch(() => {});
+  }, []);
+
+  const handleWindowClose = useCallback(() => {
+    void api.closeDesktopWindow().catch(() => {});
+  }, []);
+
   // Escape closes active modal unless already handled by an open popover/dropdown.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -267,6 +308,9 @@ export function App() {
       if (boot) {
         bootSnap = boot;
         setBootstrap(boot);
+        if (typeof boot.windowMaximized === 'boolean') {
+          setWindowMaximized(boot.windowMaximized);
+        }
         setDesktopForm({
           mode: boot.prefs.mode,
           remoteUrl: boot.prefs.remoteUrl,
@@ -1115,6 +1159,27 @@ export function App() {
   if (connState === 'auth_required') {
     return (
       <div className="auth-gate">
+        {hasCustomTitleBar && (
+          <div className="auth-titlebar">
+            <div
+              className="topbar-drag-zone is-draggable"
+              data-nc-region="caption"
+              onDoubleClick={handleWindowToggleMaximize}
+            >
+              {customWindowBadge && (
+                <span className="win-test-badge" title={bootstrap?.windowTitle}>
+                  {customWindowBadge}
+                </span>
+              )}
+            </div>
+            <WindowControls
+              maximized={windowMaximized}
+              onMinimize={handleWindowMinimize}
+              onToggleMaximize={handleWindowToggleMaximize}
+              onClose={handleWindowClose}
+            />
+          </div>
+        )}
         <form className="auth-card" onSubmit={handleUnlock}>
           <div className="auth-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -1157,10 +1222,16 @@ export function App() {
         : '连接已断开 (自动重连中)';
   const wsDotClass = connState === 'connected' ? 'ok' : connState === 'connecting' ? 'warn' : 'err';
 
+  const hasTopbarActions = tab === 'otps' || tab === 'accounts';
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand-block">
+        <div
+          className={`brand-block ${hasCustomTitleBar ? 'is-draggable' : ''}`}
+          data-nc-region={hasCustomTitleBar ? 'caption' : undefined}
+          onDoubleClick={hasCustomTitleBar ? handleWindowToggleMaximize : undefined}
+        >
           <BrandLogo size={32} />
           <div className="brand-copy">
             <h1 className="brand-title" translate="no">
@@ -1230,32 +1301,56 @@ export function App() {
       </aside>
 
       <div className="main-area">
-        <header className="topbar">
-          <h2 className="page-title">
-            {tab === 'otps' && '实时验证码'}
-            {tab === 'accounts' && '多邮箱监听'}
-            {tab === 'pairing' && '手机配对'}
-            {tab === 'settings' && '系统设置与运行模式'}
-          </h2>
-          <div className="topbar-actions">
-            {tab === 'otps' && (
-              <button
-                type="button"
-                className="btn"
-                onClick={handleClearOTPs}
-                disabled={otps.length === 0}
-              >
-                <Trash2 size={14} aria-hidden="true" />
-                <span>清空</span>
-              </button>
-            )}
-            {tab === 'accounts' && (
-              <button type="button" className="btn btn-primary" onClick={openNewAccountModal}>
-                <Plus size={15} aria-hidden="true" />
-                <span>添加邮箱</span>
-              </button>
+        <header className={`topbar ${hasCustomTitleBar ? 'topbar-frameless' : ''}`}>
+          <div
+            className={`topbar-drag-zone ${hasCustomTitleBar ? 'is-draggable' : ''}`}
+            data-nc-region={hasCustomTitleBar ? 'caption' : undefined}
+            onDoubleClick={hasCustomTitleBar ? handleWindowToggleMaximize : undefined}
+          >
+            <h2 className="page-title">
+              {tab === 'otps' && '实时验证码'}
+              {tab === 'accounts' && '多邮箱监听'}
+              {tab === 'pairing' && '手机配对'}
+              {tab === 'settings' && '系统设置与运行模式'}
+            </h2>
+            {customWindowBadge && (
+              <span className="win-test-badge" title={bootstrap?.windowTitle}>
+                {customWindowBadge}
+              </span>
             )}
           </div>
+          {hasTopbarActions && (
+            <div className="topbar-actions">
+              {tab === 'otps' && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={handleClearOTPs}
+                  disabled={otps.length === 0}
+                >
+                  <Trash2 size={14} aria-hidden="true" />
+                  <span>清空</span>
+                </button>
+              )}
+              {tab === 'accounts' && (
+                <button type="button" className="btn btn-primary" onClick={openNewAccountModal}>
+                  <Plus size={15} aria-hidden="true" />
+                  <span>添加邮箱</span>
+                </button>
+              )}
+            </div>
+          )}
+          {hasCustomTitleBar && (
+            <>
+              {hasTopbarActions && <span className="win-controls-divider" aria-hidden="true" />}
+              <WindowControls
+                maximized={windowMaximized}
+                onMinimize={handleWindowMinimize}
+                onToggleMaximize={handleWindowToggleMaximize}
+                onClose={handleWindowClose}
+              />
+            </>
+          )}
         </header>
 
         <CustomScrollArea as="main" className="content-host" contentClassName="content" resetScrollKey={tab}>

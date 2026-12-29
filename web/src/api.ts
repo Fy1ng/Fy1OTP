@@ -154,6 +154,24 @@ export const api = {
     });
   },
 
+  minimizeDesktopWindow() {
+    return req<{ ok: boolean }>('/_desktop/window/minimize', {
+      method: 'POST',
+    });
+  },
+
+  toggleMaximizeDesktopWindow() {
+    return req<{ maximized: boolean }>('/_desktop/window/toggle-maximize', {
+      method: 'POST',
+    });
+  },
+
+  closeDesktopWindow() {
+    return req<{ ok: boolean }>('/_desktop/window/close', {
+      method: 'POST',
+    });
+  },
+
   health() {
     return req<{ service?: string; status: string; version: string; authRequired: boolean }>('/api/v1/health');
   },

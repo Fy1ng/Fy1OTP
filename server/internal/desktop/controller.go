@@ -33,6 +33,15 @@ type ControllerOptions struct {
 	ElevateFirewall             func(tcpPort int) (FirewallStatus, error)
 }
 
+// WindowControls exposes host desktop window actions (frameless custom titlebar) to the loopback bridge.
+type WindowControls struct {
+	Title          string
+	Minimize       func()
+	ToggleMaximize func() bool
+	IsMaximized    func() bool
+	Close          func()
+}
+
 // Controller coordinates desktop Local vs Remote mode lifecycle and serves the
 // loopback-only UI bridge so WebView JS never sees raw remoteToken or hits CORS issues.
 type Controller struct {
@@ -42,6 +51,7 @@ type Controller struct {
 	lanScanner *discovery.CoalescedScanner
 	onNewOTP   func(otp.Entry)
 	openURL    func(string) error
+	winCtrl    WindowControls
 	opts       ControllerOptions
 
 	modeMu        sync.Mutex // serializes mode/target transitions, start/stop, and listener hot-rebind commits
@@ -124,6 +134,13 @@ func NewControllerWithOptions(dataDir string, webFS fs.FS, onNewOTP func(otp.Ent
 func (c *Controller) SetOpenURLHandler(fn func(string) error) {
 	c.mu.Lock()
 	c.openURL = fn
+	c.mu.Unlock()
+}
+
+// SetWindowControls registers host desktop window actions for the custom frameless titlebar.
+func (c *Controller) SetWindowControls(wc WindowControls) {
+	c.mu.Lock()
+	c.winCtrl = wc
 	c.mu.Unlock()
 }
 
@@ -666,10 +683,64 @@ func (c *Controller) bridgeHandler() http.Handler {
 	mux.HandleFunc("POST /_desktop/open-url", c.handleOpenURL)
 	mux.HandleFunc("POST /_desktop/discover", c.handleDiscoverLAN)
 	mux.HandleFunc("POST /_desktop/ensure-firewall", c.handleEnsureFirewall)
+	mux.HandleFunc("POST /_desktop/window/minimize", c.handleWindowMinimize)
+	mux.HandleFunc("POST /_desktop/window/toggle-maximize", c.handleWindowToggleMaximize)
+	mux.HandleFunc("POST /_desktop/window/close", c.handleWindowClose)
 	mux.HandleFunc("/api/", c.handleProxyOrLocal)
 	mux.HandleFunc("/ws", c.handleWSProxyOrLocal)
 	mux.Handle("/", c.staticUIHandler())
 	return mux
+}
+
+func (c *Controller) handleWindowMinimize(w http.ResponseWriter, r *http.Request) {
+	if !verifyDirectLoopbackBridgeCaller(r) {
+		writeBridgeErr(w, http.StatusForbidden, "window controls require direct loopback access")
+		return
+	}
+	c.mu.Lock()
+	fn := c.winCtrl.Minimize
+	c.mu.Unlock()
+	if fn == nil {
+		writeBridgeErr(w, http.StatusNotImplemented, "window controls unavailable")
+		return
+	}
+	fn()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+}
+
+func (c *Controller) handleWindowToggleMaximize(w http.ResponseWriter, r *http.Request) {
+	if !verifyDirectLoopbackBridgeCaller(r) {
+		writeBridgeErr(w, http.StatusForbidden, "window controls require direct loopback access")
+		return
+	}
+	c.mu.Lock()
+	fn := c.winCtrl.ToggleMaximize
+	c.mu.Unlock()
+	if fn == nil {
+		writeBridgeErr(w, http.StatusNotImplemented, "window controls unavailable")
+		return
+	}
+	maximized := fn()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"maximized": maximized})
+}
+
+func (c *Controller) handleWindowClose(w http.ResponseWriter, r *http.Request) {
+	if !verifyDirectLoopbackBridgeCaller(r) {
+		writeBridgeErr(w, http.StatusForbidden, "window controls require direct loopback access")
+		return
+	}
+	c.mu.Lock()
+	fn := c.winCtrl.Close
+	c.mu.Unlock()
+	if fn == nil {
+		writeBridgeErr(w, http.StatusNotImplemented, "window controls unavailable")
+		return
+	}
+	fn()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }
 
 func verifyDirectLoopbackBridgeCaller(r *http.Request) bool {
@@ -831,18 +902,32 @@ func (c *Controller) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	localErr := c.localErr
 	fwState := c.firewallState
 	fwErr := c.firewallErr
+	winCtrl := c.winCtrl
 	c.mu.Unlock()
+
+	winTitle := strings.TrimSpace(winCtrl.Title)
+	if winTitle == "" {
+		winTitle = "Fy1OTP"
+	}
+	winMaximized := false
+	if winCtrl.IsMaximized != nil {
+		winMaximized = winCtrl.IsMaximized()
+	}
+	customTitleBar := winCtrl.Minimize != nil && winCtrl.ToggleMaximize != nil && winCtrl.Close != nil
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"isDesktop":      true,
-		"version":        api.AppVersion,
-		"prefs":          prefs.Public(),
-		"localListen":    localListen,
-		"localError":     localErr,
-		"firewallStatus": fwState,
-		"firewallError":  fwErr,
+		"isDesktop":       true,
+		"version":         api.AppVersion,
+		"prefs":           prefs.Public(),
+		"localListen":     localListen,
+		"localError":      localErr,
+		"firewallStatus":  fwState,
+		"firewallError":   fwErr,
+		"customTitleBar":  customTitleBar,
+		"windowTitle":     winTitle,
+		"windowMaximized": winMaximized,
 	})
 }
 

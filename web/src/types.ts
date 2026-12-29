@@ -104,6 +104,9 @@ export interface DesktopBootstrap {
   localError: string;
   firewallStatus?: FirewallStatus;
   firewallError?: string;
+  customTitleBar?: boolean;
+  windowTitle?: string;
+  windowMaximized?: boolean;
 }
 
 export interface DiscoveredLANServer {

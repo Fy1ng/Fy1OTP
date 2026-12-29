@@ -99,8 +99,8 @@ a:focus-visible {
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  padding: 18px 12px 14px;
-  gap: 16px;
+  padding: 12px 12px 14px;
+  gap: 14px;
   min-width: 0;
 }
 
@@ -108,8 +108,14 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 11px;
-  padding: 4px 10px;
+  padding: 6px 10px;
   min-width: 0;
+}
+
+.is-draggable {
+  app-region: drag;
+  -webkit-app-region: drag;
+  user-select: none;
 }
 
 .brand-copy {
@@ -238,12 +244,27 @@ a:focus-visible {
 .topbar {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  padding: 14px 24px;
+  height: 56px;
+  padding: 0 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   flex-shrink: 0;
+}
+
+.topbar.topbar-frameless {
+  padding: 0 0 0 24px;
+  align-items: stretch;
+  gap: 0;
+}
+
+.topbar-drag-zone {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .page-title {
@@ -252,12 +273,107 @@ a:focus-visible {
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.win-test-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .topbar-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+.topbar-frameless .topbar-actions {
+  padding: 0 12px 0 8px;
+}
+
+.win-controls-divider {
+  align-self: center;
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+
+.win-controls {
+  display: flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  height: 100%;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+.win-btn {
+  width: 46px;
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.win-btn:hover {
+  background: rgba(13, 16, 23, 0.06);
+  color: var(--ink);
+}
+
+.win-btn:active {
+  background: rgba(13, 16, 23, 0.11);
+  color: var(--ink);
+}
+
+.win-btn-close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
+
+.win-btn-close:active {
+  background: #b22416;
+  color: #ffffff;
+}
+
+.win-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.auth-titlebar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 46px;
+  padding-left: 16px;
+  display: flex;
+  align-items: stretch;
+  z-index: 10;
 }
 
 .content-host {
@@ -1634,6 +1750,7 @@ textarea::-webkit-scrollbar-thumb:hover,
 @media (prefers-reduced-motion: reduce) {
   .cscroll-track,
   .cscroll-pill,
+  .win-btn,
   .cselect-chevron,
   .advanced-chevron,
   .cselect-trigger,
@@ -1646,7 +1763,7 @@ textarea::-webkit-scrollbar-thumb:hover,
   }
 }
 
-@media (max-width: 780px) {
+@media (max-width: 720px) {
   .app-shell {
     grid-template-columns: 1fr;
     grid-template-rows: auto minmax(0, 1fr);

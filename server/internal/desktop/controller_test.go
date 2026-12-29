@@ -639,3 +639,120 @@ func TestDesktopRemoteModeBypassesGlobalProxyAndBlocksTokenRedirect(t *testing.T
 		t.Fatalf("SECURITY VIOLATION: Bearer token leaked across redirect!")
 	}
 }
+
+func TestWindowControlBridgeAndBootstrap(t *testing.T) {
+	dir := t.TempDir()
+	ctrl, err := NewControllerWithOptions(dir, nil, nil, ControllerOptions{SkipFirewallPrompt: true})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	defer ctrl.Close()
+
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 4 * time.Second}
+
+	// 1. Before SetWindowControls: customTitleBar must be false and actions return 501.
+	resp, err := client.Get(ctrl.BridgeURL() + "/_desktop/bootstrap")
+	if err != nil {
+		t.Fatalf("bootstrap GET: %v", err)
+	}
+	var boot1 struct {
+		CustomTitleBar  bool   `json:"customTitleBar"`
+		WindowTitle     string `json:"windowTitle"`
+		WindowMaximized bool   `json:"windowMaximized"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&boot1); err != nil {
+		resp.Body.Close()
+		t.Fatalf("decode boot1: %v", err)
+	}
+	resp.Body.Close()
+	if boot1.CustomTitleBar || boot1.WindowTitle != "Fy1OTP" || boot1.WindowMaximized {
+		t.Fatalf("unexpected default bootstrap window state: %+v", boot1)
+	}
+
+	rUnwired, err := client.Post(ctrl.BridgeURL()+"/_desktop/window/minimize", "application/json", nil)
+	if err != nil {
+		t.Fatalf("unwired minimize POST: %v", err)
+	}
+	rUnwired.Body.Close()
+	if rUnwired.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("expected 501 when window controls unwired, got %d", rUnwired.StatusCode)
+	}
+
+	// 2. Wire WindowControls and verify bootstrap + all 3 actions + X-Forwarded-For rejection.
+	var minCalls, closeCalls int
+	var maxState bool
+	ctrl.SetWindowControls(WindowControls{
+		Title:    "Fy1OTP [标题栏测试]",
+		Minimize: func() { minCalls++ },
+		ToggleMaximize: func() bool {
+			maxState = !maxState
+			return maxState
+		},
+		IsMaximized: func() bool { return maxState },
+		Close:       func() { closeCalls++ },
+	})
+
+	resp2, err := client.Get(ctrl.BridgeURL() + "/_desktop/bootstrap")
+	if err != nil {
+		t.Fatalf("bootstrap2 GET: %v", err)
+	}
+	var boot2 struct {
+		CustomTitleBar  bool   `json:"customTitleBar"`
+		WindowTitle     string `json:"windowTitle"`
+		WindowMaximized bool   `json:"windowMaximized"`
+	}
+	if err := json.NewDecoder(resp2.Body).Decode(&boot2); err != nil {
+		resp2.Body.Close()
+		t.Fatalf("decode boot2: %v", err)
+	}
+	resp2.Body.Close()
+	if !boot2.CustomTitleBar || boot2.WindowTitle != "Fy1OTP [标题栏测试]" || boot2.WindowMaximized {
+		t.Fatalf("unexpected wired bootstrap window state: %+v", boot2)
+	}
+
+	// Spoofed forwarded header must be rejected with 403.
+	spoofReq, _ := http.NewRequest(http.MethodPost, ctrl.BridgeURL()+"/_desktop/window/close", nil)
+	spoofReq.Header.Set("X-Forwarded-For", "10.0.0.5")
+	rSpoof, err := client.Do(spoofReq)
+	if err != nil {
+		t.Fatalf("spoof close: %v", err)
+	}
+	rSpoof.Body.Close()
+	if rSpoof.StatusCode != http.StatusForbidden || closeCalls != 0 {
+		t.Fatalf("expected 403 & 0 closeCalls on forwarded request, got %d (%d)", rSpoof.StatusCode, closeCalls)
+	}
+
+	// Valid minimize, toggle-maximize (true -> false), close.
+	rMin, err := client.Post(ctrl.BridgeURL()+"/_desktop/window/minimize", "application/json", nil)
+	if err != nil || rMin.StatusCode != http.StatusOK {
+		t.Fatalf("minimize failed: err=%v resp=%v", err, rMin)
+	}
+	rMin.Body.Close()
+	if minCalls != 1 {
+		t.Fatalf("expected 1 minimize call, got %d", minCalls)
+	}
+
+	for _, wantMax := range []bool{true, false} {
+		rMax, err := client.Post(ctrl.BridgeURL()+"/_desktop/window/toggle-maximize", "application/json", nil)
+		if err != nil || rMax.StatusCode != http.StatusOK {
+			t.Fatalf("toggle-maximize failed: err=%v resp=%v", err, rMax)
+		}
+		var body struct {
+			Maximized bool `json:"maximized"`
+		}
+		_ = json.NewDecoder(rMax.Body).Decode(&body)
+		rMax.Body.Close()
+		if body.Maximized != wantMax {
+			t.Fatalf("toggle-maximize returned %v, want %v", body.Maximized, wantMax)
+		}
+	}
+
+	rClose, err := client.Post(ctrl.BridgeURL()+"/_desktop/window/close", "application/json", nil)
+	if err != nil || rClose.StatusCode != http.StatusOK {
+		t.Fatalf("close failed: err=%v resp=%v", err, rClose)
+	}
+	rClose.Body.Close()
+	if closeCalls != 1 {
+		t.Fatalf("expected 1 close call, got %d", closeCalls)
+	}
+}
