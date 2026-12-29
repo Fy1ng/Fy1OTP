@@ -1283,21 +1283,17 @@ export function App() {
           </button>
         </nav>
 
-        <div className="sidebar-footer" aria-live="polite">
-          <div className="status-row">
-            <span className={`status-dot ${wsDotClass}`} aria-hidden="true" />
-            <span className="truncate">{wsStatusText}</span>
-          </div>
-          {bootstrap?.isDesktop && bootstrap.prefs.mode === 'remote' ? (
+        {bootstrap?.isDesktop && bootstrap.prefs.mode === 'remote' && (
+          <div className="sidebar-footer" aria-live="polite">
+            <div className="status-row">
+              <span className={`status-dot ${wsDotClass}`} aria-hidden="true" />
+              <span className="truncate">{wsStatusText}</span>
+            </div>
             <div className="truncate" title={bootstrap.prefs.remoteUrl}>
               目标: {bootstrap.prefs.remoteUrl || '未配置'}
             </div>
-          ) : (
-            <div className="truncate" title={info?.listenAddr || bootstrap?.localListen || ''}>
-              监听: {info?.listenAddr || bootstrap?.localListen || '127.0.0.1:18492'}
-            </div>
-          )}
-        </div>
+          </div>
+        )}
       </aside>
 
       <div className="main-area">
