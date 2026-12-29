@@ -23,15 +23,24 @@ import (
 
 func main() {
 	var (
-		flagDataDir     = flag.String("data-dir", "", "Directory for config files (default: OS config dir)")
-		flagStartHidden = flag.Bool("start-hidden", false, "Start minimized in system tray without opening main window")
-		flagWindowTitle = flag.String("window-title", "", "Optional custom window title (for dev/test instances)")
-		flagVersion     = flag.Bool("version", false, "Print version and exit")
+		flagDataDir         = flag.String("data-dir", "", "Directory for config files (default: OS config dir)")
+		flagStartHidden     = flag.Bool("start-hidden", false, "Start minimized in system tray without opening main window")
+		flagWindowTitle     = flag.String("window-title", "", "Optional custom window title (for dev/test instances)")
+		flagVersion         = flag.Bool("version", false, "Print version and exit")
+		flagEnsureFirewall  = flag.Bool("ensure-firewall", false, "Register Fy1OTP private-subnet LAN firewall rules and exit")
+		flagFirewallTCPPort = flag.Int("firewall-tcp-port", config.DefaultPort, "Bound TCP port for Fy1OTP LAN firewall rule")
 	)
 	flag.Parse()
 
 	if *flagVersion {
 		fmt.Printf("fy1otp-desktop %s\n", api.AppVersion)
+		return
+	}
+	if *flagEnsureFirewall {
+		if err := desktop.ApplyManagedFirewallRulesInElevatedProcess(*flagFirewallTCPPort); err != nil {
+			log.Printf("ensure firewall failed: %v", err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -67,7 +76,14 @@ func main() {
 		}
 	}
 
-	ctrl, err := desktop.NewController(dataDir, webui.DistFS(), func(entry otp.Entry) {
+	startHidden := *flagStartHidden
+	if !startHidden {
+		if prefsStore, pErr := config.OpenDesktopPrefsStore(dataDir); pErr == nil {
+			startHidden = prefsStore.Get().StartHidden
+		}
+	}
+
+	ctrl, err := desktop.NewControllerWithOptions(dataDir, webui.DistFS(), func(entry otp.Entry) {
 		issuer := entry.Issuer
 		if issuer == "" {
 			issuer = "新验证码"
@@ -85,6 +101,8 @@ func main() {
 			})
 			trayMu.Unlock()
 		}
+	}, desktop.ControllerOptions{
+		AutoPromptFirewallOnStartup: !startHidden,
 	})
 	if err != nil {
 		log.Fatalf("initialize Fy1OTP desktop controller: %v", err)
@@ -201,7 +219,6 @@ func main() {
 		ensureWindow()
 	})
 
-	startHidden := *flagStartHidden || ctrl.Prefs().StartHidden
 	if !startHidden {
 		ensureWindow()
 	}

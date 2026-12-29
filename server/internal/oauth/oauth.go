@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fy1ng/fy1otp/internal/netutil"
 )
 
 const (
@@ -713,15 +715,7 @@ func extractOAuthErr(body []byte) string {
 }
 
 func newHTTPClient(proxyURL string, timeout time.Duration) (*http.Client, error) {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	if strings.TrimSpace(proxyURL) != "" {
-		u, err := url.Parse(strings.TrimSpace(proxyURL))
-		if err != nil {
-			return nil, fmt.Errorf("invalid proxy URL: %w", err)
-		}
-		tr.Proxy = http.ProxyURL(u)
-	}
-	return &http.Client{Transport: tr, Timeout: timeout}, nil
+	return netutil.NewUpstreamHTTPSClient(proxyURL, timeout)
 }
 
 func randomHex(n int) string {

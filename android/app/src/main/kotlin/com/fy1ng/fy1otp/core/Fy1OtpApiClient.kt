@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -18,9 +19,11 @@ import okhttp3.Response
 import okio.BufferedSink
 import java.io.IOException
 import java.net.ConnectException
+import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 import javax.net.ssl.SSLException
 
 data class RelayCallTag(
@@ -141,13 +144,23 @@ sealed interface IngestOutcome {
     data object CancelledByLifecycle : IngestOutcome
 }
 
+enum class ProbeSpeed {
+    STANDARD,
+    FAST_PAIRING,
+    SUBNET_SCAN,
+}
+
 /**
- * Strict, non-redirecting HTTP client for Fy1OTP v1 protocol.
- * Atomically gates Call creation and cancellation under a single lock so stopping monitoring,
- * unpairing, switching servers, or enabling redaction can never leak an already-constructed request.
+ * Strict, non-redirecting HTTP client for Fy1OTP v1 protocol:
+ * - Forces `Proxy.NO_PROXY` for all private LAN, loopback, and Tailscale/CGNAT endpoints so
+ *   Android VPN-injected local HTTP proxies (`127.0.0.1:7890`) in Global Mode never hijack LAN traffic.
+ * - Binds private LAN sockets to the matching physical Wi-Fi/Ethernet [android.net.Network] when available
+ *   (falling back cleanly to unbound `Proxy.NO_PROXY` sockets if VPN kernel rules forbid `bindSocket`).
+ * - Atomically gates ALL relay `Call` creations and cancellations under `callGateLock` across every transport variant.
  */
 class Fy1OtpApiClient(
     baseClient: OkHttpClient? = null,
+    private val networkProvider: LanNetworkProvider = NoOpLanNetworkProvider,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -160,7 +173,10 @@ class Fy1OtpApiClient(
     private var minRedactionEpoch: Long = 0L
     private val activeRelayCalls = LinkedHashSet<Call>()
 
-    val httpClient: OkHttpClient = (baseClient ?: OkHttpClient.Builder().build())
+    private val defaultPool = ConnectionPool(5, 1, TimeUnit.MINUTES)
+    private val directPool = ConnectionPool(5, 1, TimeUnit.MINUTES)
+
+    val httpClient: OkHttpClient = (baseClient ?: OkHttpClient.Builder().connectionPool(defaultPool).build())
         .newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
@@ -174,16 +190,73 @@ class Fy1OtpApiClient(
         }
         .build()
 
-    private val claimClient: OkHttpClient = httpClient.newBuilder()
-        .retryOnConnectionFailure(false)
+    // Dedicated Proxy.NO_PROXY client with isolated ConnectionPool so system/VPN HTTP proxy changes
+    // never cross-contaminate direct LAN or Tailscale sockets.
+    private val directNoProxyBaseClient: OkHttpClient = httpClient.newBuilder()
+        .proxy(Proxy.NO_PROXY)
+        .connectionPool(directPool)
         .build()
 
-    private val probeClient: OkHttpClient = httpClient.newBuilder()
-        .retryOnConnectionFailure(false)
-        .connectTimeout(1_200, TimeUnit.MILLISECONDS)
-        .readTimeout(1_500, TimeUnit.MILLISECONDS)
-        .callTimeout(1_800, TimeUnit.MILLISECONDS)
-        .build()
+    /**
+     * Evicts pooled idle connections whenever Wi-Fi / VPN / cellular network topology changes
+     * so subsequent calls immediately bind to the freshly active physical interface.
+     */
+    fun evictAllConnections() {
+        defaultPool.evictAll()
+        directPool.evictAll()
+        httpClient.connectionPool.evictAll()
+    }
+
+    private fun selectTransportClient(
+        endpoint: ValidatedEndpoint,
+        noRetry: Boolean = false,
+        speed: ProbeSpeed = ProbeSpeed.STANDARD,
+    ): OkHttpClient {
+        // Decouple IP address locality from HTTP/HTTPS scheme: private LAN (RFC1918 / ULA), CGNAT (100.64/10),
+        // and loopback targets MUST ALWAYS bypass system HTTP proxies on the very first request even over https://!
+        val physicalSf: SocketFactory? = if (endpoint.isPrivateLanHost) {
+            networkProvider.selectPhysicalLanSocketFactory(endpoint.host)
+        } else {
+            null
+        }
+
+        val root = if (endpoint.isLocalOrOverlayHost) {
+            directNoProxyBaseClient
+        } else {
+            httpClient
+        }
+
+        if (physicalSf == null && !noRetry && speed == ProbeSpeed.STANDARD) {
+            return root
+        }
+
+        return root.newBuilder().apply {
+            if (physicalSf != null) {
+                socketFactory(physicalSf)
+            }
+            if (noRetry || speed != ProbeSpeed.STANDARD) {
+                retryOnConnectionFailure(false)
+            }
+            when (speed) {
+                ProbeSpeed.STANDARD -> Unit
+                ProbeSpeed.FAST_PAIRING -> {
+                    connectTimeout(1_200, TimeUnit.MILLISECONDS)
+                    readTimeout(1_500, TimeUnit.MILLISECONDS)
+                    callTimeout(1_800, TimeUnit.MILLISECONDS)
+                }
+                ProbeSpeed.SUBNET_SCAN -> {
+                    connectTimeout(380, TimeUnit.MILLISECONDS)
+                    readTimeout(450, TimeUnit.MILLISECONDS)
+                    callTimeout(580, TimeUnit.MILLISECONDS)
+                }
+            }
+        }.build()
+    }
+
+    private fun shouldRetryHttpsWithoutDeadLocalProxy(endpoint: ValidatedEndpoint, err: Throwable): Boolean {
+        if (endpoint.kind != EndpointKind.HTTPS || endpoint.isLocalOrOverlayHost) return false
+        return err is ConnectException && networkProvider.hasLocalSystemHttpProxy()
+    }
 
     /**
      * Atomically rejects any future calls with `epoch < newMinAllowedEpoch` AND cancels all
@@ -224,7 +297,7 @@ class Fy1OtpApiClient(
         }
     }
 
-    private fun executeEpochGatedCall(tag: RelayCallTag, request: Request): Response {
+    private fun executeEpochGatedCall(client: OkHttpClient, tag: RelayCallTag, request: Request): Response {
         val call: Call = synchronized(callGateLock) {
             if (tag.epoch < minAllowedEpoch) {
                 throw EpochCancelledException()
@@ -232,7 +305,7 @@ class Fy1OtpApiClient(
             if (!tag.redacted && tag.redactionEpoch < minRedactionEpoch) {
                 throw StaleUnredactedSnapshotException()
             }
-            httpClient.newCall(request).also { activeRelayCalls.add(it) }
+            client.newCall(request).also { activeRelayCalls.add(it) }
         }
         try {
             return call.execute()
@@ -246,6 +319,7 @@ class Fy1OtpApiClient(
     suspend fun checkHealth(
         endpoint: ValidatedEndpoint,
         fastProbe: Boolean = false,
+        speed: ProbeSpeed = if (fastProbe) ProbeSpeed.FAST_PAIRING else ProbeSpeed.STANDARD,
     ): Result<VerifiedHealth> = withContext(Dispatchers.IO) {
         val startNs = System.nanoTime()
         val req = Request.Builder()
@@ -253,9 +327,25 @@ class Fy1OtpApiClient(
             .header("Cache-Control", "no-store")
             .get()
             .build()
-        val client = if (fastProbe) probeClient else httpClient
+        val primaryClient = selectTransportClient(endpoint, noRetry = speed != ProbeSpeed.STANDARD, speed = speed)
+
+        fun executeOnce(c: OkHttpClient): Response = c.newCall(req).execute()
+
         try {
-            client.newCall(req).execute().use { resp ->
+            val response = try {
+                executeOnce(primaryClient)
+            } catch (e: IOException) {
+                if (shouldRetryHttpsWithoutDeadLocalProxy(endpoint, e)) {
+                    val directFallback = directNoProxyBaseClient.newBuilder().apply {
+                        if (speed != ProbeSpeed.STANDARD) retryOnConnectionFailure(false)
+                    }.build()
+                    executeOnce(directFallback)
+                } else {
+                    throw e
+                }
+            }
+
+            response.use { resp ->
                 if (resp.code in 300..399) {
                     return@withContext Result.failure(IllegalStateException("服务端返回了重定向响应, 已按安全策略拦截"))
                 }
@@ -285,7 +375,7 @@ class Fy1OtpApiClient(
                 )
             }
         } catch (e: Exception) {
-            Result.failure(IllegalStateException(humanizeNetworkError(e)))
+            Result.failure(IllegalStateException(diagnoseOrHumanizeError(endpoint, e)))
         }
     }
 
@@ -299,15 +389,28 @@ class Fy1OtpApiClient(
                 IllegalArgumentException("访问密钥包含无效字符 (仅支持可见英文字符、数字与符号, 请检查是否误粘了中文或空格)")
             )
         }
+        val reqBuilder = Request.Builder()
+            .url("${endpoint.origin}/api/v1/info")
+            .header("Cache-Control", "no-store")
+            .get()
+        if (cleanToken.isNotEmpty()) {
+            reqBuilder.header("Authorization", "Bearer $cleanToken")
+        }
+        val req = reqBuilder.build()
+        val primaryClient = selectTransportClient(endpoint)
+
         try {
-            val reqBuilder = Request.Builder()
-                .url("${endpoint.origin}/api/v1/info")
-                .header("Cache-Control", "no-store")
-                .get()
-            if (cleanToken.isNotEmpty()) {
-                reqBuilder.header("Authorization", "Bearer $cleanToken")
+            val response = try {
+                primaryClient.newCall(req).execute()
+            } catch (e: IOException) {
+                if (shouldRetryHttpsWithoutDeadLocalProxy(endpoint, e)) {
+                    directNoProxyBaseClient.newCall(req).execute()
+                } else {
+                    throw e
+                }
             }
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+
+            response.use { resp ->
                 when (resp.code) {
                     200 -> {
                         val parsed = json.decodeFromString(InfoResponse.serializer(), resp.body?.string().orEmpty())
@@ -320,13 +423,14 @@ class Fy1OtpApiClient(
                 }
             }
         } catch (e: Exception) {
-            Result.failure(IllegalStateException(humanizeNetworkError(e)))
+            Result.failure(IllegalStateException(diagnoseOrHumanizeError(endpoint, e)))
         }
     }
 
     /**
      * Claims a single-use 5-minute QR pairing token against ONE verified reachable endpoint,
-     * using a non-replayable OneShotRequestBody and binding the returned token strictly to that single origin.
+     * using a non-replayable OneShotRequestBody (strictly zero application-level or OkHttp retries)
+     * and binding the returned token strictly to that single origin.
      */
     suspend fun pairFromQrJson(
         rawQrJson: String,
@@ -376,10 +480,22 @@ class Fy1OtpApiClient(
         }
 
         if (reachable.isEmpty()) {
+            val firstLanCandidate = validCandidates.firstOrNull { it.kind == EndpointKind.PRIVATE_LAN_HTTP }
+            val vpnHint = firstLanCandidate?.let { networkProvider.diagnoseLanReachabilityBlock(it.host) }
+            if (vpnHint != null) {
+                return@withContext ClaimOutcome.Rejected(vpnHint)
+            }
             val joined = validCandidates.joinToString(" / ") { it.origin }
-            return@withContext ClaimOutcome.Rejected(
-                "无法连接配对码中的服务端 ($joined). 请确认手机与电脑处于同一局域网, 且电脑端已在「设置与模式」开启局域网监听"
-            )
+            val onlyLoopback = validCandidates.all { it.kind == EndpointKind.LOOPBACK_HTTP }
+            return@withContext if (onlyLoopback) {
+                ClaimOutcome.Rejected(
+                    "该配对码仅包含电脑本机回环地址 ($joined). 请在电脑端点击「一键开启局域网接入并生成配对码」后重新扫码"
+                )
+            } else {
+                ClaimOutcome.Rejected(
+                    "无法连接配对码中的服务端 ($joined). 请确认手机与电脑处于同一局域网, 且电脑端已开启局域网接入并放行防火墙"
+                )
+            }
         }
 
         val winner = reachable.minWith(
@@ -402,9 +518,12 @@ class Fy1OtpApiClient(
             .post(OneShotJsonRequestBody(claimBytes, jsonMediaType))
             .build()
 
+        // Strictly single-shot claim client: retryOnConnectionFailure(false) and ZERO app-level replay.
+        val singleShotClaimClient = selectTransportClient(winner.endpoint, noRetry = true)
+
         val startNs = System.nanoTime()
         try {
-            claimClient.newCall(claimReq).execute().use { resp ->
+            singleShotClaimClient.newCall(claimReq).execute().use { resp ->
                 val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
                 if (resp.code in 300..399) {
                     return@withContext ClaimOutcome.Rejected("服务端返回重定向响应, 已按安全策略拦截")
@@ -442,7 +561,6 @@ class Fy1OtpApiClient(
                 )
             }
         } catch (e: IOException) {
-            // OkHttp wraps callTimeout expiry as InterruptedIOException("timeout"), which extends IOException.
             val isTimeout = e is SocketTimeoutException ||
                 (e is java.io.InterruptedIOException && e.message?.contains("timeout", ignoreCase = true) == true)
             if (isTimeout) {
@@ -450,10 +568,10 @@ class Fy1OtpApiClient(
                     "配对响应超时, 一次性配对码可能已被消耗. 请在电脑端点击「刷新 5 分钟配对码」后重新扫码"
                 )
             } else {
-                ClaimOutcome.Rejected(humanizeNetworkError(e))
+                ClaimOutcome.Rejected(diagnoseOrHumanizeError(winner.endpoint, e))
             }
         } catch (e: Exception) {
-            ClaimOutcome.Rejected(humanizeNetworkError(e))
+            ClaimOutcome.Rejected(diagnoseOrHumanizeError(winner.endpoint, e))
         }
     }
 
@@ -476,26 +594,48 @@ class Fy1OtpApiClient(
 
         val startNs = System.nanoTime()
         try {
-            val bodyBytes = json.encodeToString(SmsIngestRequest.serializer(), payload).toRequestBody(jsonMediaType)
+            val serializedBytes = json.encodeToString(SmsIngestRequest.serializer(), payload).encodeToByteArray()
             val callTag = RelayCallTag(
                 epoch = epoch,
                 redactionEpoch = redactionEpoch,
                 redacted = payload.redacted,
             )
-            val reqBuilder = Request.Builder()
-                .url("${validated.origin}/api/v1/ingest/sms")
-                .header("Cache-Control", "no-store")
-                .tag(RelayCallTag::class.java, callTag)
-                .post(bodyBytes)
 
-            if (token != null) {
-                reqBuilder.header("Authorization", "Bearer $token")
+            fun buildRequest(): Request {
+                val builder = Request.Builder()
+                    .url("${validated.origin}/api/v1/ingest/sms")
+                    .header("Cache-Control", "no-store")
+                    .tag(RelayCallTag::class.java, callTag)
+                    .post(serializedBytes.toRequestBody(jsonMediaType))
+                if (token != null) {
+                    builder.header("Authorization", "Bearer $token")
+                }
+                return builder.build()
             }
 
-            val resp = if (epoch > 0L) {
-                executeEpochGatedCall(callTag, reqBuilder.build())
-            } else {
-                httpClient.newCall(reqBuilder.build()).execute()
+            fun runCall(client: OkHttpClient): Response {
+                val req = buildRequest()
+                return if (epoch > 0L) {
+                    // Every attempt (including dead-local-proxy fallback) MUST pass through callGateLock!
+                    executeEpochGatedCall(client, callTag, req)
+                } else {
+                    client.newCall(req).execute()
+                }
+            }
+
+            val primaryClient = selectTransportClient(validated)
+            val resp = try {
+                runCall(primaryClient)
+            } catch (e: IOException) {
+                if (e !is EpochCancelledException &&
+                    e !is StaleUnredactedSnapshotException &&
+                    e.message?.contains("Canceled", ignoreCase = true) != true &&
+                    shouldRetryHttpsWithoutDeadLocalProxy(validated, e)
+                ) {
+                    runCall(directNoProxyBaseClient)
+                } else {
+                    throw e
+                }
             }
 
             resp.use { r ->
@@ -535,11 +675,22 @@ class Fy1OtpApiClient(
             if (e.message?.contains("Canceled", ignoreCase = true) == true) {
                 IngestOutcome.CancelledByLifecycle
             } else {
-                IngestOutcome.TransientFailure(humanizeNetworkError(e))
+                IngestOutcome.TransientFailure(diagnoseOrHumanizeError(validated, e))
             }
         } catch (_: Exception) {
             IngestOutcome.TransientFailure("响应解析异常, 稍后重试")
         }
+    }
+
+    private fun diagnoseOrHumanizeError(endpoint: ValidatedEndpoint, err: Throwable): String {
+        if (endpoint.isPrivateLanHost &&
+            (err is SocketTimeoutException ||
+                (err is java.io.InterruptedIOException && err.message?.contains("timeout", ignoreCase = true) == true) ||
+                err is IOException && err !is ConnectException && err !is SSLException)
+        ) {
+            networkProvider.diagnoseLanReachabilityBlock(endpoint.host)?.let { return it }
+        }
+        return humanizeNetworkError(err)
     }
 
     companion object {
@@ -549,7 +700,7 @@ class Fy1OtpApiClient(
         }
 
         fun humanizeNetworkError(err: Throwable): String = when (err) {
-            is SocketTimeoutException -> "连接服务端超时, 请确认电脑端服务正在运行且网络可达"
+            is SocketTimeoutException -> "连接服务端超时, 请确认电脑端服务正在运行且已放行防火墙"
             is ConnectException -> "连接被拒绝, 请确认服务端已启动并开启了局域网监听"
             is UnknownHostException -> "无法解析服务端主机地址, 请检查网络或 IP 输入"
             is SSLException -> "TLS 证书或加密握手校验失败"

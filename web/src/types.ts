@@ -89,12 +89,21 @@ export interface DesktopPrefs {
   autoStart: boolean;
 }
 
+export type FirewallStatus =
+  | 'not_needed'
+  | 'ok'
+  | 'missing'
+  | 'blocked_by_policy'
+  | 'declined';
+
 export interface DesktopBootstrap {
   isDesktop: boolean;
   version: string;
   prefs: DesktopPrefs;
   localListen: string;
   localError: string;
+  firewallStatus?: FirewallStatus;
+  firewallError?: string;
 }
 
 export interface DiscoveredLANServer {

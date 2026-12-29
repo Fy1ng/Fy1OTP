@@ -13,6 +13,7 @@ import com.fy1ng.fy1otp.core.DiscoveredLanServer
 import com.fy1ng.fy1otp.core.EndpointPolicy
 import com.fy1ng.fy1otp.core.EndpointValidationResult
 import com.fy1ng.fy1otp.core.IngestOutcome
+import com.fy1ng.fy1otp.core.LanDiscoveryVia
 import com.fy1ng.fy1otp.core.OtpExtractor
 import com.fy1ng.fy1otp.core.PairedServerCredentials
 import com.fy1ng.fy1otp.core.RelayActivityItem
@@ -423,22 +424,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 lanScanBusy = true,
-                lanScanHint = if (silent) "" else "正在通过局域网广播发现 Fy1OTP 服务…",
+                lanScanHint = if (silent) "" else "正在扫描局域网服务 (优先物理 Wi-Fi 广播, 无响应时自动单播快扫)…",
             )
         }
 
         lanScanJob = viewModelScope.launch {
-            val result = c.lanScanner.scan()
+            val result = c.lanScanner.scan(includeSubnetFallback = !silent)
             result.fold(
                 onSuccess = { list ->
                     if (list.size == 1) {
                         val only = list.first()
                         applyDiscoveredCandidateToDraft(only)
+                        val viaTag = if (only.via == LanDiscoveryVia.SUBNET_UNICAST) ", 子网直连探测" else ""
                         _uiState.update {
                             it.copy(
                                 lanScanBusy = false,
                                 lanDiscovered = list,
-                                lanScanHint = "已发现并填入 ${only.endpoint.origin} (${only.latencyMs}ms" +
+                                lanScanHint = "已发现并填入 ${only.endpoint.origin} (${only.latencyMs}ms$viaTag" +
                                     (if (only.authRequired) ", 需访问密钥或扫码配对)" else ", 免鉴权)"),
                             )
                         }
@@ -451,6 +453,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     } else {
+                        val vpnDiag = if (!silent) {
+                            val sampleSubnetIp = c.networkProvider.activePhysicalIpv4Subnets().firstOrNull()?.localIp
+                            sampleSubnetIp?.let { c.networkProvider.diagnoseLanReachabilityBlock(it) }
+                        } else {
+                            null
+                        }
                         _uiState.update {
                             it.copy(
                                 lanScanBusy = false,
@@ -458,7 +466,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 lanScanHint = if (silent) {
                                     ""
                                 } else {
-                                    "未发现局域网服务. 请确认电脑端已开启「允许局域网访问」且处于同一 Wi-Fi"
+                                    vpnDiag ?: "未发现局域网服务. 请确认电脑端已开启「允许局域网设备接入」并放行防火墙, 且处于同一 Wi-Fi"
                                 },
                             )
                         }

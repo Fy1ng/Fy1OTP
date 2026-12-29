@@ -1,27 +1,25 @@
 package mail
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
-	"encoding/base64"
 	"fmt"
 	"net"
-	"net/http"
-	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/emersion/go-imap/v2/imapclient"
-	"golang.org/x/net/proxy"
+
+	"github.com/fy1ng/fy1otp/internal/netutil"
 )
 
-// DialIMAP connects to an IMAP server with optional HTTP CONNECT or SOCKS5 proxy,
-// wrapping TLS before constructing the go-imap v2 client.
+// DialIMAP connects to an IMAP server using unified proxy policy:
+//   - Explicit proxyURL (account or global): strictly uses that proxy with zero direct fallback.
+//   - Empty proxyURL + useTLS=true: adapts to live OS system proxy with pre-TLS TCP/CONNECT fallback.
+//   - Empty proxyURL + useTLS=false: strictly dials direct (never exposes cleartext auth to auto-detected proxy).
 func DialIMAP(ctx context.Context, host string, port int, useTLS bool, proxyURL string, opts *imapclient.Options) (*imapclient.Client, net.Conn, error) {
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	rawConn, err := dialThroughProxy(ctx, addr, proxyURL)
+	rawConn, err := netutil.DialUpstreamTCP(ctx, addr, proxyURL, useTLS)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -53,87 +51,4 @@ func DialIMAP(ctx context.Context, host string, port int, useTLS bool, proxyURL 
 
 	client := imapclient.New(conn, opts)
 	return client, conn, nil
-}
-
-func dialThroughProxy(ctx context.Context, targetAddr, rawProxy string) (net.Conn, error) {
-	baseDialer := &net.Dialer{
-		Timeout:   20 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
-	rawProxy = strings.TrimSpace(rawProxy)
-	if rawProxy == "" {
-		return baseDialer.DialContext(ctx, "tcp", targetAddr)
-	}
-
-	u, err := url.Parse(rawProxy)
-	if err != nil {
-		return nil, fmt.Errorf("invalid proxy URL: %w", err)
-	}
-
-	switch strings.ToLower(u.Scheme) {
-	case "socks5", "socks5h":
-		var auth *proxy.Auth
-		if u.User != nil {
-			pw, _ := u.User.Password()
-			auth = &proxy.Auth{User: u.User.Username(), Password: pw}
-		}
-		d, err := proxy.SOCKS5("tcp", u.Host, auth, baseDialer)
-		if err != nil {
-			return nil, fmt.Errorf("create SOCKS5 dialer: %w", err)
-		}
-		if cd, ok := d.(proxy.ContextDialer); ok {
-			return cd.DialContext(ctx, "tcp", targetAddr)
-		}
-		return d.Dial("tcp", targetAddr)
-
-	case "http", "https":
-		pConn, err := baseDialer.DialContext(ctx, "tcp", u.Host)
-		if err != nil {
-			return nil, fmt.Errorf("connect HTTP proxy %s: %w", u.Host, err)
-		}
-		if u.Scheme == "https" {
-			tConn := tls.Client(pConn, &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12})
-			if err := tConn.HandshakeContext(ctx); err != nil {
-				_ = pConn.Close()
-				return nil, fmt.Errorf("TLS handshake with proxy %s: %w", u.Host, err)
-			}
-			pConn = tConn
-		}
-		req := &http.Request{
-			Method: http.MethodConnect,
-			URL:    &url.URL{Opaque: targetAddr},
-			Host:   targetAddr,
-			Header: make(http.Header),
-		}
-		if u.User != nil {
-			pw, _ := u.User.Password()
-			cred := base64.StdEncoding.EncodeToString([]byte(u.User.Username() + ":" + pw))
-			req.Header.Set("Proxy-Authorization", "Basic "+cred)
-		}
-		if dl, ok := ctx.Deadline(); ok {
-			_ = pConn.SetDeadline(dl)
-		} else {
-			_ = pConn.SetDeadline(time.Now().Add(20 * time.Second))
-		}
-		if err := req.Write(pConn); err != nil {
-			_ = pConn.Close()
-			return nil, fmt.Errorf("write proxy CONNECT: %w", err)
-		}
-		br := bufio.NewReader(pConn)
-		resp, err := http.ReadResponse(br, req)
-		if err != nil {
-			_ = pConn.Close()
-			return nil, fmt.Errorf("read proxy CONNECT response: %w", err)
-		}
-		_ = resp.Body.Close()
-		_ = pConn.SetDeadline(time.Time{})
-		if resp.StatusCode != http.StatusOK {
-			_ = pConn.Close()
-			return nil, fmt.Errorf("proxy CONNECT rejected with status %s", resp.Status)
-		}
-		return pConn, nil
-
-	default:
-		return nil, fmt.Errorf("unsupported proxy scheme %q (use http:// or socks5://)", u.Scheme)
-	}
 }

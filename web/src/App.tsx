@@ -108,6 +108,8 @@ export function App() {
   // Pairing & simulator state
   const [pairing, setPairing] = useState<PairingSession | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState('');
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [firewallBusy, setFirewallBusy] = useState(false);
   const [simChannel, setSimChannel] = useState<'sms' | 'email'>('sms');
   const [simSender, setSimSender] = useState('10690012345');
   const [simBody, setSimBody] = useState('【Cloudflare】您的验证码是 482910，5分钟内有效，请勿泄露。');
@@ -184,6 +186,7 @@ export function App() {
     setOAuthCaps([]);
     setPairing(null);
     setQrDataUrl('');
+    setPairingBusy(false);
     setTestResults({});
   }, []);
 
@@ -721,6 +724,7 @@ export function App() {
 
   async function handleGeneratePairing() {
     const ep = epochRef.current;
+    setPairingBusy(true);
     try {
       const ps = await api.createPairing();
       if (ep !== epochRef.current) return;
@@ -731,6 +735,67 @@ export function App() {
     } catch (err) {
       if (ep !== epochRef.current) return;
       flashNotice('error', err instanceof Error ? err.message : '生成配对码失败');
+    } finally {
+      if (ep === epochRef.current) {
+        setPairingBusy(false);
+      }
+    }
+  }
+
+  async function handleQuickEnableLanAndPair() {
+    const ep = epochRef.current;
+    setPairingBusy(true);
+    try {
+      const updated = await api.updateSettings({ lanEnabled: true });
+      if (ep !== epochRef.current) return;
+      setSettings(updated);
+      setSettingsForm((prev) => ({
+        ...prev,
+        lanEnabled: updated.lanEnabled,
+        listenAddr: updated.listenAddr,
+      }));
+      const [freshInfo, freshBoot] = await Promise.all([
+        api.info(),
+        bootstrap?.isDesktop ? api.getDesktopBootstrap() : Promise.resolve(null),
+      ]);
+      if (ep !== epochRef.current) return;
+      setInfo(freshInfo);
+      if (freshBoot) setBootstrap(freshBoot);
+
+      if (!freshInfo.lanEnabled) {
+        flashNotice('error', '局域网监听尚未就绪, 请检查监听地址或重启服务后重试.');
+        return;
+      }
+      const ps = await api.createPairing();
+      if (ep !== epochRef.current) return;
+      const url = await QRCode.toDataURL(ps.qrPayload, { width: 184, margin: 1 });
+      if (ep !== epochRef.current) return;
+      setPairing(ps);
+      setQrDataUrl(url);
+      flashNotice('success', '已开启局域网接入并生成最新 5 分钟配对二维码.');
+    } catch (err) {
+      if (ep !== epochRef.current) return;
+      flashNotice('error', err instanceof Error ? err.message : '开启局域网监听失败');
+    } finally {
+      if (ep === epochRef.current) {
+        setPairingBusy(false);
+      }
+    }
+  }
+
+  async function handleEnsureDesktopFirewall() {
+    if (!bootstrap?.isDesktop) return;
+    setFirewallBusy(true);
+    try {
+      const freshBoot = await api.ensureDesktopFirewall();
+      setBootstrap(freshBoot);
+      flashNotice('success', 'Windows 防火墙局域网子网放行规则已写入生效.');
+    } catch (err) {
+      const freshBoot = await api.getDesktopBootstrap();
+      if (freshBoot) setBootstrap(freshBoot);
+      flashNotice('error', err instanceof Error ? err.message : '配置 Windows 防火墙失败');
+    } finally {
+      setFirewallBusy(false);
     }
   }
 
@@ -741,9 +806,10 @@ export function App() {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
+      const trimmedListen = settingsForm.listenAddr.trim();
       const updated = await api.updateSettings({
         lanEnabled: settingsForm.lanEnabled,
-        listenAddr: settingsForm.listenAddr.trim(),
+        listenAddr: trimmedListen || undefined,
         otpTtlSeconds: Number(settingsForm.otpTtlSeconds) || 300,
         globalProxy: settingsForm.globalProxy.trim(),
         monitorSpam: settingsForm.monitorSpam,
@@ -758,7 +824,20 @@ export function App() {
         lanEnabled: updated.lanEnabled,
         newSharedSecret: '',
       }));
-      flashNotice('success', '服务配置已保存 (修改监听地址或端口需重启服务生效).');
+      const [freshInfo, freshBoot] = await Promise.all([
+        api.info().catch(() => null),
+        bootstrap?.isDesktop ? api.getDesktopBootstrap() : Promise.resolve(null),
+      ]);
+      if (freshInfo) setInfo(freshInfo);
+      if (freshBoot) setBootstrap(freshBoot);
+
+      const isLocalDesktop = Boolean(bootstrap?.isDesktop && bootstrap.prefs.mode === 'local');
+      flashNotice(
+        'success',
+        isLocalDesktop
+          ? '服务配置已保存并即时生效.'
+          : '服务配置已保存 (无头服务端修改监听地址或端口需重启服务生效).'
+      );
     } catch (err) {
       flashNotice('error', err instanceof Error ? err.message : '保存设置失败');
     }
@@ -811,7 +890,21 @@ export function App() {
 
   const selectDiscoveredLAN = useCallback(
     (item: DiscoveredLANServer, autoSelected: boolean) => {
-      updateRemoteUrlDraft(item.url);
+      const nextOrigin = canonicalRemoteOrigin(item.url);
+      setDesktopForm((prev) => {
+        const keepSameOriginDraft =
+          prev.newRemoteToken !== '' &&
+          remoteTokenOriginRef.current !== '' &&
+          remoteTokenOriginRef.current === nextOrigin;
+        if (!keepSameOriginDraft) {
+          remoteTokenOriginRef.current = '';
+        }
+        return {
+          ...prev,
+          remoteUrl: item.url,
+          newRemoteToken: keepSameOriginDraft ? prev.newRemoteToken : '',
+        };
+      });
       const authLabel = item.authRequired ? '需访问密钥' : '免鉴权';
       setLanScanStatus(
         autoSelected
@@ -819,7 +912,7 @@ export function App() {
           : `已选中 ${item.url} (${authLabel}), 点击「应用桌面设置」后连接.`
       );
     },
-    [updateRemoteUrlDraft]
+    [canonicalRemoteOrigin]
   );
 
   const runDesktopLANScan = useCallback(
@@ -834,7 +927,10 @@ export function App() {
       setLanScanStatus(silent ? '正在自动搜索局域网内的 Fy1OTP 服务…' : '正在扫描局域网内的 Fy1OTP 服务…');
 
       try {
-        const res = await api.discoverDesktopLAN(ctrl.signal);
+        const res = await api.discoverDesktopLAN({
+          signal: ctrl.signal,
+          includeSubnetFallback: !silent,
+        });
         if (seq !== lanScanSeqRef.current) return;
         const items = res.items || [];
         setLanScanItems(items);
@@ -1384,11 +1480,80 @@ export function App() {
               <div className="card">
                 <div className="card-header">
                   <h3 className="card-title">Android 手机扫码配对</h3>
-                  <button type="button" className="btn btn-primary" onClick={handleGeneratePairing}>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={pairingBusy}
+                    onClick={handleGeneratePairing}
+                  >
                     <QrCode size={15} aria-hidden="true" />
-                    <span>{pairing ? '刷新 5 分钟配对码' : '生成配对二维码'}</span>
+                    <span>{pairingBusy ? '处理中…' : pairing ? '刷新 5 分钟配对码' : '生成配对二维码'}</span>
                   </button>
                 </div>
+
+                {!info?.lanEnabled && (
+                  <div
+                    className="banner info"
+                    style={{
+                      marginBottom: 12,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span>
+                      当前服务仅监听本机回环地址 ({info?.listenAddr || '127.0.0.1'}), 手机无法通过局域网直接连入.
+                    </span>
+                    {bootstrap?.isDesktop && bootstrap.prefs.mode === 'local' && (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={pairingBusy}
+                        onClick={handleQuickEnableLanAndPair}
+                      >
+                        {pairingBusy ? '开启中…' : '一键开启局域网接入并生成配对码'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {bootstrap?.isDesktop &&
+                  bootstrap.prefs.mode === 'local' &&
+                  info?.lanEnabled &&
+                  (bootstrap.firewallStatus === 'missing' ||
+                    bootstrap.firewallStatus === 'declined' ||
+                    bootstrap.firewallStatus === 'blocked_by_policy') && (
+                    <div
+                      className="banner info"
+                      style={{
+                        marginBottom: 12,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <span>
+                        {bootstrap.firewallStatus === 'blocked_by_policy'
+                          ? '检测到 Windows 防火墙存在针对当前程序的阻止策略或组策略限制, 请在系统防火墙中手动放行入站连接.'
+                          : 'Windows 防火墙尚未放行局域网子网入站规则 (开启 TUN 代理虚拟网卡时可能拦截手机连接).'}
+                      </span>
+                      {bootstrap.firewallStatus !== 'blocked_by_policy' && (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={firewallBusy}
+                          onClick={handleEnsureDesktopFirewall}
+                        >
+                          {firewallBusy ? '正在申请授权…' : '一键放行 Windows 防火墙'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                 {pairing ? (
                   <div className="qr-grid">
                     <div className="qr-box">
@@ -1398,15 +1563,10 @@ export function App() {
                       <p style={{ marginTop: 0 }}>
                         配对码为 5 分钟一次性令牌, 不会在二维码中明文暴露长期访问密钥.
                       </p>
-                      <div className="field-hint">可用局域网接入地址:</div>
+                      <div className="field-hint">当前生效的接入地址:</div>
                       <pre className="code-block" translate="no">
                         {pairing.endpoints.join('\n')}
                       </pre>
-                      {!settings?.lanEnabled && (
-                        <div className="banner info" style={{ marginTop: 10 }}>
-                          <span>当前仅监听本机 127.0.0.1. 如需手机通过 Wi-Fi 推送, 请在「设置与模式」开启局域网监听.</span>
-                        </div>
-                      )}
                     </div>
                   </div>
                 ) : (
@@ -1655,9 +1815,34 @@ export function App() {
                       id="set-listen"
                       type="text"
                       value={settingsForm.listenAddr}
-                      onChange={(e) => setSettingsForm((p) => ({ ...p, listenAddr: e.target.value }))}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const trimmed = raw.trim();
+                        setSettingsForm((p) => {
+                          if (!trimmed) return { ...p, listenAddr: raw };
+                          const colon = trimmed.lastIndexOf(':');
+                          const hostPart = (colon >= 0 ? trimmed.slice(0, colon) : trimmed)
+                            .replace(/^\[|\]$/g, '')
+                            .toLowerCase();
+                          const isIpv4Loopback = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(hostPart);
+                          const isLoopback =
+                            isIpv4Loopback ||
+                            hostPart === 'localhost' ||
+                            hostPart === '::1' ||
+                            hostPart === '0:0:0:0:0:0:0:1';
+                          return {
+                            ...p,
+                            listenAddr: raw,
+                            lanEnabled: !isLoopback,
+                          };
+                        });
+                      }}
                     />
-                    <span className="field-hint">修改监听地址/端口需重启服务生效</span>
+                    <span className="field-hint">
+                      {bootstrap?.isDesktop && bootstrap.prefs.mode === 'local'
+                        ? '桌面端本机模式下保存后即时热切换, 无需重启'
+                        : '无头服务端修改监听地址或端口需重启服务生效'}
+                    </span>
                   </div>
                   <div className="field">
                     <label htmlFor="set-ttl">验证码内存有效期 (60~900 秒)</label>
@@ -1677,11 +1862,11 @@ export function App() {
                     <input
                       id="set-proxy"
                       type="text"
-                      placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:7891"
+                      placeholder="留空自动感知系统代理; 或填 http://127.0.0.1:7890"
                       value={settingsForm.globalProxy}
                       onChange={(e) => setSettingsForm((p) => ({ ...p, globalProxy: e.target.value }))}
                     />
-                    <span className="field-hint">Gmail / 海外教育邮箱默认继承此代理</span>
+                    <span className="field-hint">留空时自动感知系统代理并按国内外邮箱智能回退; 填写后严格仅走该代理</span>
                   </div>
                   <div className="field">
                     <label htmlFor="set-hosts">额外信任主机名 (逗号分隔)</label>
@@ -1711,15 +1896,47 @@ export function App() {
                         checked={settingsForm.lanEnabled}
                         onChange={(e) => {
                           const checked = e.target.checked;
-                          setSettingsForm((p) => ({
-                            ...p,
-                            lanEnabled: checked,
-                            listenAddr: checked ? '0.0.0.0:18492' : '127.0.0.1:18492',
-                          }));
+                          setSettingsForm((p) => {
+                            const lastColon = p.listenAddr.lastIndexOf(':');
+                            const rawPort = lastColon >= 0 ? Number(p.listenAddr.slice(lastColon + 1)) : 0;
+                            const port = rawPort >= 1 && rawPort <= 65535 ? rawPort : 18492;
+                            return {
+                              ...p,
+                              lanEnabled: checked,
+                              listenAddr: checked ? `0.0.0.0:${port}` : `127.0.0.1:${port}`,
+                            };
+                          });
                         }}
                       />
                       <span>允许局域网设备接入 (供手机 Wi-Fi 推码与局域网 Web 访问)</span>
                     </label>
+                    {bootstrap?.isDesktop &&
+                      bootstrap.prefs.mode === 'local' &&
+                      info?.lanEnabled &&
+                      (bootstrap.firewallStatus === 'missing' ||
+                        bootstrap.firewallStatus === 'declined' ||
+                        bootstrap.firewallStatus === 'blocked_by_policy') && (
+                        <div
+                          className="field-hint"
+                          style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}
+                        >
+                          <span>
+                            {bootstrap.firewallStatus === 'blocked_by_policy'
+                              ? '系统防火墙存在阻止规则或组策略限制, 请在 Windows 防火墙中手动放行.'
+                              : 'Windows 防火墙尚未添加局域网子网放行规则.'}
+                          </span>
+                          {bootstrap.firewallStatus !== 'blocked_by_policy' && (
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={firewallBusy}
+                              onClick={handleEnsureDesktopFirewall}
+                            >
+                              {firewallBusy ? '授权中…' : '一键放行防火墙'}
+                            </button>
+                          )}
+                        </div>
+                      )}
                   </div>
                   <div className="field full" style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
                     <label className="checkbox-row" style={{ marginBottom: 8 }}>

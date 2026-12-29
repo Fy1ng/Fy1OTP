@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.UserManager
 import androidx.core.content.ContextCompat
 import com.fy1ng.fy1otp.core.AndroidFileStorageBackend
+import com.fy1ng.fy1otp.core.AndroidLanNetworkProvider
 import com.fy1ng.fy1otp.core.CredentialStore
 import com.fy1ng.fy1otp.core.Fy1OtpApiClient
 import com.fy1ng.fy1otp.core.LanDiscoveryScanner
@@ -28,8 +29,9 @@ import kotlinx.coroutines.launch
 
 class AppContainer(appContext: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val apiClient = Fy1OtpApiClient()
-    val lanScanner = LanDiscoveryScanner(apiClient)
+    val networkProvider = AndroidLanNetworkProvider(appContext)
+    val apiClient = Fy1OtpApiClient(networkProvider = networkProvider)
+    val lanScanner = LanDiscoveryScanner(apiClient, networkProvider)
     val credentialStore = CredentialStore(
         backend = AndroidFileStorageBackend(appContext),
     )
@@ -46,17 +48,22 @@ class AppContainer(appContext: Context) {
 
     private fun registerConnectivityFlush(context: Context) {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
-        val req = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
+        // Watch all physical & VPN network transitions (including pure offline LAN Wi-Fi without WAN Internet)
+        // so stale pooled sockets are evicted immediately and queued SMS OTPs flush as soon as LAN comes up.
+        val req = NetworkRequest.Builder().build()
         try {
             cm.registerNetworkCallback(
                 req,
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
+                        apiClient.evictAllConnections()
                         appScope.launch {
                             relayEngine.onNetworkAvailable()
                         }
+                    }
+
+                    override fun onLost(network: Network) {
+                        apiClient.evictAllConnections()
                     }
                 }
             )

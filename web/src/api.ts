@@ -139,10 +139,17 @@ export const api = {
     });
   },
 
-  discoverDesktopLAN(signal?: AbortSignal) {
+  discoverDesktopLAN(opts?: { signal?: AbortSignal; includeSubnetFallback?: boolean }) {
     return req<{ items: DiscoveredLANServer[]; via: string }>('/_desktop/discover', {
       method: 'POST',
-      signal,
+      body: JSON.stringify({ includeSubnetFallback: Boolean(opts?.includeSubnetFallback) }),
+      signal: opts?.signal,
+    });
+  },
+
+  ensureDesktopFirewall() {
+    return req<DesktopBootstrap>('/_desktop/ensure-firewall', {
+      method: 'POST',
     });
   },
 

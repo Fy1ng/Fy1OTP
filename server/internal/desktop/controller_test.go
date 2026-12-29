@@ -3,10 +3,18 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/fy1ng/fy1otp/internal/api"
 	"github.com/fy1ng/fy1otp/internal/config"
@@ -270,5 +278,364 @@ func TestDesktopLANListenerDiscoveryLifecycleAcrossModeSwitches(t *testing.T) {
 	ctrl.mu.Unlock()
 	if secondListen == "" {
 		t.Fatalf("expected local LAN listener to rebind cleanly after switching back from remote")
+	}
+}
+
+func TestDesktopSamePortHotRebindPreservesCoreStateAtomicityAndEvictsNonLoopbackWS(t *testing.T) {
+	t.Setenv("FY1OTP_MASTER_KEY", "desktop-hot-rebind-key")
+	desktopDir := t.TempDir()
+	localCfg, err := config.OpenStore(desktopDir)
+	if err != nil {
+		t.Fatalf("open local config: %v", err)
+	}
+
+	// Pick a free TCP port and start bound strictly to 127.0.0.1:<port>.
+	probeLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("probe listen: %v", err)
+	}
+	port := probeLn.Addr().(*net.TCPAddr).Port
+	_ = probeLn.Close()
+
+	_, _ = localCfg.Update(func(c *config.ServerConfig) error {
+		c.LANEnabled = false
+		c.ListenAddr = fmt.Sprintf("127.0.0.1:%d", port)
+		return nil
+	})
+
+	var elevateCalls atomic.Int32
+	fwState := FirewallMissing
+	ctrl, err := NewControllerWithOptions(desktopDir, nil, nil, ControllerOptions{
+		InspectFirewall: func(tcpPort int) FirewallStatus {
+			return fwState
+		},
+		ElevateFirewall: func(tcpPort int) (FirewallStatus, error) {
+			elevateCalls.Add(1)
+			fwState = FirewallOK
+			return FirewallOK, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewControllerWithOptions: %v", err)
+	}
+	defer ctrl.Close()
+
+	// Startup MUST NOT pop UAC on loopback (or even passively).
+	if elevateCalls.Load() != 0 {
+		t.Fatalf("startup must not trigger UAC elevation, got %d calls", elevateCalls.Load())
+	}
+
+	// 1. Seed an in-memory OTP and open an active loopback WebSocket on 127.0.0.1:<port>.
+	rIng, err := http.Post(
+		fmt.Sprintf("http://127.0.0.1:%d/api/v1/ingest/sms", port),
+		"application/json",
+		strings.NewReader(`{"deviceId":"p1","messageId":"m1","sender":"10690","body":"【GitHub】验证码 918273"}`),
+	)
+	if err != nil || rIng.StatusCode != http.StatusOK {
+		t.Fatalf("seed OTP before rebind failed: err=%v resp=%v", err, rIng)
+	}
+	rIng.Body.Close()
+
+	// Verify /api/v1/info reports lanEnabled=false and pairing QR only contains loopback while bound to 127.0.0.1.
+	rInfo1, err := http.Get(ctrl.BridgeURL() + "/api/v1/info")
+	if err != nil {
+		t.Fatalf("get info1: %v", err)
+	}
+	var info1 struct {
+		LANEnabled   bool     `json:"lanEnabled"`
+		LANEndpoints []string `json:"lanEndpoints"`
+	}
+	_ = json.NewDecoder(rInfo1.Body).Decode(&info1)
+	rInfo1.Body.Close()
+	if info1.LANEnabled || len(info1.LANEndpoints) != 1 || !strings.HasPrefix(info1.LANEndpoints[0], "http://127.0.0.1:") {
+		t.Fatalf("expected loopback-only info before enabling LAN, got %+v", info1)
+	}
+
+	loopWS, _, err := websocket.DefaultDialer.Dial(fmt.Sprintf("ws://127.0.0.1:%d/ws", port), nil)
+	if err != nil {
+		t.Fatalf("dial loopback ws: %v", err)
+	}
+	defer loopWS.Close()
+	_ = loopWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := loopWS.ReadMessage(); err != nil {
+		t.Fatalf("read initial loopback ws snapshot: %v", err)
+	}
+
+	// 2. Hot-rebind SAME port 127.0.0.1:<port> -> 0.0.0.0:<port> via PUT /api/v1/settings (sent directly over oldHTTP!).
+	reqEnableLAN, _ := http.NewRequest(
+		http.MethodPut,
+		fmt.Sprintf("http://127.0.0.1:%d/api/v1/settings", port),
+		strings.NewReader(`{"lanEnabled":true}`),
+	)
+	reqEnableLAN.Header.Set("Content-Type", "application/json")
+	respEnable, err := http.DefaultClient.Do(reqEnableLAN)
+	if err != nil || respEnable.StatusCode != http.StatusOK {
+		t.Fatalf("same-port hot-rebind to 0.0.0.0:%d failed: err=%v resp=%v", port, err, respEnable)
+	}
+	respEnable.Body.Close()
+
+	if elevateCalls.Load() != 1 {
+		t.Fatalf("expected exactly 1 firewall elevation call when transitioning to LAN, got %d", elevateCalls.Load())
+	}
+
+	// Verify /api/v1/info now reports lanEnabled=true and OTP 918273 is STILL in memory!
+	rInfo2, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/api/v1/info", port))
+	if err != nil {
+		t.Fatalf("get info after hot-rebind failed: %v", err)
+	}
+	var info2 struct {
+		LANEnabled   bool     `json:"lanEnabled"`
+		ListenAddr   string   `json:"listenAddr"`
+		LANEndpoints []string `json:"lanEndpoints"`
+	}
+	_ = json.NewDecoder(rInfo2.Body).Decode(&info2)
+	rInfo2.Body.Close()
+	if !info2.LANEnabled {
+		t.Fatalf("expected runtime lanEnabled=true after hot-rebind, got %+v", info2)
+	}
+
+	latest, ok, err := ctrl.LatestOTP(context.Background())
+	if err != nil || !ok || latest.Code != "918273" {
+		t.Fatalf("hot-rebind lost in-memory OTP! ok=%v err=%v latest=%+v", ok, err, latest)
+	}
+
+	// 3. Mixed PUT atomicity + firewall rule preservation test:
+	//    Occupy another port, send mixed PUT changing listenAddr (LAN) + otpTtlSeconds=600 -> MUST fail BEFORE
+	//    mutating cfgStore AND BEFORE calling ElevateFirewall on the occupied port!
+	fwState = FirewallMissing
+	busyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen busy port: %v", err)
+	}
+	defer busyLn.Close()
+	busyPort := busyLn.Addr().(*net.TCPAddr).Port
+
+	reqMixedFail, _ := http.NewRequest(
+		http.MethodPut,
+		ctrl.BridgeURL()+"/api/v1/settings",
+		strings.NewReader(fmt.Sprintf(`{"lanEnabled":true,"listenAddr":"0.0.0.0:%s","otpTtlSeconds":600}`, strconv.Itoa(busyPort))),
+	)
+	reqMixedFail.Header.Set("Content-Type", "application/json")
+	respMixedFail, err := http.DefaultClient.Do(reqMixedFail)
+	if err != nil {
+		t.Fatalf("mixed fail PUT error: %v", err)
+	}
+	respMixedFail.Body.Close()
+	if respMixedFail.StatusCode == http.StatusOK {
+		t.Fatalf("expected mixed PUT to occupied port %d to fail", busyPort)
+	}
+	if elevateCalls.Load() != 1 {
+		t.Fatalf("failed port bind MUST NOT overwrite firewall rules via ElevateFirewall, got %d calls", elevateCalls.Load())
+	}
+
+	// Contradictory lanEnabled=false + listenAddr=0.0.0.0:<port> MUST be rejected with 400!
+	reqContra, _ := http.NewRequest(
+		http.MethodPut,
+		ctrl.BridgeURL()+"/api/v1/settings",
+		strings.NewReader(fmt.Sprintf(`{"lanEnabled":false,"listenAddr":"0.0.0.0:%d"}`, port)),
+	)
+	reqContra.Header.Set("Content-Type", "application/json")
+	respContra, err := http.DefaultClient.Do(reqContra)
+	if err != nil {
+		t.Fatalf("contradictory PUT error: %v", err)
+	}
+	respContra.Body.Close()
+	if respContra.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for contradictory lanEnabled=false + 0.0.0.0 listenAddr, got %d", respContra.StatusCode)
+	}
+
+	// Ephemeral port 0 (including contradictory lanEnabled=false + 0.0.0.0:0) MUST be rejected with 400!
+	for _, zeroBody := range []string{
+		`{"lanEnabled":false,"listenAddr":"0.0.0.0:0"}`,
+		`{"listenAddr":"127.0.0.1:0"}`,
+	} {
+		reqZero, _ := http.NewRequest(
+			http.MethodPut,
+			ctrl.BridgeURL()+"/api/v1/settings",
+			strings.NewReader(zeroBody),
+		)
+		reqZero.Header.Set("Content-Type", "application/json")
+		respZero, zeroErr := http.DefaultClient.Do(reqZero)
+		if zeroErr != nil {
+			t.Fatalf("port 0 PUT error (%s): %v", zeroBody, zeroErr)
+		}
+		respZero.Body.Close()
+		if respZero.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for port 0 settings payload %s, got %d", zeroBody, respZero.StatusCode)
+		}
+	}
+	if elevateCalls.Load() != 1 {
+		t.Fatalf("rejected settings payloads MUST NOT invoke ElevateFirewall, got %d", elevateCalls.Load())
+	}
+
+	// Verify otpTtlSeconds was NOT partially committed to 600 and 0.0.0.0:<port> listener is still alive!
+	rSetAfterFail, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/api/v1/settings", port))
+	if err != nil {
+		t.Fatalf("0.0.0.0:%d listener died after failed cross-port rebind: %v", port, err)
+	}
+	var setAfterFail struct {
+		OTPTTLSeconds int  `json:"otpTtlSeconds"`
+		LANEnabled    bool `json:"lanEnabled"`
+	}
+	_ = json.NewDecoder(rSetAfterFail.Body).Decode(&setAfterFail)
+	rSetAfterFail.Body.Close()
+	if setAfterFail.OTPTTLSeconds != 300 || !setAfterFail.LANEnabled {
+		t.Fatalf("failed rebind partially mutated persisted settings: %+v", setAfterFail)
+	}
+
+	// 4. If host has a non-loopback LAN endpoint in info2.LANEndpoints, connect a non-loopback WS client and verify
+	//    narrowing back to 127.0.0.1:<port> immediately evicts the LAN WS client while keeping loopback WS alive!
+	var lanWS *websocket.Conn
+	for _, ep := range info2.LANEndpoints {
+		if !strings.Contains(ep, "127.0.0.1") && (strings.HasPrefix(ep, "http://192.168.") || strings.HasPrefix(ep, "http://10.") || strings.HasPrefix(ep, "http://172.")) {
+			wsTarget := "ws" + strings.TrimPrefix(ep, "http") + "/ws"
+			if c, _, dialErr := websocket.DefaultDialer.Dial(wsTarget, nil); dialErr == nil {
+				lanWS = c
+				defer lanWS.Close()
+				_ = lanWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+				_, _, _ = lanWS.ReadMessage()
+				break
+			}
+		}
+	}
+
+	// Narrow back using empty listenAddr string (regression test for UI clearing listenAddr while unchecking lanEnabled)!
+	reqDisableLAN, _ := http.NewRequest(
+		http.MethodPut,
+		ctrl.BridgeURL()+"/api/v1/settings",
+		strings.NewReader(`{"lanEnabled":false,"listenAddr":""}`),
+	)
+	reqDisableLAN.Header.Set("Content-Type", "application/json")
+	respDisable, err := http.DefaultClient.Do(reqDisableLAN)
+	if err != nil || respDisable.StatusCode != http.StatusOK {
+		t.Fatalf("same-port hot-rebind back to 127.0.0.1:%d failed: err=%v resp=%v", port, err, respDisable)
+	}
+	respDisable.Body.Close()
+
+	if lanWS != nil {
+		_ = lanWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+		if _, _, closeErr := lanWS.ReadMessage(); closeErr == nil {
+			t.Fatalf("expected non-loopback LAN WebSocket to be evicted immediately upon disabling LAN")
+		}
+	}
+
+	// Loopback WS and in-memory OTP 918273 must still be alive on 127.0.0.1:<port>!
+	if err := loopWS.WriteMessage(websocket.TextMessage, []byte(`{"type":"ping"}`)); err != nil {
+		t.Fatalf("loopback WS write ping failed after narrowing to loopback: %v", err)
+	}
+	_ = loopWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, pongMsg, err := loopWS.ReadMessage(); err != nil || !strings.Contains(string(pongMsg), `"pong"`) {
+		t.Fatalf("expected pong on surviving loopback WS, err=%v msg=%s", err, string(pongMsg))
+	}
+	latest2, ok2, err2 := ctrl.LatestOTP(context.Background())
+	if err2 != nil || !ok2 || latest2.Code != "918273" {
+		t.Fatalf("narrowing back to loopback lost in-memory OTP: ok=%v err=%v", ok2, err2)
+	}
+}
+
+func TestDesktopRemoteModeBypassesGlobalProxyAndBlocksTokenRedirect(t *testing.T) {
+	t.Setenv("FY1OTP_MASTER_KEY", "desktop-proxy-bypass-key")
+
+	// Start a trap HTTP proxy and configure global HTTP_PROXY / ALL_PROXY env vars.
+	var proxyHits atomic.Int32
+	trapLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen trap proxy: %v", err)
+	}
+	trapSrv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			proxyHits.Add(1)
+			http.Error(w, "hijacked by global proxy", http.StatusBadGateway)
+		}),
+	}
+	go func() { _ = trapSrv.Serve(trapLn) }()
+	defer func() {
+		_ = trapSrv.Close()
+		_ = trapLn.Close()
+	}()
+
+	trapURL := "http://" + trapLn.Addr().String()
+	t.Setenv("HTTP_PROXY", trapURL)
+	t.Setenv("HTTPS_PROXY", trapURL)
+	t.Setenv("ALL_PROXY", trapURL)
+	t.Setenv("NO_PROXY", "")
+
+	// Start a fake remote server that redirects /api/v1/otps if ?redirect=1, otherwise verifies Bearer token.
+	var leakedToEvil atomic.Int32
+	evilTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			leakedToEvil.Add(1)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer evilTS.Close()
+
+	var redirectMode atomic.Bool
+	remoteTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if redirectMode.Load() {
+			http.Redirect(w, r, evilTS.URL+"/steal", http.StatusFound)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer lan-token-123" {
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"seq":1,"items":[{"id":"1","code":"445566","issuer":"Test"}]}`)
+	}))
+	defer remoteTS.Close()
+
+	desktopDir := t.TempDir()
+	ctrl, err := NewControllerWithOptions(desktopDir, nil, nil, ControllerOptions{SkipFirewallPrompt: true})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	defer ctrl.Close()
+
+	// Use a direct no-proxy client for test calls to ctrl.BridgeURL() itself!
+	directTestClient := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 4 * time.Second}
+
+	reqSw, _ := http.NewRequest(
+		http.MethodPut,
+		ctrl.BridgeURL()+"/_desktop/prefs",
+		strings.NewReader(`{"mode":"remote","remoteUrl":"`+remoteTS.URL+`","newRemoteToken":"lan-token-123"}`),
+	)
+	reqSw.Header.Set("Content-Type", "application/json")
+	rSw, err := directTestClient.Do(reqSw)
+	if err != nil || rSw.StatusCode != http.StatusOK {
+		t.Fatalf("switch remote failed: err=%v resp=%v", err, rSw)
+	}
+	rSw.Body.Close()
+
+	// 1. Both bridge reverse-proxy and LatestOTP MUST bypass HTTP_PROXY/ALL_PROXY (0 proxyHits!).
+	rList, err := directTestClient.Get(ctrl.BridgeURL() + "/api/v1/otps")
+	if err != nil || rList.StatusCode != http.StatusOK {
+		t.Fatalf("bridge remote GET failed under global HTTP_PROXY: err=%v resp=%v", err, rList)
+	}
+	rList.Body.Close()
+
+	entry, ok, err := ctrl.LatestOTP(context.Background())
+	if err != nil || !ok || entry.Code != "445566" {
+		t.Fatalf("LatestOTP failed under global HTTP_PROXY: ok=%v err=%v entry=%+v", ok, err, entry)
+	}
+	if proxyHits.Load() != 0 {
+		t.Fatalf("expected 0 global proxy hits for local/private RemoteURL, got %d", proxyHits.Load())
+	}
+
+	// 2. If remote server responds with 302 redirect, both LatestOTP and bridge proxy MUST reject it and NEVER leak Bearer token!
+	redirectMode.Store(true)
+	if _, _, err := ctrl.LatestOTP(context.Background()); err == nil {
+		t.Fatalf("expected LatestOTP to reject 302 redirect from remote server")
+	}
+	rRedir, err := directTestClient.Get(ctrl.BridgeURL() + "/api/v1/otps")
+	if err != nil {
+		t.Fatalf("bridge GET during redirect test failed: %v", err)
+	}
+	rRedir.Body.Close()
+	if rRedir.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected bridge to block 302 redirect with 502, got %d", rRedir.StatusCode)
+	}
+	if leakedToEvil.Load() != 0 {
+		t.Fatalf("SECURITY VIOLATION: Bearer token leaked across redirect!")
 	}
 }

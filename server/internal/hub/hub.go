@@ -28,6 +28,7 @@ type Client struct {
 	conn       *websocket.Conn
 	send       chan []byte
 	snapshotAt uint64
+	isLoopback bool
 	closeOnce  sync.Once
 }
 
@@ -71,10 +72,17 @@ func (h *Hub) RegisterAndSnapshot(conn *websocket.Conn, snapshotFn func(seq uint
 // and emitting the initial snapshot, preventing stale upgraded connections from registering after
 // a concurrent DisconnectAll (e.g., auth secret rotation).
 func (h *Hub) RegisterAndSnapshotIf(conn *websocket.Conn, checkFn func() bool, snapshotFn func(seq uint64) any) (*Client, bool) {
+	return h.RegisterAndSnapshotWithPeer(conn, true, checkFn, snapshotFn)
+}
+
+// RegisterAndSnapshotWithPeer registers conn along with whether its TCP peer is local loopback,
+// enabling selective eviction of external LAN WebSocket subscribers when LAN listening is turned off.
+func (h *Hub) RegisterAndSnapshotWithPeer(conn *websocket.Conn, isLoopback bool, checkFn func() bool, snapshotFn func(seq uint64) any) (*Client, bool) {
 	c := &Client{
-		hub:  h,
-		conn: conn,
-		send: make(chan []byte, sendBufferSize),
+		hub:        h,
+		conn:       conn,
+		send:       make(chan []byte, sendBufferSize),
+		isLoopback: isLoopback,
 	}
 
 	h.mu.Lock()
@@ -159,6 +167,24 @@ func (h *Hub) DisconnectAll() {
 	for c := range h.clients {
 		clients = append(clients, c)
 		delete(h.clients, c)
+	}
+	h.mu.Unlock()
+
+	for _, c := range clients {
+		c.close()
+	}
+}
+
+// DisconnectNonLoopback evicts all active non-loopback WebSocket subscribers (used when narrowing
+// runtime listener scope from LAN back to 127.0.0.1 loopback without restarting Core).
+func (h *Hub) DisconnectNonLoopback() {
+	h.mu.Lock()
+	clients := make([]*Client, 0, len(h.clients))
+	for c := range h.clients {
+		if !c.isLoopback {
+			clients = append(clients, c)
+			delete(h.clients, c)
+		}
 	}
 	h.mu.Unlock()
 

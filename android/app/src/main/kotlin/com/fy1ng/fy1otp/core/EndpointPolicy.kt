@@ -18,6 +18,16 @@ data class ValidatedEndpoint(
 ) {
     val isCleartextLan: Boolean
         get() = kind == EndpointKind.PRIVATE_LAN_HTTP
+
+    /** True for RFC1918 IPv4 or IPv6 ULA literal hosts regardless of http:// or https:// scheme. */
+    val isPrivateLanHost: Boolean
+        get() = EndpointPolicy.isPrivateLanLiteral(host)
+
+    /** True for private LAN, Tailscale/CGNAT (100.64/10), or loopback literals regardless of scheme. */
+    val isLocalOrOverlayHost: Boolean
+        get() = isPrivateLanHost ||
+            EndpointPolicy.isTailscaleCgnatIpv4(host) ||
+            EndpointPolicy.isLoopbackLiteral(host)
 }
 
 sealed interface EndpointValidationResult {
@@ -141,6 +151,11 @@ object EndpointPolicy {
         }
         val octets = parseIpv4Octets(host) ?: return false
         return octets[0] == 127
+    }
+
+    fun isPrivateLanLiteral(host: String): Boolean {
+        val bare = host.trim().removeSurrounding("[", "]")
+        return isPrivateRfc1918Ipv4(bare) || isIpv6UlaLiteral(bare)
     }
 
     private fun isIpv6UlaLiteral(host: String): Boolean {

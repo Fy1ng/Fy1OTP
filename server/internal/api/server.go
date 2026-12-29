@@ -37,13 +37,23 @@ const (
 	maxWSTickets      = 256
 )
 
+// PreparedListenChange represents a pre-bound TCP listener staged before config persistence:
+//   - Commit starts serving HTTP & UDP discovery ONLY AFTER ServerConfig and auth settings have been committed.
+//   - Rollback closes the staged listener and restores the prior listener (or marks unbound if recovery fails).
+type PreparedListenChange struct {
+	ActualBoundAddr string
+	Commit          func()
+	Rollback        func() error
+}
+
 // Options configures the core HTTP/WebSocket Server.
 type Options struct {
-	DataDir             string
-	EffectiveListenAddr string // actual runtime bind addr (overrides cfg.ListenAddr in /info & pairing)
-	EnableWebUI         bool
-	WebFS               fs.FS // built frontend dist FS (optional)
-	OnNewOTP            func(entry otp.Entry)
+	DataDir                   string
+	EffectiveListenAddr       string // actual runtime bind addr (overrides cfg.ListenAddr in /info & pairing)
+	EnableWebUI               bool
+	WebFS                     fs.FS // built frontend dist FS (optional)
+	OnNewOTP                  func(entry otp.Entry)
+	OnPrepareListenAddrChange func(core *Server, prevAddr, nextAddr string) (*PreparedListenChange, error)
 }
 
 type pairingSession struct {
@@ -71,12 +81,16 @@ type Server struct {
 	lanScanner    *discovery.CoalescedScanner
 	discoveryResp *discovery.Responder
 
-	authEpoch atomic.Uint64
+	authEpoch  atomic.Uint64
+	lanEpoch   atomic.Uint64
+	settingsMu sync.Mutex
 
-	mu        sync.Mutex
-	sessions  map[string]time.Time
-	wsTickets map[string]wsTicket
-	pairings  map[string]*pairingSession
+	mu            sync.Mutex
+	effectiveAddr string
+	listenUnbound bool
+	sessions      map[string]time.Time
+	wsTickets     map[string]wsTicket
+	pairings      map[string]*pairingSession
 
 	onNewOTP func(otp.Entry)
 }
@@ -88,15 +102,16 @@ func NewServer(cfgStore *config.Store, opts Options) *Server {
 	wsHub := hub.New()
 
 	s := &Server{
-		opts:       opts,
-		cfgStore:   cfgStore,
-		otpStore:   otpStore,
-		hub:        wsHub,
-		lanScanner: discovery.NewCoalescedScanner(discovery.ScanOptions{}),
-		sessions:   make(map[string]time.Time),
-		wsTickets:  make(map[string]wsTicket),
-		pairings:   make(map[string]*pairingSession),
-		onNewOTP:   opts.OnNewOTP,
+		opts:          opts,
+		cfgStore:      cfgStore,
+		otpStore:      otpStore,
+		hub:           wsHub,
+		lanScanner:    discovery.NewCoalescedScanner(discovery.ScanOptions{}),
+		effectiveAddr: strings.TrimSpace(opts.EffectiveListenAddr),
+		sessions:      make(map[string]time.Time),
+		wsTickets:     make(map[string]wsTicket),
+		pairings:      make(map[string]*pairingSession),
+		onNewOTP:      opts.OnNewOTP,
 	}
 
 	s.oauthMgr = oauth.NewManager(func(accountID string, expectedVersion uint64, tok oauth.TokenResult) error {
@@ -134,6 +149,42 @@ func NewServer(cfgStore *config.Store, opts Options) *Server {
 // StartWorkers starts background email listeners for all enabled accounts.
 func (s *Server) StartWorkers() {
 	s.mailMgr.SyncFromConfig()
+}
+
+// SetEffectiveListenAddr updates the runtime bound listener address safely.
+// When narrowing from LAN to loopback-only, increments lanEpoch and evicts non-loopback WebSockets.
+func (s *Server) SetEffectiveListenAddr(addr string) {
+	trimmed := strings.TrimSpace(addr)
+	_, nonLoopback := discovery.IsNonLoopbackBoundAddrString(trimmed)
+
+	s.mu.Lock()
+	s.effectiveAddr = trimmed
+	s.listenUnbound = false
+	if !nonLoopback {
+		s.lanEpoch.Add(1)
+	}
+	s.mu.Unlock()
+
+	if !nonLoopback {
+		s.hub.DisconnectNonLoopback()
+	}
+}
+
+// SetListenUnbound marks the external TCP listener as currently down (e.g., if both target and fallback binds failed),
+// stops passive UDP LAN discovery, and disconnects non-loopback WebSocket subscribers.
+func (s *Server) SetListenUnbound() {
+	s.mu.Lock()
+	s.effectiveAddr = ""
+	s.listenUnbound = true
+	s.lanEpoch.Add(1)
+	resp := s.discoveryResp
+	s.discoveryResp = nil
+	s.mu.Unlock()
+
+	if resp != nil {
+		resp.Close()
+	}
+	s.hub.DisconnectNonLoopback()
 }
 
 // StartLANDiscovery starts the passive UDP discovery responder ONLY if boundAddr
@@ -499,7 +550,14 @@ func (s *Server) handleDiscoverLAN(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := s.lanScanner.Scan(r.Context())
+	var scanReq struct {
+		IncludeSubnetFallback bool `json:"includeSubnetFallback"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&scanReq)
+	}
+
+	items, err := s.lanScanner.ScanWithFallback(r.Context(), scanReq.IncludeSubnetFallback)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "LAN discovery failed: "+err.Error())
 		return
@@ -507,9 +565,16 @@ func (s *Server) handleDiscoverLAN(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []discovery.DiscoveredServer{}
 	}
+	via := "udp"
+	for _, it := range items {
+		if it.Source == "unicast" {
+			via = "unicast"
+			break
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
-		"via":   "udp",
+		"via":   via,
 	})
 }
 
@@ -566,21 +631,42 @@ func (s *Server) handleLogoutSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"authenticated": false})
 }
 
-func (s *Server) effectiveListenAddr(cfg config.ServerConfig) string {
-	if strings.TrimSpace(s.opts.EffectiveListenAddr) != "" {
-		return strings.TrimSpace(s.opts.EffectiveListenAddr)
+func (s *Server) effectiveListenState(cfg config.ServerConfig) (addr string, unbound bool) {
+	s.mu.Lock()
+	eff := s.effectiveAddr
+	unbound = s.listenUnbound
+	s.mu.Unlock()
+	if unbound {
+		return "", true
 	}
-	return cfg.ListenAddr
+	if eff != "" {
+		return eff, false
+	}
+	return strings.TrimSpace(cfg.ListenAddr), false
+}
+
+func (s *Server) isRuntimeLANAllowed() bool {
+	cfg := s.cfgStore.Get()
+	listen, unbound := s.effectiveListenState(cfg)
+	if unbound {
+		return false
+	}
+	_, nonLoopback := discovery.IsNonLoopbackBoundAddrString(listen)
+	return nonLoopback
 }
 
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfgStore.Get()
-	listen := s.effectiveListenAddr(cfg)
+	listen, unbound := s.effectiveListenState(cfg)
+	_, runtimeLAN := discovery.IsNonLoopbackBoundAddrString(listen)
+	if unbound {
+		runtimeLAN = false
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":       AppVersion,
 		"listenAddr":    listen,
-		"lanEnabled":    cfg.LANEnabled || strings.HasPrefix(listen, "0.0.0.0:") || strings.HasPrefix(listen, ":"),
-		"lanEndpoints":  s.lanEndpoints(listen),
+		"lanEnabled":    runtimeLAN,
+		"lanEndpoints":  s.lanEndpoints(listen, unbound),
 		"otpTtlSeconds": cfg.OTPTTLSeconds,
 		"wsClients":     s.hub.ClientCount(),
 	})
@@ -871,12 +957,22 @@ func (s *Server) ingestAndBroadcast(req otp.IngestRequest) otp.AddResult {
 
 func (s *Server) handleCreatePairing(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfgStore.Get()
+	listen, unbound := s.effectiveListenState(cfg)
+	if unbound {
+		writeError(w, http.StatusServiceUnavailable, "本地监听端口未就绪, 请在设置与模式中检查监听端口配置")
+		return
+	}
+	endpoints := s.lanEndpoints(listen, false)
+	if len(endpoints) == 0 {
+		writeError(w, http.StatusServiceUnavailable, "当前无可用的监听地址, 请检查网络状态")
+		return
+	}
 	pairID := "pair_" + randomToken(8)
 	token := randomToken(16)
 	ps := &pairingSession{
 		PairID:    pairID,
 		Token:     token,
-		Endpoints: s.lanEndpoints(s.effectiveListenAddr(cfg)),
+		Endpoints: endpoints,
 		ExpiresAt: time.Now().UTC().Add(5 * time.Minute),
 	}
 
@@ -1287,6 +1383,63 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func validateListenAddrSyntax(raw string) error {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return fmt.Errorf("监听地址不能为空")
+	}
+	host, portStr, err := net.SplitHostPort(s)
+	if err != nil {
+		return fmt.Errorf("监听地址格式无效 (示例: 127.0.0.1:18492 或 0.0.0.0:18492)")
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return fmt.Errorf("监听端口超出有效范围 (1-65535)")
+	}
+	cleanHost := strings.ToLower(strings.Trim(host, "[]"))
+	if cleanHost != "" && cleanHost != "localhost" && net.ParseIP(cleanHost) == nil {
+		return fmt.Errorf("监听主机需为 IP 地址或 localhost (例如 127.0.0.1 或 0.0.0.0)")
+	}
+	return nil
+}
+
+func sameListenTarget(a, b string) bool {
+	ha, pa, errA := net.SplitHostPort(strings.TrimSpace(a))
+	hb, pb, errB := net.SplitHostPort(strings.TrimSpace(b))
+	if errA != nil || errB != nil || pa != pb {
+		return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+	}
+	ca := strings.ToLower(strings.Trim(ha, "[]"))
+	cb := strings.ToLower(strings.Trim(hb, "[]"))
+	if ca == "localhost" {
+		ca = "127.0.0.1"
+	}
+	if cb == "localhost" {
+		cb = "127.0.0.1"
+	}
+	if (ca == "" || ca == "0.0.0.0" || ca == "::") && (cb == "" || cb == "0.0.0.0" || cb == "::") {
+		return true
+	}
+	return ca == cb
+}
+
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	s := strings.TrimSpace(remoteAddr)
+	if s == "" {
+		return true
+	}
+	host, _, err := net.SplitHostPort(s)
+	if err != nil {
+		host = s
+	}
+	clean := strings.ToLower(strings.Trim(host, "[]"))
+	if clean == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(clean)
+	return ip != nil && ip.IsLoopback()
+}
+
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var p struct {
 		ListenAddr      *string  `json:"listenAddr"`
@@ -1304,23 +1457,89 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+
+	prevSnap := s.cfgStore.Get()
+	nextListenAddr := prevSnap.ListenAddr
+	nextLANEnabled := prevSnap.LANEnabled
+
+	hasExplicitAddr := p.ListenAddr != nil && strings.TrimSpace(*p.ListenAddr) != ""
+	if hasExplicitAddr {
+		nextListenAddr = strings.TrimSpace(*p.ListenAddr)
+		if err := validateListenAddrSyntax(nextListenAddr); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		_, addrIsLAN := discovery.IsNonLoopbackBoundAddrString(nextListenAddr)
+		if p.LANEnabled != nil && *p.LANEnabled != addrIsLAN {
+			writeError(w, http.StatusBadRequest, "「允许局域网设备接入」开关与填写的监听地址不一致: 仅本机监听请用 127.0.0.1, 局域网监听请用 0.0.0.0 或内网网卡 IP")
+			return
+		}
+		nextLANEnabled = addrIsLAN
+	} else if p.LANEnabled != nil {
+		nextLANEnabled = *p.LANEnabled
+		port := portOf(nextListenAddr, config.DefaultPort)
+		if nextLANEnabled {
+			nextListenAddr = fmt.Sprintf("0.0.0.0:%d", port)
+		} else {
+			nextListenAddr = fmt.Sprintf("127.0.0.1:%d", port)
+		}
+	}
+
+	// Pre-validate auth secret constraint BEFORE touching runtime listener so mixed PUTs are atomic.
+	candidateSecret := prevSnap.SharedSecret
+	candidateAuthEnabled := prevSnap.AuthEnabled
+	if p.ClearSecret {
+		candidateSecret = ""
+		candidateAuthEnabled = false
+	}
+	if p.NewSharedSecret != nil && strings.TrimSpace(*p.NewSharedSecret) != "" {
+		candidateSecret = strings.TrimSpace(*p.NewSharedSecret)
+	}
+	if p.AuthEnabled != nil {
+		if *p.AuthEnabled && candidateSecret == "" {
+			writeError(w, http.StatusBadRequest, "请先设置访问密钥再开启鉴权保护")
+			return
+		}
+		candidateAuthEnabled = *p.AuthEnabled
+	}
+	if p.GlobalProxy != nil && strings.TrimSpace(*p.GlobalProxy) != "" {
+		u, parseErr := url.Parse(strings.TrimSpace(*p.GlobalProxy))
+		if parseErr != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") {
+			writeError(w, http.StatusBadRequest, "全局代理地址格式无效 (支持 http:// 或 socks5://)")
+			return
+		}
+	}
+
+	curEffAddr, curUnbound := s.effectiveListenState(prevSnap)
+	needsRebind := s.opts.OnPrepareListenAddrChange != nil &&
+		(curUnbound || nextListenAddr != prevSnap.ListenAddr || (curEffAddr != "" && !sameListenTarget(curEffAddr, nextListenAddr)))
+
+	// Phase 1: Pre-bind target TCP socket WITHOUT serving HTTP yet so new LAN sockets never execute
+	// handlers against old auth settings and occupied target ports fail cleanly before config/firewall mutation.
+	var prepared *PreparedListenChange
+	if needsRebind {
+		prevRuntimeTarget := curEffAddr
+		if curUnbound {
+			prevRuntimeTarget = ""
+		} else if prevRuntimeTarget == "" {
+			prevRuntimeTarget = prevSnap.ListenAddr
+		}
+		var prepErr error
+		prepared, prepErr = s.opts.OnPrepareListenAddrChange(s, prevRuntimeTarget, nextListenAddr)
+		if prepErr != nil {
+			writeError(w, http.StatusBadRequest, prepErr.Error())
+			return
+		}
+	}
+
+	// Phase 2: Commit updated ServerConfig to encrypted disk store and invalidate old auth sessions BEFORE serving new listener.
 	secretChanged := false
 	mailConfigChanged := false
 	updated, err := s.cfgStore.Update(func(cfg *config.ServerConfig) error {
-		if p.LANEnabled != nil {
-			cfg.LANEnabled = *p.LANEnabled
-			if p.ListenAddr == nil {
-				port := portOf(cfg.ListenAddr, config.DefaultPort)
-				if cfg.LANEnabled {
-					cfg.ListenAddr = fmt.Sprintf("0.0.0.0:%d", port)
-				} else {
-					cfg.ListenAddr = fmt.Sprintf("127.0.0.1:%d", port)
-				}
-			}
-		}
-		if p.ListenAddr != nil && strings.TrimSpace(*p.ListenAddr) != "" {
-			cfg.ListenAddr = strings.TrimSpace(*p.ListenAddr)
-		}
+		cfg.LANEnabled = nextLANEnabled
+		cfg.ListenAddr = nextListenAddr
 		if p.AllowedHosts != nil {
 			cleaned := make([]string, 0, len(p.AllowedHosts))
 			for _, h := range p.AllowedHosts {
@@ -1348,34 +1567,29 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 				mailConfigChanged = true
 			}
 		}
-		if p.ClearSecret {
-			cfg.SharedSecret = ""
-			cfg.AuthEnabled = false
+		if cfg.SharedSecret != candidateSecret || cfg.AuthEnabled != candidateAuthEnabled {
 			secretChanged = true
 		}
-		if p.NewSharedSecret != nil && strings.TrimSpace(*p.NewSharedSecret) != "" {
-			cfg.SharedSecret = strings.TrimSpace(*p.NewSharedSecret)
-			secretChanged = true
-		}
-		if p.AuthEnabled != nil {
-			if *p.AuthEnabled && cfg.SharedSecret == "" {
-				return fmt.Errorf("请先设置访问密钥再开启鉴权保护")
-			}
-			if cfg.AuthEnabled != *p.AuthEnabled {
-				secretChanged = true
-			}
-			cfg.AuthEnabled = *p.AuthEnabled
-		}
+		cfg.SharedSecret = candidateSecret
+		cfg.AuthEnabled = candidateAuthEnabled
 		return nil
 	})
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		if prepared != nil && prepared.Rollback != nil {
+			_ = prepared.Rollback()
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
 	s.otpStore.SetTTLSeconds(updated.OTPTTLSeconds)
 	if secretChanged {
 		s.invalidateAllSessions()
+	}
+
+	// Phase 3: Activate pre-bound listener & UDP discovery (and post-commit firewall rule update).
+	if prepared != nil && prepared.Commit != nil {
+		prepared.Commit()
 	}
 	if mailConfigChanged {
 		// Bump versions so active workers immediately pick up updated global proxy or spam monitoring toggle.
@@ -1503,9 +1717,15 @@ func (s *Server) handleOAuthStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
-	// Capture authEpoch BEFORE reading config so a concurrent secret rotation
-	// (which updates config first and increments authEpoch second) is always detected.
+	// Capture authEpoch and lanEpoch BEFORE reading config so concurrent secret rotation
+	// or LAN-to-loopback narrowing is always detected atomically upon registration.
 	boundEpoch := s.authEpoch.Load()
+	boundLanEpoch := s.lanEpoch.Load()
+	isLoopbackPeer := isLoopbackRemoteAddr(r.RemoteAddr)
+	if !isLoopbackPeer && !s.isRuntimeLANAllowed() {
+		writeError(w, http.StatusForbidden, "LAN access is disabled")
+		return
+	}
 	cfg := s.cfgStore.Get()
 	authRequired := cfg.AuthEnabled && cfg.SharedSecret != ""
 
@@ -1544,10 +1764,17 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.hub.RegisterAndSnapshotIf(
+	s.hub.RegisterAndSnapshotWithPeer(
 		conn,
+		isLoopbackPeer,
 		func() bool {
-			return s.authEpoch.Load() == boundEpoch
+			if s.authEpoch.Load() != boundEpoch {
+				return false
+			}
+			if !isLoopbackPeer && (!s.isRuntimeLANAllowed() || s.lanEpoch.Load() != boundLanEpoch) {
+				return false
+			}
+			return true
 		},
 		func(seq uint64) any {
 			items, _ := s.otpStore.List("", true)
@@ -1559,8 +1786,26 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
-func (s *Server) lanEndpoints(listenAddr string) []string {
+func (s *Server) lanEndpoints(listenAddr string, unbound bool) []string {
+	if unbound {
+		return []string{}
+	}
 	port := portOf(listenAddr, config.DefaultPort)
+	if host, _, err := net.SplitHostPort(strings.TrimSpace(listenAddr)); err == nil {
+		cleanHost := strings.ToLower(strings.Trim(host, "[]"))
+		if cleanHost == "localhost" {
+			return []string{fmt.Sprintf("http://127.0.0.1:%d", port)}
+		}
+		if ip := net.ParseIP(cleanHost); ip != nil && !ip.IsUnspecified() {
+			if ip.IsLoopback() {
+				return []string{fmt.Sprintf("http://127.0.0.1:%d", port)}
+			}
+			if ip4 := ip.To4(); ip4 != nil {
+				return []string{fmt.Sprintf("http://%s:%d", ip4.String(), port)}
+			}
+			return []string{fmt.Sprintf("http://[%s]:%d", ip.String(), port)}
+		}
+	}
 	ips := detectPreferredLANIPs()
 	out := make([]string, 0, len(ips)+1)
 	for _, ip := range ips {
