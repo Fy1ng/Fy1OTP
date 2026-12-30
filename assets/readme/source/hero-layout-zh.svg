@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="440" viewBox="0 0 1200 440"
+     role="img" aria-labelledby="title desc">
+  <title id="title">Fy1OTP — 纯本地实时短信与邮箱验证码中转工具</title>
+  <desc id="desc">Fy1OTP 纯浅色头图: 瑞士极简排版搭配真实管理台界面与 1:1 真实浏览器扩展内联验证码下拉列表.</desc>
+
+  <defs>
+    <linearGradient id="alabaster-bg" x1="0" y1="0" x2="1200" y2="440" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="52%" stop-color="#F6F8FB"/>
+      <stop offset="100%" stop-color="#EDF2F8"/>
+    </linearGradient>
+    <linearGradient id="logo-sq-bg" x1="24" y1="0" x2="24" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#273043"/>
+      <stop offset="100%" stop-color="#111622"/>
+    </linearGradient>
+    <clipPath id="hero-clip">
+      <rect width="1200" height="440" rx="26"/>
+    </clipPath>
+    <clipPath id="logo-squircle">
+      <path d="M 14.25 0 H 33.75 C 44.25 0 48 3.75 48 14.25 V 33.75 C 48 44.25 44.25 48 33.75 48 H 14.25 C 3.75 48 0 44.25 0 33.75 V 14.25 C 0 3.75 3.75 0 14.25 0 Z"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#hero-clip)">
+    <rect width="1200" height="440" fill="url(#alabaster-bg)"/>
+
+    <line x1="606" y1="36" x2="606" y2="404" stroke="#E2E8F0" stroke-width="1.5"/>
+
+    <g id="title-block" transform="translate(52 48)">
+      <g clip-path="url(#logo-squircle)">
+        <rect width="48" height="48" fill="url(#logo-sq-bg)"/>
+        <g transform="translate(-5.71 -5.26) scale(0.4485)">
+          <path d="M 32 45 C 32 39 36.8 34 43 34 H 88 C 93 34 95.8 39.8 92.6 43.7 L 83.2 55 H 43 C 36.8 55 32 50.6 32 45 Z" fill="#FFFFFF"/>
+          <path d="M 32 72 C 32 66.5 36.5 62 42 62 H 75.5 C 80.3 62 83 67.5 80 71.4 L 68.5 86 C 66.6 88.4 63.7 89.8 60.6 89.8 H 42 C 36.5 89.8 32 85.3 32 79.8 V 72 Z" fill="#F1F5F9" fill-opacity="0.92"/>
+          <circle cx="88" cy="84" r="12.5" fill="#38BDF8"/>
+        </g>
+      </g>
+      <text x="64" y="39"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="44" font-weight="800" letter-spacing="-1.2" fill="#0D1017">Fy1OTP</text>
+
+      <text x="0" y="122"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="30" font-weight="700" fill="#0D1017">把手机短信与邮箱验证码，</text>
+      <text x="0" y="164"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="30" font-weight="700" fill="#0D1017">秒级填入浏览器输入框。</text>
+
+      <text x="0" y="210"
+            font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+            font-size="18.5" font-weight="400" fill="#475569">配合 1Password / Bitwarden，补齐一次性验证码最后一公里。</text>
+
+      <line x1="0" y1="252" x2="520" y2="252" stroke="#DCE3EC" stroke-width="1.5"/>
+
+      <g transform="translate(0 286)">
+        <text x="0" y="0"
+              font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+              font-size="16" font-weight="500" fill="#64748B">运行架构</text>
+        <text x="0" y="32"
+              font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+              font-size="19.5" font-weight="700" fill="#0D1017">纯本地 · 零云端</text>
+
+        <line x1="166" y1="-12" x2="166" y2="38" stroke="#DCE3EC" stroke-width="1.5"/>
+
+        <text x="186" y="0"
+              font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+              font-size="16" font-weight="500" fill="#64748B">隐私边界</text>
+        <text x="186" y="32"
+              font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+              font-size="19.5" font-weight="700" fill="#0D1017">纯内存 · 不落盘</text>
+
+        <line x1="352" y1="-12" x2="352" y2="38" stroke="#DCE3EC" stroke-width="1.5"/>
+
+        <text x="372" y="0"
+              font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+              font-size="16" font-weight="500" fill="#64748B">全平台支持</text>
+        <text x="372" y="32"
+              font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
+              font-size="19.5" font-weight="700" fill="#0D1017">桌面 · 扩展 · 移动</text>
+      </g>
+    </g>
+
+    <!-- Reserved Right Stage for Real Dashboard + 1:1 Authentic Extension Overlay -->
+    <g id="proof-stage" data-box="636,24,528,392"/>
+  </g>
+
+  <rect x="0.75" y="0.75" width="1198.5" height="438.5" rx="25.25" fill="none" stroke="#DCE3EC" stroke-width="1.5"/>
+</svg>

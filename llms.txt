@@ -1,0 +1,37 @@
+# Fy1OTP
+
+> Pure-local, RAM-only, cross-platform real-time SMS and email verification code (OTP) relay and autofill companion for password managers such as 1Password and Bitwarden. Zero third-party cloud relay, zero OTP disk persistence.
+
+Fy1OTP captures incoming SMS verification codes (native Android client or zero-app iPhone Shortcuts webhook) and email verification codes (direct read-only IMAP `IDLE` / OAuth2 across 13+ built-in and custom campus/self-hosted providers) into a local Go core engine. Codes live strictly in bounded-TTL memory, stream over LAN/WebSocket to Chromium/Firefox browser autofill overlays and non-activating desktop alerts (Windows, macOS, Linux), and reverse-push email OTPs back to Android with default-on auto-clipboard write for one-tap mobile IME keyboard paste.
+
+## Key Technical Guarantees
+
+- **RAM-only OTP lifecycle**: Plaintext OTP codes, SMS bodies, and email snippets are never written to logs, config files, caches, or databases; they expire automatically in memory.
+- **Encrypted credentials at rest**: Email passwords, app passwords, OAuth2 tokens, and access secrets are encrypted with AES-256-GCM (DPAPI-protected master key on Windows; `FY1OTP_MASTER_KEY` supported in headless/Docker deployments).
+- **Read-only email capture**: IMAP listeners strictly use read-only `EXAMINE` and `BODY.PEEK[]` so original unread email flags are never modified unless explicitly marked read on copy.
+- **Security boundaries**: Strict `Host` and `Origin` allow-listing prevents DNS rebinding and drive-by web probing; spam-folder OTPs require explicit user confirmation and exact domain matching; browser autofill excludes API-key, secret, and environment-variable fields.
+- **Focus-aware desktop & mobile UX**: Non-activating floating alerts on Windows and macOS (`ConcealedType` / clipboard history privacy flags on copy), native notification fallback on Linux, automatic alert silencing when an active browser tab already focuses an OTP input, and unified 4-state status dot semantics (disconnected red > unread warm orange > warning amber > online sky blue) across desktop tray and browser extension.
+
+## Documentation
+
+- [README (Simplified Chinese)](https://github.com/Fy1ng/Fy1OTP/blob/main/README.md): Primary Chinese overview, live relay demo, screenshots, quick start, and platform matrix.
+- [README (English)](https://github.com/Fy1ng/Fy1OTP/blob/main/README.en.md): Full English overview, live relay demo, quick start, and security model.
+- [Architecture](https://github.com/Fy1ng/Fy1OTP/blob/main/docs/ARCHITECTURE.md): System topology, RAM-only engine invariants, threat model, and platform runtime design.
+- [Cross-End Protocol](https://github.com/Fy1ng/Fy1OTP/blob/main/docs/PROTOCOL.md): HTTP REST & WebSocket wire contracts, LAN UDP discovery (`18493`), QR pairing, and encrypted PC-to-Android mail account sync.
+
+## Repository Layout
+
+- `server/`: Go core engine (`cmd/fy1otp-server` headless binary, `cmd/fy1otp-desktop` Wails v3 Windows/macOS/Linux tray app, `internal/otp`, `internal/imap`, `internal/api`, `internal/desktop`, `internal/config`).
+- `web/`: Shared React + Vite Web Console and frameless desktop floating toast UI embedded into Go binaries.
+- `extension/`: MV3 dual-target browser extension (`dist/` for Chrome/Edge, `dist-firefox/` for Firefox 140+) with closed Shadow DOM plaintext inline autofill, focus presence reporting, and 4-state tray-matching status icons.
+- `android/`: Native Kotlin + Jetpack Compose Android 8.0+ client with SMS relay, LAN discovery, QR pairing, reverse-push email alerts, default-on auto-clipboard write for IME one-tap paste, standalone local IMAP failover, and Android 16 Live Updates / optional floating capsule.
+- `scripts/`: Cross-platform build and packaging helpers (`build-release.ps1`, `build-release.sh`, `package-macos-app.sh`, `package-linux-desktop.sh`, `verify-macos-cloud.sh`, `verify-linux-cloud.sh`).
+- `Dockerfile` & `docker-compose.yml`: Single-command headless container deployment for Linux servers and NAS hosts.
+
+## Common Entry Commands
+
+- Docker / NAS headless server: `docker compose up -d --build`
+- Shared frontend build: `cd web && pnpm install && pnpm run build`
+- Browser extension dual build & test: `cd extension && npm install && npm run typecheck && npx vitest run && npm run build`
+- Go core & desktop tests: `cd server && go test ./...`
+- Android unit tests: `cd android && ./gradlew testDebugUnitTest`
