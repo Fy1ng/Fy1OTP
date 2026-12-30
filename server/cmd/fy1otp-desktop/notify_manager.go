@@ -35,8 +35,9 @@ const (
 	toastWindowHeight = 168
 	toastWindowMargin = 16
 
-	wmMouseActivate = 0x0021
-	maNoActivate    = 3
+	wmMouseActivate     = 0x0021
+	maNoActivate        = 3
+	wmWindowPosChanging = 0x0046
 )
 
 type activeToastState struct {
@@ -392,16 +393,24 @@ func (m *notifyManager) Close() {
 	m.mu.Unlock()
 }
 
-// InterceptWndProc prevents clicking inside the floating toast window from activating/stealing focus.
+// InterceptWndProc prevents clicking inside the floating toast window from activating/stealing focus
+// and blocks Wails's ShowInactive HWND_BOTTOM Z-order demotion from stripping WS_EX_TOPMOST.
 func (m *notifyManager) InterceptWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) (uintptr, bool) {
-	if msg != wmMouseActivate {
+	if msg != wmMouseActivate && msg != wmWindowPosChanging {
 		return 0, false
 	}
 	m.mu.Lock()
 	th := m.toastHWND
 	m.mu.Unlock()
-	if th != 0 && hwnd == th {
+	if th == 0 || hwnd != th {
+		return 0, false
+	}
+	switch msg {
+	case wmMouseActivate:
 		return maNoActivate, true
+	case wmWindowPosChanging:
+		desktop.BlockToastBottomDemotion(hwnd, lParam)
+		return 0, false
 	}
 	return 0, false
 }
