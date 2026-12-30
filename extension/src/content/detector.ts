@@ -119,7 +119,40 @@ const BOX_GROUP_OTP_KEYWORDS = [
   'login verification',
 ];
 
+const SECRET_OR_CONFIG_NEGATIVE_KEYWORDS = [
+  '密钥',
+  '密钥值',
+  '私钥',
+  '公钥',
+  '访问密钥',
+  '运行时密钥',
+  '环境变量',
+  'secret',
+  'secret_key',
+  'secret-key',
+  'api key',
+  'api_key',
+  'api-key',
+  'apikey',
+  'access key',
+  'access_key',
+  'access-key',
+  'authkey',
+  'auth_key',
+  'auth-key',
+  'private key',
+  'private_key',
+  'private-key',
+  'client secret',
+  'client_secret',
+  'client-secret',
+  'webhook secret',
+  'environment variable',
+  'env var',
+];
+
 const CONTEXT_NEGATIVE_KEYWORDS = [
+  ...SECRET_OR_CONFIG_NEGATIVE_KEYWORDS,
   '图形验证码',
   '图片验证码',
   '人机验证',
@@ -182,6 +215,25 @@ const NEGATIVE_KEYWORDS = [
 
 function isSelfConsoleDocument(doc: Document | null | undefined): boolean {
   return Boolean(doc?.documentElement?.hasAttribute('data-fy1otp-console'));
+}
+
+function isSecretOrConfigField(
+  fieldText: string,
+  nearbyText: string,
+  hasStrongFieldKw: boolean
+): boolean {
+  if (hasStrongFieldKw) return false;
+  if (hasAnyKeyword(fieldText, SECRET_OR_CONFIG_NEGATIVE_KEYWORDS)) {
+    return true;
+  }
+  if (
+    nearbyText &&
+    hasAnyKeyword(nearbyText, SECRET_OR_CONFIG_NEGATIVE_KEYWORDS) &&
+    !hasAnyKeyword(nearbyText, STRONG_OTP_KEYWORDS)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function isNonOtpNumericRangeInput(el: HTMLInputElement): boolean {
@@ -627,6 +679,10 @@ export function detectOverlaySingleOTP(el: HTMLInputElement): OTPTarget | null {
     }
   }
 
+  if (isSecretOrConfigField(fieldText, nearbyText, hasStrongFieldKw)) {
+    return null;
+  }
+
   if (hasAnyKeyword(fieldText, NEGATIVE_KEYWORDS) && ac !== 'one-time-code') {
     return null;
   }
@@ -821,6 +877,18 @@ export function detectOTPTargetForElement(el: HTMLInputElement): OTPTarget | nul
       containsKeywordSafe(fieldText, 'passphrase') ||
       (fieldText.includes('密码') && !fieldText.includes('动态密码') && !fieldText.includes('一次性密码'));
     if (ac !== 'one-time-code' && (!hasStrongFieldKw || isPasswordLabeled)) {
+      return null;
+    }
+  }
+
+  // Reject API-key / secret / env-var fields even when sites abuse autocomplete="one-time-code"
+  // as an anti-password-manager autofill hack (e.g. "添加密钥" / "Add Secret" dialogs).
+  if (!hasStrongFieldKw && hasAnyKeyword(fieldText, SECRET_OR_CONFIG_NEGATIVE_KEYWORDS)) {
+    return null;
+  }
+  if (ac === 'one-time-code' && !hasStrongFieldKw) {
+    const nearbyForSecretCheck = getNearbyContextText(el);
+    if (isSecretOrConfigField(fieldText, nearbyForSecretCheck, false)) {
       return null;
     }
   }

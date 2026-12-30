@@ -782,4 +782,65 @@ describe('OTP detector & filler', () => {
       document.documentElement.removeAttribute('data-fy1otp-console');
     }
   });
+
+  it('rejects secret/API-key/env-var inputs abusing autocomplete="one-time-code" while preserving real OTP inputs', () => {
+    // 1. Exact reproduction of Grok Build "添加密钥" dialog (key=TS_AUTHKEY, value placeholder="密钥值")
+    document.body.innerHTML = `
+      <div role="dialog">
+        <h2>添加密钥</h2>
+        <div>
+          <label>键</label>
+          <input id="sec-key" type="text" value="TS_AUTHKEY" />
+          <label>值</label>
+          <input id="sec-val" type="password" placeholder="密钥值" autocomplete="one-time-code" />
+          <span>运行时密钥</span>
+        </div>
+        <p>或将 .env 或 JSON 粘贴到此处</p>
+      </div>
+    `;
+    document.querySelectorAll<HTMLElement>('input').forEach((el) => mockRect(el, 240, 38));
+    expect(detectOTPTargetForElement(document.getElementById('sec-val') as HTMLInputElement)).toBeNull();
+    expect(findOTPTargetsInDocument(document)).toEqual([]);
+
+    // 2. English "Add Secret" / API key dialog with generic "Value" placeholder + anti-autofill one-time-code hack
+    document.body.innerHTML = `
+      <form>
+        <h3>Add Secret</h3>
+        <label for="env-name">Key</label>
+        <input id="env-name" type="text" value="OPENAI_API_KEY" />
+        <label for="env-val">Value</label>
+        <input id="env-val" type="password" placeholder="Value" autocomplete="one-time-code" />
+        <p>Environment variable available at runtime</p>
+      </form>
+    `;
+    document.querySelectorAll<HTMLElement>('input').forEach((el) => mockRect(el, 240, 38));
+    expect(detectOTPTargetForElement(document.getElementById('env-val') as HTMLInputElement)).toBeNull();
+
+    // 3. Direct API key / secret field using one-time-code without surrounding modal heading
+    document.body.innerHTML = `
+      <div>
+        <input id="api-key-val" type="password" name="api_key" placeholder="Secret value" autocomplete="one-time-code" />
+        <input id="client-secret" type="text" aria-label="Client Secret" autocomplete="one-time-code" />
+      </div>
+    `;
+    document.querySelectorAll<HTMLElement>('input').forEach((el) => mockRect(el, 260, 38));
+    expect(detectOTPTargetForElement(document.getElementById('api-key-val') as HTMLInputElement)).toBeNull();
+    expect(detectOTPTargetForElement(document.getElementById('client-secret') as HTMLInputElement)).toBeNull();
+
+    // 4. Positive controls: real SMS/email OTP inputs with autocomplete="one-time-code" MUST still be detected
+    document.body.innerHTML = `
+      <form>
+        <h3>登录验证</h3>
+        <input id="real-ac-otp" type="text" autocomplete="one-time-code" />
+        <input id="real-labeled-otp" type="password" placeholder="请输入 6 位验证码" autocomplete="one-time-code" />
+      </form>
+    `;
+    document.querySelectorAll<HTMLElement>('input').forEach((el) => mockRect(el, 240, 38));
+    const realAc = detectOTPTargetForElement(document.getElementById('real-ac-otp') as HTMLInputElement);
+    const realLabeled = detectOTPTargetForElement(document.getElementById('real-labeled-otp') as HTMLInputElement);
+    expect(realAc).not.toBeNull();
+    expect(realAc?.autoFillEligible).toBe(true);
+    expect(realLabeled).not.toBeNull();
+    expect(realLabeled?.autoFillEligible).toBe(true);
+  });
 });
