@@ -2,7 +2,7 @@
 
 ## 1. Goal & Monorepo Layout
 
-Fy1OTP is a cross-platform, self-hosted real-time OTP (SMS + Email) collector and autofill relay built to complement 1Password / Bitwarden.
+Fy1OTP is a cross-platform, local-first SMS and email verification code (OTP) sync and browser autofill tool.
 
 ```
 Fy1OTP/
@@ -13,7 +13,7 @@ Fy1OTP/
 │   │   └── fy1otp-desktop/# Wails v3.2.0 Desktop Tray GUI (Local Mode + Remote Mode)
 │   └── internal/          # Core engine: config, crypto, otp, mail, oauth, hub, api, webui
 ├── web/                   # Shared Vite + React + TS management UI (embedded in Go)
-├── extension/             # Phase 2: Chrome/Edge MV3 1Password-style inline autofill extension
+├── extension/             # Phase 2: Chrome/Edge/Firefox MV3 inline OTP autofill extension
 └── android/               # Phase 3: Pure native Kotlin + Jetpack Compose SMS client
 ```
 

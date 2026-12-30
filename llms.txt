@@ -1,6 +1,6 @@
 # Fy1OTP
 
-> Pure-local, RAM-only, cross-platform real-time SMS and email verification code (OTP) relay and autofill companion for password managers such as 1Password and Bitwarden. Zero third-party cloud relay, zero OTP disk persistence.
+> Local-first, RAM-only, cross-platform SMS and email verification code (OTP) sync and browser autofill tool. Zero third-party cloud relay, zero OTP disk persistence.
 
 Fy1OTP captures incoming SMS verification codes (native Android client or zero-app iPhone Shortcuts webhook) and email verification codes (direct read-only IMAP `IDLE` / OAuth2 across 13+ built-in and custom campus/self-hosted providers) into a local Go core engine. Codes live strictly in bounded-TTL memory, stream over LAN/WebSocket to Chromium/Firefox browser autofill overlays and non-activating desktop alerts (Windows, macOS, Linux), and reverse-push email OTPs back to Android with default-on auto-clipboard write for one-tap mobile IME keyboard paste.
 

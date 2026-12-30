@@ -49,7 +49,7 @@
 
       <text x="0" y="210"
             font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-            font-size="18.5" font-weight="400" fill="#475569">Built to complement 1Password / Bitwarden with pure-local relay.</text>
+            font-size="18.5" font-weight="400" fill="#475569">No phone checks or tab switching — just click to fill.</text>
 
       <line x1="0" y1="252" x2="520" y2="252" stroke="#DCE3EC" stroke-width="1.5"/>
 

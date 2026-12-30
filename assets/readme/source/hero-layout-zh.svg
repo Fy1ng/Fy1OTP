@@ -49,7 +49,7 @@
 
       <text x="0" y="210"
             font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif"
-            font-size="18.5" font-weight="400" fill="#475569">配合 1Password / Bitwarden，补齐一次性验证码最后一公里。</text>
+            font-size="18.5" font-weight="400" fill="#475569">不用掏手机、不用切邮箱，电脑和手机收到的验证码直接用。</text>
 
       <line x1="0" y1="252" x2="520" y2="252" stroke="#DCE3EC" stroke-width="1.5"/>
 
