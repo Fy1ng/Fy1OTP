@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Fy1OTP - 实时验证码助手",
+  "name": "Fy1OTP - 实时验证码填充",
   "short_name": "Fy1OTP",
   "version": "0.1.0",
   "description": "自动接收 Fy1OTP 发来的短信和邮箱验证码, 点一下就能填入网页输入框或复制.",
