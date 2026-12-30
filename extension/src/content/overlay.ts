@@ -55,6 +55,12 @@ const SHADOW_CSS = `
   --brand-dot: #0284c7;
   --sms-bg: #dcfce7;
   --sms-fg: #15803d;
+  --read-hover-bg: #ecfdf5;
+  --read-hover-border: #86efac;
+  --read-hover-fg: #15803d;
+  --read-active-bg: #dcfce7;
+  --read-active-border: #4ade80;
+  --read-active-fg: #166534;
   --warn-bg: #fef3c7;
   --warn-fg: #b45309;
   --warn-border: #fcd34d;
@@ -131,8 +137,8 @@ const SHADOW_CSS = `
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 4px 3px 3px;
+  gap: 6px;
+  padding: 3px 5px 3px 3px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
@@ -166,29 +172,52 @@ const SHADOW_CSS = `
   width: 28px;
   height: 28px;
   flex-shrink: 0;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--ink-faint);
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  box-shadow: 0 1px 1px rgba(13, 16, 23, 0.04);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   touch-action: manipulation;
-  transition: background-color 100ms, border-color 100ms, color 100ms;
+  transition: background-color 120ms, border-color 120ms, color 120ms, box-shadow 120ms, transform 120ms;
 }
-.cand-read-btn:hover {
+.cand-row:hover .cand-read-btn,
+.cand-row.active .cand-read-btn {
   background: var(--surface);
   border-color: var(--border-strong);
-  color: var(--ink);
+  color: var(--ink-muted);
+  box-shadow: 0 1px 2px rgba(13, 16, 23, 0.06);
+}
+.cand-row .cand-read-btn:hover,
+.cand-read-btn:hover {
+  background: var(--read-hover-bg);
+  border-color: var(--read-hover-border);
+  color: var(--read-hover-fg);
+  box-shadow: 0 1px 2px rgba(21, 128, 61, 0.12);
+}
+.cand-row .cand-read-btn:active:not(:disabled),
+.cand-read-btn:active:not(:disabled) {
+  background: var(--read-active-bg);
+  border-color: var(--read-active-border);
+  color: var(--read-active-fg);
+  transform: scale(0.95);
 }
 .cand-read-btn:focus-visible {
   outline: 2px solid var(--accent-strong);
   outline-offset: 1px;
 }
+.cand-row .cand-read-btn:disabled,
 .cand-read-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  color: var(--ink-faint);
+  box-shadow: none;
+  transform: none;
 }
 .cand-icon {
   width: 32px;
@@ -310,7 +339,7 @@ const SHADOW_CSS = `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 7px 12px;
   border-top: 1px solid var(--border);
   background: var(--surface-subtle);
 }
@@ -402,6 +431,10 @@ const SHADOW_CSS = `
   .footer-read-all-btn,
   .gear-btn {
     transition: none;
+  }
+  .cand-row .cand-read-btn:active:not(:disabled),
+  .cand-read-btn:active:not(:disabled) {
+    transform: none;
   }
 }
 
@@ -522,7 +555,7 @@ function svgCheck(): SVGSVGElement {
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-width', '2.15');
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   svg.setAttribute('aria-hidden', 'true');
