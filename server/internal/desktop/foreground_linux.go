@@ -60,3 +60,6 @@ func InspectForegroundWindow(_ uintptr) ForegroundInfo {
 
 // PositionAndRaiseTopMostNoActivate is unused on Linux.
 func PositionAndRaiseTopMostNoActivate(_ uintptr, _ int) {}
+
+// BlockToastBottomDemotion is unused on Linux.
+func BlockToastBottomDemotion(_, _ uintptr) bool { return false }

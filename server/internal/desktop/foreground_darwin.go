@@ -75,3 +75,6 @@ func InspectForegroundWindow(_ uintptr) ForegroundInfo {
 
 // PositionAndRaiseTopMostNoActivate is unused on macOS (positioning uses Wails SetPosition + NonActivating NSPanel).
 func PositionAndRaiseTopMostNoActivate(_ uintptr, _ int) {}
+
+// BlockToastBottomDemotion is unused on macOS.
+func BlockToastBottomDemotion(_, _ uintptr) bool { return false }

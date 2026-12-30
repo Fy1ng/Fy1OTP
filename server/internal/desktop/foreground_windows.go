@@ -11,13 +11,30 @@ const (
 	gaRoot                  = 2
 	gaRootOwner             = 3
 	processQueryLimitedInfo = 0x1000
+	hwndBottom              = uintptr(1)
 	hwndTopMost             = ^uintptr(0) // -1
 	swpNoSize               = 0x0001
 	swpNoMove               = 0x0002
+	swpNoZOrder             = 0x0004
 	swpNoActivate           = 0x0010
 	swpShowWindow           = 0x0040
+	swpNoOwnerZOrder        = 0x0200
 	monitorDefaultToPrimary = 1
+
+	toastRaisePosFlags   = swpNoSize | swpNoActivate | swpShowWindow | swpNoOwnerZOrder
+	toastRaiseZOnlyFlags = swpNoMove | swpNoSize | swpNoActivate | swpShowWindow | swpNoOwnerZOrder
 )
+
+// ToastWindowPos matches the Win32 tagWINDOWPOS ABI passed as LPARAM to WM_WINDOWPOSCHANGING.
+type ToastWindowPos struct {
+	Hwnd            uintptr
+	HwndInsertAfter uintptr
+	X               int32
+	Y               int32
+	Cx              int32
+	Cy              int32
+	Flags           uint32
+}
 
 type winRect struct {
 	Left   int32
@@ -53,7 +70,42 @@ var (
 	procOpenProcess           = kernel32FgDLL.NewProc("OpenProcess")
 	procCloseHandle           = kernel32FgDLL.NewProc("CloseHandle")
 	procQueryFullProcImgNameW = kernel32FgDLL.NewProc("QueryFullProcessImageNameW")
+
+	// Test seam defaulting to user32 SetWindowPos so unit tests can assert exact flags on both branches.
+	setWindowPosFn = func(hwnd, insertAfter uintptr, x, y, cx, cy int, flags uint32) {
+		_, _, _ = procSetWindowPos.Call(
+			hwnd,
+			insertAfter,
+			uintptr(x), uintptr(y),
+			uintptr(cx), uintptr(cy),
+			uintptr(flags),
+		)
+	}
 )
+
+// GuardToastWindowPosChanging neutralizes Wails's ShowInactive HWND_BOTTOM Z-order push on the
+// floating toast window so its creation-time WS_EX_TOPMOST bit is never stripped.
+func GuardToastWindowPosChanging(expectedHWND uintptr, wp *ToastWindowPos) bool {
+	if expectedHWND == 0 || wp == nil || wp.Hwnd != expectedHWND {
+		return false
+	}
+	if wp.HwndInsertAfter == hwndBottom && (wp.Flags&swpNoZOrder) == 0 {
+		wp.Flags |= swpNoZOrder | swpNoOwnerZOrder
+		return true
+	}
+	return false
+}
+
+// BlockToastBottomDemotion inspects a Windows WM_WINDOWPOSCHANGING LPARAM (*WINDOWPOS)
+// for the floating toast window and blocks HWND_BOTTOM Z-order demotion in-place.
+func BlockToastBottomDemotion(hwnd, lParam uintptr) bool {
+	if hwnd == 0 || lParam == 0 {
+		return false
+	}
+	// lParam is a kernel-provided non-Go pointer to a live Win32 WINDOWPOS struct on the WndProc stack.
+	wp := (*ToastWindowPos)(*(*unsafe.Pointer)(unsafe.Pointer(&lParam)))
+	return GuardToastWindowPosChanging(hwnd, wp)
+}
 
 // InspectForegroundWindow inspects the current OS foreground window (<0.1ms, non-blocking).
 // mainHWND must be the live Fy1OTP main window HWND (or 0 when hidden/closed); two zero HWNDs NEVER match.
@@ -116,7 +168,8 @@ func InspectForegroundWindow(mainHWND uintptr) ForegroundInfo {
 
 // PositionAndRaiseTopMostNoActivate positions hwnd at the bottom-right of the primary monitor's
 // physical work area (matching hwnd's real DPI-scaled dimensions) and places it at HWND_TOPMOST
-// in a single non-activating SetWindowPos call.
+// in a single non-activating SetWindowPos call with SWP_NOOWNERZORDER so Windows does not reject
+// topmost promotion via the UI thread's implicit IME/main-window ownership chain.
 func PositionAndRaiseTopMostNoActivate(hwnd uintptr, marginDIP int) {
 	if hwnd == 0 {
 		return
@@ -149,19 +202,8 @@ func PositionAndRaiseTopMostNoActivate(hwnd uintptr, marginDIP int) {
 			winH,
 			marginPx,
 		)
-		_, _, _ = procSetWindowPos.Call(
-			hwnd,
-			hwndTopMost,
-			uintptr(x), uintptr(y),
-			0, 0,
-			uintptr(swpNoSize|swpNoActivate|swpShowWindow),
-		)
+		setWindowPosFn(hwnd, hwndTopMost, x, y, 0, 0, toastRaisePosFlags)
 		return
 	}
-	_, _, _ = procSetWindowPos.Call(
-		hwnd,
-		hwndTopMost,
-		0, 0, 0, 0,
-		uintptr(swpNoMove|swpNoSize|swpNoActivate|swpShowWindow),
-	)
+	setWindowPosFn(hwnd, hwndTopMost, 0, 0, 0, 0, toastRaiseZOnlyFlags)
 }
