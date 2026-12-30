@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink, ShieldCheck, Upload } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, ShieldCheck, Upload } from 'lucide-react';
 import {
   MORE_EMAIL_PROVIDERS,
   PRIMARY_EMAIL_PROVIDERS,
@@ -109,7 +109,7 @@ export function EmailAccountModal({
     editingAccount?.sendImapId ?? initialProvider?.sendImapId ?? false
   );
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [moreProvidersOpen, setMoreProvidersOpen] = useState(false);
+  const [moreProvidersView, setMoreProvidersView] = useState(false);
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
   const [credLinkCopied, setCredLinkCopied] = useState(false);
@@ -491,13 +491,13 @@ export function EmailAccountModal({
       >
         <header className="wizard-header">
           <div className="wizard-header-left">
-            {!isEdit && step === 2 && (
+            {!isEdit && (step === 2 || moreProvidersView) && (
               <button
                 type="button"
                 className="wizard-back-btn"
-                aria-label="返回平台选择"
-                title="返回平台选择"
-                onClick={backToStep1}
+                aria-label={step === 2 ? (moreProvidersView ? '返回更多邮箱' : '返回平台选择') : '返回常用邮箱'}
+                title={step === 2 ? (moreProvidersView ? '返回更多邮箱' : '返回平台选择') : '返回常用邮箱'}
+                onClick={step === 2 ? backToStep1 : () => setMoreProvidersView(false)}
               >
                 <ChevronLeft size={16} aria-hidden="true" />
               </button>
@@ -512,14 +512,18 @@ export function EmailAccountModal({
                 {isEdit
                   ? `编辑 ${provider?.name ?? '邮箱账号'}`
                   : step === 1
-                    ? '添加邮箱监听'
+                    ? moreProvidersView
+                      ? '更多邮箱与高校 / 自建'
+                      : '添加邮箱监听'
                     : `连接 ${provider?.name ?? ''}`}
               </h3>
               <p className="wizard-subtitle" translate={step === 2 ? 'no' : undefined}>
                 {isEdit
                   ? editingAccount?.email
                   : step === 1
-                    ? '选择你的邮箱服务商, 自动匹配服务器与认证方式'
+                    ? moreProvidersView
+                      ? '选择企业、教育、运营商或任意高校 / 自建 IMAP 邮箱'
+                      : '选择你的邮箱服务商, 自动匹配服务器与认证方式'
                     : provider?.subtitle}
               </p>
             </div>
@@ -532,83 +536,94 @@ export function EmailAccountModal({
         <CustomScrollArea
           className="wizard-scroll"
           overscrollContain
-          resetScrollKey={`${step}-${provider?.id ?? ''}`}
+          resetScrollKey={`${step}-${moreProvidersView ? 'more' : 'primary'}-${provider?.id ?? ''}`}
         >
         {step === 1 ? (
           <section className="wizard-body">
-            <div className="provider-grid">
-              {PRIMARY_EMAIL_PROVIDERS.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="provider-card"
-                  onClick={() => selectProvider(p)}
-                >
-                  <div className="provider-logo-slot">
-                    <ProviderLogo provider={p.id} size={34} />
-                  </div>
-                  <div className="provider-card-text">
-                    <div className="provider-card-name">{p.name}</div>
-                    <div className="provider-card-sub" translate="no">
-                      {p.subtitle}
-                    </div>
-                  </div>
-                  <ChevronRight size={16} className="provider-card-arrow" aria-hidden="true" />
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              className="provider-more-toggle"
-              aria-expanded={moreProvidersOpen}
-              onClick={() => setMoreProvidersOpen((v) => !v)}
-            >
-              <span className="provider-more-copy">
-                <span className="provider-more-title">更多邮箱与高校 / 自建</span>
-                <span className="provider-more-sub">
-                  Microsoft 365 教育版 · 阿里云 · 腾讯企业邮 · 飞书 · 新浪 · 139/189 · 高校自建
-                </span>
-              </span>
-              <ChevronDown
-                size={16}
-                aria-hidden="true"
-                className={`provider-more-chev ${moreProvidersOpen ? 'open' : ''}`}
-              />
-            </button>
-
-            {moreProvidersOpen && (
-              <div className="provider-grid provider-grid-more">
-                {MORE_EMAIL_PROVIDERS.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`provider-card ${p.id === 'custom' ? 'provider-card-full' : ''}`}
-                    onClick={() => selectProvider(p)}
-                  >
-                    <div className="provider-logo-slot">
-                      <ProviderLogo provider={p.id} size={34} />
-                    </div>
-                    <div className="provider-card-text">
-                      <div className="provider-card-name">{p.name}</div>
-                      <div className="provider-card-sub" translate="no">
-                        {p.subtitle}
+            {!moreProvidersView ? (
+              <>
+                <div className="provider-grid">
+                  {PRIMARY_EMAIL_PROVIDERS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className="provider-card"
+                      onClick={() => selectProvider(p)}
+                    >
+                      <div className="provider-logo-slot">
+                        <ProviderLogo provider={p.id} size={34} />
                       </div>
-                    </div>
-                    <ChevronRight size={16} className="provider-card-arrow" aria-hidden="true" />
-                  </button>
-                ))}
-              </div>
-            )}
+                      <div className="provider-card-text">
+                        <div className="provider-card-name">{p.name}</div>
+                        <div className="provider-card-sub" translate="no">
+                          {p.subtitle}
+                        </div>
+                      </div>
+                      <ChevronRight size={16} className="provider-card-arrow" aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
 
-            <p className="wizard-footnote">
-              默认采用只读方式监测新邮件; 如开启「自动标已读」, 仅会标记明确提取出验证码的邮件, 普通邮件保持未读.
-            </p>
-            <div className="wizard-footer wizard-footer-end">
-              <button type="button" className="btn" onClick={onClose}>
-                取消
-              </button>
-            </div>
+                <button
+                  type="button"
+                  className="provider-more-entry"
+                  onClick={() => setMoreProvidersView(true)}
+                >
+                  <span className="provider-more-copy">
+                    <span className="provider-more-title">更多邮箱与高校 / 自建</span>
+                    <span className="provider-more-sub">
+                      Microsoft 365 教育版 · 阿里云 · 腾讯企业邮 · 飞书 · 新浪 · 139/189 · 高校自建
+                    </span>
+                  </span>
+                  <ChevronRight size={16} aria-hidden="true" className="provider-card-arrow" />
+                </button>
+
+                <p className="wizard-footnote">
+                  默认采用只读方式监测新邮件; 如开启「自动标已读」, 仅会标记明确提取出验证码的邮件, 普通邮件保持未读.
+                </p>
+                <div className="wizard-footer wizard-footer-end">
+                  <button type="button" className="btn" onClick={onClose}>
+                    取消
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="provider-grid">
+                  {MORE_EMAIL_PROVIDERS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`provider-card ${p.id === 'custom' ? 'provider-card-full' : ''}`}
+                      onClick={() => selectProvider(p)}
+                    >
+                      <div className="provider-logo-slot">
+                        <ProviderLogo provider={p.id} size={34} />
+                      </div>
+                      <div className="provider-card-text">
+                        <div className="provider-card-name">{p.name}</div>
+                        <div className="provider-card-sub" translate="no">
+                          {p.subtitle}
+                        </div>
+                      </div>
+                      <ChevronRight size={16} className="provider-card-arrow" aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+
+                <p className="wizard-footnote">
+                  支持任意标准 IMAP 邮箱, 自动兼容高校邮局 GBK/GB18030 中文编码与轮询降级.
+                </p>
+                <div className="wizard-footer">
+                  <button type="button" className="btn" onClick={() => setMoreProvidersView(false)}>
+                    返回常用邮箱
+                  </button>
+                  <button type="button" className="btn" onClick={onClose}>
+                    取消
+                  </button>
+                </div>
+              </>
+            )}
           </section>
         ) : (
           provider && (

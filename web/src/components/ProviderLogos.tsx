@@ -30,17 +30,24 @@ export function ProviderLogo({ provider, size = 34 }: ProviderLogoProps) {
 
   switch (provider) {
     case 'qq': {
-      const qSize = Math.round(size * 0.94);
+      // Official mail.qq.com wide "M[ring]il" service logo (208x70, ~2.97:1)
+      const qWidth =
+        size <= 16
+          ? Math.round(size * 2.2)
+          : size <= 24
+            ? Math.round(size * 1.9)
+            : Math.round(size * 1.41);
+      const qHeight = Math.max(10, Math.round((qWidth * 70) / 208));
       return (
         <img
           src={qqMailIcon}
           alt=""
           aria-hidden="true"
-          width={qSize}
-          height={qSize}
+          width={qWidth}
+          height={qHeight}
           style={{
-            width: qSize,
-            height: qSize,
+            width: qWidth,
+            height: qHeight,
             display: 'block',
             objectFit: 'contain',
             flexShrink: 0,

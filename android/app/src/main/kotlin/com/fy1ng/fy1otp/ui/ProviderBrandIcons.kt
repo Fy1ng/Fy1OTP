@@ -2,7 +2,9 @@ package com.fy1ng.fy1otp.ui
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -22,12 +24,21 @@ fun ProviderBrandIcon(
     size: Dp = 32.dp,
     modifier: Modifier = Modifier,
 ) {
-    val resId = providerLogoDrawableRes(providerId)
+    val canonical = ImapProviderPresets.normalizeProviderId(providerId)
+    val resId = providerLogoDrawableRes(canonical)
+    val iconModifier = if (canonical == ImapProviderPresets.QQ.id) {
+        // Official mail.qq.com wide "M[ring]il" service mark (208x70, ~2.97:1)
+        modifier
+            .width((size * 1.42f).coerceAtLeast(42.dp))
+            .height(size)
+    } else {
+        modifier.size(size)
+    }
     Image(
         painter = painterResource(id = resId),
         contentDescription = null,
         contentScale = ContentScale.Fit,
-        modifier = modifier.size(size),
+        modifier = iconModifier,
     )
 }
 
