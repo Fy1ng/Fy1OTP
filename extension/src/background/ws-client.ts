@@ -1,4 +1,5 @@
 import { parseAndValidateServerUrl } from '../shared/domain';
+import { t } from '../shared/i18n';
 import type { WSEventEnvelope } from '../shared/sync-state';
 import type { ConnectionState } from '../shared/types';
 
@@ -34,6 +35,7 @@ export class Fy1WSClient {
   private hasAttempted = false;
   private currentState: ConnectionState = 'disconnected';
   private lastError = '';
+  private lastErrorFactory: (() => string) | null = null;
   private authRequired = false;
   private currentIsLoopback = false;
 
@@ -73,18 +75,34 @@ export class Fy1WSClient {
     }
   }
 
-  private setState(state: ConnectionState, lastError = '', authRequired = this.authRequired): void {
+  refreshLocale(): void {
+    if (!this.lastErrorFactory) return;
+    const nextError = this.lastErrorFactory();
+    if (nextError !== this.lastError) {
+      this.lastError = nextError;
+      this.hooks.onStateChange(this.currentState, this.lastError, this.authRequired);
+    }
+  }
+
+  private setState(
+    state: ConnectionState,
+    lastError: string | (() => string) = '',
+    authRequired = this.authRequired
+  ): void {
+    const factory = typeof lastError === 'function' ? lastError : null;
+    const resolvedError = typeof lastError === 'function' ? lastError() : lastError;
+    this.lastErrorFactory = factory;
     if (
       this.currentState === state &&
-      this.lastError === lastError &&
+      this.lastError === resolvedError &&
       this.authRequired === authRequired
     ) {
       return;
     }
     this.currentState = state;
-    this.lastError = lastError;
+    this.lastError = resolvedError;
     this.authRequired = authRequired;
-    this.hooks.onStateChange(state, lastError, authRequired);
+    this.hooks.onStateChange(state, resolvedError, authRequired);
   }
 
   private clearTimers(): void {
@@ -183,7 +201,14 @@ export class Fy1WSClient {
       const parsed = parseAndValidateServerUrl(serverUrl);
       if (!parsed.ok) {
         this.connecting = false;
-        this.setState('disconnected', parsed.error, false);
+        this.setState(
+          'disconnected',
+          () => {
+            const rechecked = parseAndValidateServerUrl(serverUrl);
+            return rechecked.ok ? '' : rechecked.error;
+          },
+          false
+        );
         return;
       }
 
@@ -193,7 +218,7 @@ export class Fy1WSClient {
         if (gen !== this.generation) return;
         if (!permitted) {
           this.connecting = false;
-          this.setState('permission_required', '请在扩展设置中授权访问远程服务地址', false);
+          this.setState('permission_required', () => t('wsErrPermissionRequired'), false);
           return;
         }
       }
@@ -206,7 +231,8 @@ export class Fy1WSClient {
       });
       if (gen !== this.generation) return;
       if (!healthResp.ok) {
-        throw new Error(`服务健康检查失败 (HTTP ${healthResp.status})`);
+        const status = healthResp.status;
+        throw { localize: () => t('wsErrHealthFailed', [status]) };
       }
       const health = (await healthResp.json()) as { status?: string; authRequired?: boolean };
       const authReq = Boolean(health.authRequired);
@@ -217,7 +243,7 @@ export class Fy1WSClient {
       if (authReq) {
         if (!sessionSecret) {
           this.connecting = false;
-          this.setState('auth_required', '服务端已开启访问密钥保护, 请在扩展弹窗或设置页输入本次会话密钥', true);
+          this.setState('auth_required', () => t('wsErrAuthRequired'), true);
           return;
         }
         const ticketResp = await fetch(`${parsed.normalizedUrl}/api/v1/auth/ws-ticket`, {
@@ -229,15 +255,16 @@ export class Fy1WSClient {
         if (gen !== this.generation) return;
         if (ticketResp.status === 401 || ticketResp.status === 403) {
           this.connecting = false;
-          this.setState('auth_required', '访问密钥无效或已轮换, 请重新输入', true);
+          this.setState('auth_required', () => t('wsErrAuthInvalid'), true);
           return;
         }
         if (!ticketResp.ok) {
-          throw new Error(`获取 WebSocket 票据失败 (HTTP ${ticketResp.status})`);
+          const status = ticketResp.status;
+          throw { localize: () => t('wsErrTicketFailed', [status]) };
         }
         const ticketData = (await ticketResp.json()) as { ticket?: string; authRequired?: boolean };
         if (ticketData.authRequired && !ticketData.ticket) {
-          throw new Error('服务端未返回有效的 WebSocket 票据');
+          throw { localize: () => t('wsErrTicketMissing') };
         }
         if (ticketData.ticket) {
           wsUrl = `${parsed.wsBaseUrl}?ticket=${encodeURIComponent(ticketData.ticket)}`;
@@ -287,7 +314,7 @@ export class Fy1WSClient {
         this.ws = null;
         // Schedule backoff timer BEFORE emitting state change so any re-entrant ensureConnected() respects backoff!
         this.scheduleReconnect(gen);
-        this.setState('disconnected', '与 Fy1OTP 服务的实时连接已断开, 正在重连…', this.authRequired);
+        this.setState('disconnected', () => t('wsErrDisconnectedReconnecting'), this.authRequired);
       };
     } catch (err) {
       if (gen !== this.generation) return;
@@ -295,10 +322,13 @@ export class Fy1WSClient {
       this.currentIsLoopback = false;
       this.clearTimers();
       this.ws = null;
-      const msg = err instanceof Error ? err.message : '无法连接到 Fy1OTP 服务';
+      const localizeDetail =
+        err && typeof err === 'object' && 'localize' in err && typeof (err as { localize?: unknown }).localize === 'function'
+          ? (err as { localize: () => string }).localize
+          : () => (err instanceof Error && err.message ? err.message : t('wsErrGenericConnect'));
       // Schedule backoff timer BEFORE emitting state change so any re-entrant ensureConnected() respects backoff!
       this.scheduleReconnect(gen);
-      this.setState('disconnected', `未连接到服务 (${msg})`, this.authRequired);
+      this.setState('disconnected', () => t('wsErrConnectFailed', [localizeDetail()]), this.authRequired);
     }
   }
 

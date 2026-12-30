@@ -1,4 +1,5 @@
 import { parseAndValidateServerUrl } from '../shared/domain';
+import { formatLocaleListSeparator, t } from '../shared/i18n';
 import type { ConnectionState } from '../shared/types';
 import {
   buildSubnetScanOrder,
@@ -80,7 +81,7 @@ export class LanDiscoveryController {
     this.deps.setBusyUI(false);
     if (wasBusy && showCanceledMsg) {
       this.deps.setBoxVisible(true);
-      this.deps.setStatusText('已停止扫描.');
+      this.deps.setStatusText(t('lanStatusCanceled'));
     }
   }
 
@@ -111,9 +112,7 @@ export class LanDiscoveryController {
       if (!parsed) {
         this.deps.setBoxVisible(true);
         this.deps.setCustomRowVisible(true);
-        this.deps.setStatusText(
-          '网段格式无效, 仅允许 RFC1918 私网段前缀 (如 192.168.10、10.0.0、172.16.1).'
-        );
+        this.deps.setStatusText(t('lanStatusInvalidPrefix'));
         return;
       }
       validPrefix = parsed;
@@ -153,9 +152,7 @@ export class LanDiscoveryController {
     if (!granted) {
       this.deps.setBoxVisible(true);
       this.deps.setCustomRowVisible(true);
-      this.deps.setStatusText(
-        '未授予通用 HTTP 访问权限, 已取消网段扫描; 你仍可直接手动输入局域网服务地址进行单机授权.'
-      );
+      this.deps.setStatusText(t('lanStatusBroadDenied'));
       return;
     }
 
@@ -174,7 +171,7 @@ export class LanDiscoveryController {
       this.deps.setBusyUI(true);
       this.deps.setBoxVisible(true);
       this.deps.renderCandidates([], () => undefined);
-      this.deps.setStatusText('正在检查本机服务与局域网发现通道…');
+      this.deps.setStatusText(t('lanStatusCheckingLocal'));
     }
 
     const grantedOrigins = await this.deps.getAllGrantedOrigins();
@@ -215,7 +212,7 @@ export class LanDiscoveryController {
       this.deps.setBusyUI(false);
       this.deps.setBoxVisible(true);
       this.deps.setCustomRowVisible(!opts.silent);
-      this.deps.setStatusText(`发现 ${t1.items.length} 台可用 Fy1OTP 服务, 请点击选择:`);
+      this.deps.setStatusText(t('lanStatusFoundMultiple', [t1.items.length]));
       this.deps.renderCandidates(t1.items, (chosen) => {
         const pickSeq = ++this.currentSeq;
         void this.applyCandidate(chosen, {
@@ -241,7 +238,7 @@ export class LanDiscoveryController {
       this.busy = false;
       this.deps.setBusyUI(false);
       this.deps.setCustomRowVisible(true);
-      this.deps.setStatusText('本机与已授权地址均未检测到在线服务, 可授权后扫描局域网私网段或手动输入地址.');
+      this.deps.setStatusText(t('lanStatusNoneLocal'));
       this.pendingPermDialog = { seq, prefix: '' };
       this.deps.openPermDialog();
     }
@@ -263,12 +260,12 @@ export class LanDiscoveryController {
       if (seq === this.currentSeq) {
         this.busy = false;
         this.deps.setBusyUI(false);
-        this.deps.setStatusText('网段格式无效, 仅支持局域网私网段前缀 (例如 192.168.1 或 10.0.0).');
+        this.deps.setStatusText(t('lanStatusInvalidPrefixShort'));
       }
       return;
     }
 
-    this.deps.setStatusText(`正在扫描局域网 ${prefixes[0]}.x:${port}…`);
+    this.deps.setStatusText(t('lanStatusScanningInit', [prefixes[0], port]));
 
     const tier2 = this.deps.tier2Fn ?? runTier2SubnetScan;
     const res = await tier2({
@@ -277,8 +274,11 @@ export class LanDiscoveryController {
       signal: ctrl.signal,
       onProgress: (p: SubnetProgress) => {
         if (seq !== this.currentSeq) return;
-        const foundNote = p.foundCount > 0 ? ` · 已发现 ${p.foundCount} 台` : '';
-        this.deps.setStatusText(`正在扫描 ${p.prefix}.x:${port} (${p.done}/${p.total}${foundNote})…`);
+        const msg =
+          p.foundCount > 0
+            ? t('lanStatusScanningProgressFound', [p.prefix, port, p.done, p.total, p.foundCount])
+            : t('lanStatusScanningProgress', [p.prefix, port, p.done, p.total]);
+        this.deps.setStatusText(msg);
       },
     });
     if (seq !== this.currentSeq || res.aborted) return;
@@ -296,7 +296,7 @@ export class LanDiscoveryController {
         hasUserGesture: false,
       });
     } else if (res.items.length > 1) {
-      this.deps.setStatusText(`发现 ${res.items.length} 台局域网 Fy1OTP 服务, 请点击选择:`);
+      this.deps.setStatusText(t('lanStatusFoundMultipleLan', [res.items.length]));
       this.deps.renderCandidates(res.items, (chosen) => {
         const pickSeq = ++this.currentSeq;
         void this.applyCandidate(chosen, {
@@ -308,9 +308,8 @@ export class LanDiscoveryController {
       });
     } else {
       this.deps.renderCandidates([], () => undefined);
-      this.deps.setStatusText(
-        `已扫描 ${res.scannedPrefixes.map((p) => `${p}.x`).join('、')} (端口 ${port}), 未发现开启局域网接入的 Fy1OTP 服务. 可在下方指定其他私网段或直接手动输入地址.`
-      );
+      const scannedList = res.scannedPrefixes.map((p) => `${p}.x`).join(formatLocaleListSeparator());
+      this.deps.setStatusText(t('lanStatusNotFound', [scannedList, port]));
     }
   }
 
@@ -359,7 +358,7 @@ export class LanDiscoveryController {
     }
     this.deps.setServerUrlInput(cand.url);
 
-    const authLabel = cand.authRequired ? '需密钥' : '免鉴权';
+    const authLabel = cand.authRequired ? t('lanPillAuth') : t('lanPillNoAuth');
     this.deps.setBoxVisible(true);
 
     if (permitted) {
@@ -374,16 +373,16 @@ export class LanDiscoveryController {
       if (!saved || ctx.seq !== this.currentSeq) return;
       this.deps.setStatusText(
         ctx.autoSelected
-          ? `已自动选中 ${cand.url} (${authLabel})`
-          : `已选中 ${cand.url} (${authLabel})`
+          ? t('lanStatusAutoSelected', [cand.url, authLabel])
+          : t('lanStatusSelected', [cand.url, authLabel])
       );
       return;
     }
 
     this.deps.setStatusText(
       ctx.autoSelected
-        ? `已自动填入 ${cand.url} (${authLabel}), 请点击下方按钮完成单机授权连接.`
-        : `已填入 ${cand.url} (${authLabel}), 请点击下方按钮完成单机授权连接.`
+        ? t('lanStatusAutoFilledGrant', [cand.url, authLabel])
+        : t('lanStatusFilledGrant', [cand.url, authLabel])
     );
     this.deps.showGrantBanner(nextParsed.origin, () => {
       void this.deps.saveSelectedUrl({

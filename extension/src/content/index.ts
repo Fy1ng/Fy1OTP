@@ -1,3 +1,4 @@
+import { setActiveLanguage, t } from '../shared/i18n';
 import type {
   AutofillMode,
   ClaimOTPResponse,
@@ -123,12 +124,12 @@ async function markCandidateRead(otpId: string): Promise<void> {
     if (!resp?.ok) {
       overlay.showToast(
         resp?.reason === 'auth_required'
-          ? '需要访问密钥, 请在扩展弹窗中解锁'
-          : '标记已读失败, 请检查与 Fy1OTP 的连接'
+          ? t('contentNeedSecretToast')
+          : t('contentMarkReadFailToast')
       );
     }
   } catch {
-    overlay.showToast('标记已读失败, 请检查与 Fy1OTP 的连接');
+    overlay.showToast(t('contentMarkReadFailToast'));
   } finally {
     markReadInFlight = false;
     overlay.update({ markingRead: false });
@@ -147,17 +148,17 @@ async function markAllCandidatesRead(otpIds: string[]): Promise<void> {
     await requestStateFromSW(hasGenuineOtpTarget());
     if (resp?.ok) {
       if (resp.markedCount > 0) {
-        overlay.showToast(`已将 ${resp.markedCount} 条验证码标为已读`, { persistMs: 2200 });
+        overlay.showToast(t('popupMarkAllDoneToast', [resp.markedCount]), { persistMs: 2200 });
       }
     } else if (resp?.reason === 'auth_required') {
-      overlay.showToast('需要访问密钥, 请在扩展弹窗中解锁');
+      overlay.showToast(t('contentNeedSecretToast'));
     } else if (resp && resp.markedCount > 0) {
-      overlay.showToast(`已标记 ${resp.markedCount} 条, 有 ${resp.failedCount} 条失败`);
+      overlay.showToast(t('popupMarkAllPartialToast', [resp.markedCount, resp.failedCount]));
     } else {
-      overlay.showToast('批量标记已读失败, 请检查与 Fy1OTP 的连接');
+      overlay.showToast(t('contentMarkAllFailToast'));
     }
   } catch {
-    overlay.showToast('批量标记已读失败, 请检查与 Fy1OTP 的连接');
+    overlay.showToast(t('contentMarkAllFailToast'));
   } finally {
     markReadInFlight = false;
     overlay.update({ markingRead: false });
@@ -235,6 +236,9 @@ async function requestStateFromSW(hasDetectedField: boolean): Promise<void> {
 }
 
 function applyStateUpdate(next: Omit<ContentStateResponse, 'ok'>): void {
+  if (next.language) {
+    setActiveLanguage(next.language);
+  }
   state = {
     connectionState: next.connectionState,
     lastError: next.lastError,
@@ -328,16 +332,16 @@ async function claimAndFillFocusedFallback(otpId: string, focusedEl: HTMLElement
     if (!resp || !resp.ok || !resp.code) {
       const reasonText =
         resp?.reason === 'already_used'
-          ? '该验证码已在其他页面使用, 可从扩展弹窗复制'
+          ? t('contentAlreadyUsedToast')
           : resp?.reason === 'expired' || resp?.reason === 'not_found_or_expired'
-            ? '该验证码已过期'
-            : '领取验证码失败, 请检查与 Fy1OTP 的连接';
+            ? t('contentExpiredToast')
+            : t('contentClaimFailToast');
       overlay.showToast(reasonText);
       void requestStateFromSW(Boolean(activeTarget));
       return false;
     }
 
-    const issuerLabel = resp.issuer || '验证码';
+    const issuerLabel = resp.issuer || t('defaultIssuerGeneric');
     const focusedForm =
       focusedEl instanceof HTMLInputElement || focusedEl instanceof HTMLTextAreaElement
         ? focusedEl.form
@@ -347,8 +351,8 @@ async function claimAndFillFocusedFallback(otpId: string, focusedEl: HTMLElement
       const fillRes = await fillActiveEditableFallbackAsync(focusedEl, resp.code, submitWatcher);
       overlay.update({ dropdownOpen: false });
       if (!fillRes.ok) {
-        overlay.showToast(`已领取 ${issuerLabel} 验证码, 但当前输入框拒绝写入, 请手动粘贴`, {
-          actionLabel: '复制验证码',
+        overlay.showToast(t('contentWriteRejectedToast', [issuerLabel]), {
+          actionLabel: t('contentCopyCodeAction'),
           onAction: () => {
             void copyTextFallback(resp.code!);
           },
@@ -356,7 +360,7 @@ async function claimAndFillFocusedFallback(otpId: string, focusedEl: HTMLElement
         });
         return false;
       }
-      overlay.showToast(`已填入 ${issuerLabel} 验证码`, { persistMs: 2500 });
+      overlay.showToast(t('contentFilledToast', [issuerLabel]), { persistMs: 2500 });
       return true;
     } finally {
       submitWatcher.dispose();
@@ -377,7 +381,7 @@ async function claimAndFill(
   const target = explicitTarget || getBestActiveTarget();
   if (!target || !isTargetStillValid(target)) {
     if (mode !== 'auto') {
-      overlay.showToast('当前页面未检测到可用的验证码输入框');
+      overlay.showToast(t('contentNoTargetToast'));
     }
     return false;
   }
@@ -395,7 +399,7 @@ async function claimAndFill(
   }
   if (knownCand && !canTargetFitCodeLength(target, knownCand.compactLength)) {
     if (mode !== 'auto') {
-      overlay.showToast('当前输入框格数与验证码长度不匹配, 请从扩展弹窗复制');
+      overlay.showToast(t('contentLengthMismatchToast'));
     }
     return false;
   }
@@ -429,10 +433,10 @@ async function claimAndFill(
       if (mode !== 'auto') {
         const reasonText =
           resp?.reason === 'already_used'
-            ? '该验证码已在其他页面使用, 可从扩展弹窗复制'
+            ? t('contentAlreadyUsedToast')
             : resp?.reason === 'expired' || resp?.reason === 'not_found_or_expired'
-              ? '该验证码已过期'
-              : '领取验证码失败, 请检查与 Fy1OTP 的连接';
+              ? t('contentExpiredToast')
+              : t('contentClaimFailToast');
         overlay.showToast(reasonText);
       }
       void requestStateFromSW(Boolean(activeTarget));
@@ -440,7 +444,7 @@ async function claimAndFill(
     }
 
     const claimedCode = resp.code;
-    const issuerLabel = resp.issuer || '验证码';
+    const issuerLabel = resp.issuer || t('defaultIssuerGeneric');
 
     const reDetected =
       target.isManualFallback && mode === 'manual'
@@ -491,8 +495,8 @@ async function claimAndFill(
       suppressFocusDropdownUntil = Date.now() + 1000;
 
       if (!fillRes.ok) {
-        overlay.showToast(`已领取 ${issuerLabel} 验证码, 但页面输入状态已变化, 请手动粘贴`, {
-          actionLabel: '复制验证码',
+        overlay.showToast(t('contentInputChangedToast', [issuerLabel]), {
+          actionLabel: t('contentCopyCodeAction'),
           onAction: () => {
             void copyTextFallback(claimedCode);
           },
@@ -530,14 +534,14 @@ async function claimAndFill(
         );
         overlay.showToast(
           submitted
-            ? `已自动填入并提交 ${issuerLabel} 验证码`
-            : `已自动填入 ${issuerLabel} 验证码`,
+            ? t('contentAutoFilledSubmittedToast', [issuerLabel])
+            : t('contentAutoFilledToast', [issuerLabel]),
           { persistMs: 3500 }
         );
       } else if (mode === 'auto') {
-        overlay.showToast(`已自动填入 ${issuerLabel} 验证码`, { persistMs: 3500 });
+        overlay.showToast(t('contentAutoFilledToast', [issuerLabel]), { persistMs: 3500 });
       } else {
-        overlay.showToast(`已填入 ${issuerLabel} 验证码`, { persistMs: 2500 });
+        overlay.showToast(t('contentFilledToast', [issuerLabel]), { persistMs: 2500 });
       }
       return true;
     } finally {
@@ -664,25 +668,27 @@ async function handleManualTrigger(
     activeTarget = heuristicTarget;
     if (chosenOtpId) {
       const ok = await claimAndFill(chosenOtpId, 'manual', heuristicTarget);
-      return { ok, error: ok ? undefined : '填入未完成, 请查看页面提示' };
+      return { ok, error: ok ? undefined : t('contentFillIncompleteErr') };
     }
     if (msg.directFillLatest) {
-      overlay.showToast('当前暂无可用的新验证码');
-      return { ok: false, error: '当前暂无可用的新验证码' };
+      const noCodeMsg = t('contentNoActiveCodeToast');
+      overlay.showToast(noCodeMsg);
+      return { ok: false, error: noCodeMsg };
     }
     syncOverlay(true);
     return { ok: true };
   }
 
-  // Universal Active-Focus Fallback (1Password/Bitwarden style): works even on unrecognized custom DOM!
+  // Universal Active-Focus Fallback: works even on unrecognized custom DOM!
   if (deepFocused) {
     if (chosenOtpId) {
       const ok = await claimAndFillFocusedFallback(chosenOtpId, deepFocused);
-      return { ok, error: ok ? undefined : '填入未完成, 请查看页面提示' };
+      return { ok, error: ok ? undefined : t('contentFillIncompleteErr') };
     }
     if (msg.directFillLatest) {
-      overlay.showToast('当前暂无可用的新验证码');
-      return { ok: false, error: '当前暂无可用的新验证码' };
+      const noCodeMsg = t('contentNoActiveCodeToast');
+      overlay.showToast(noCodeMsg);
+      return { ok: false, error: noCodeMsg };
     }
     // Alt+Shift+O on an unrecognized focused input: wrap it temporarily as an ad-hoc manual target so dropdown opens!
     if (deepFocused instanceof HTMLInputElement) {
@@ -703,14 +709,16 @@ async function handleManualTrigger(
     }
     if (liveCandidates[0]) {
       const ok = await claimAndFillFocusedFallback(liveCandidates[0].id, deepFocused);
-      return { ok, error: ok ? undefined : '填入未完成, 请查看页面提示' };
+      return { ok, error: ok ? undefined : t('contentFillIncompleteErr') };
     }
-    overlay.showToast('当前暂无可用的新验证码');
-    return { ok: false, error: '当前暂无可用的新验证码' };
+    const noCodeMsg = t('contentNoActiveCodeToast');
+    overlay.showToast(noCodeMsg);
+    return { ok: false, error: noCodeMsg };
   }
 
-  overlay.showToast('当前页面未找到可填入的验证码框 (请先点击输入框再试)');
-  return { ok: false, error: '当前页面未找到可填入的验证码框 (请先点击输入框再试)' };
+  const clickFirstMsg = t('contentClickInputFirstToast');
+  overlay.showToast(clickFirstMsg);
+  return { ok: false, error: clickFirstMsg };
 }
 
 // Listen for SW push updates and manual fill commands (strictly frame-targeted).

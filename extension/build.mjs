@@ -87,6 +87,21 @@ for (const name of fs.readdirSync(path.join(root, 'icons'))) {
   }
 }
 
+// Copy WebExtension _locales (en + zh_CN) to both targets
+const localesSrc = path.join(root, '_locales');
+if (fs.existsSync(localesSrc)) {
+  for (const localeDir of fs.readdirSync(localesSrc, { withFileTypes: true })) {
+    if (!localeDir.isDirectory()) continue;
+    const msgSrc = path.join(localesSrc, localeDir.name, 'messages.json');
+    if (!fs.existsSync(msgSrc)) continue;
+    for (const outDir of [distChromium, distFirefox]) {
+      const dstLocaleDir = path.join(outDir, '_locales', localeDir.name);
+      fs.mkdirSync(dstLocaleDir, { recursive: true });
+      fs.copyFileSync(msgSrc, path.join(dstLocaleDir, 'messages.json'));
+    }
+  }
+}
+
 // Write target-specific MV3 manifests
 const baseManifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const chromiumManifest = buildExtensionManifest(baseManifest, 'chromium');

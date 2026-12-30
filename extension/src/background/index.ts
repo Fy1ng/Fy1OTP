@@ -6,6 +6,7 @@ import {
   selectZeroConfirmCandidate,
   toDesensitizedCandidate,
 } from '../shared/domain';
+import { setActiveLanguage, t } from '../shared/i18n';
 import {
   hardenSessionStorageAccess,
   loadSessionSecret,
@@ -159,7 +160,7 @@ function ensureContextMenus(): void {
       chrome.contextMenus.create(
         {
           id: CONTEXT_MENU_FILL_ID,
-          title: '填入最新 Fy1OTP 验证码',
+          title: t('ctxFillLatest'),
           contexts: ['editable', 'page'],
         },
         () => {
@@ -311,6 +312,7 @@ async function syncBrowserPresence(liveProbe = true): Promise<void> {
 async function getSettingsCached(): Promise<ExtensionSettings> {
   if (!cachedSettings) {
     cachedSettings = await loadSettings();
+    setActiveLanguage(cachedSettings.language);
   }
   return cachedSettings;
 }
@@ -375,6 +377,7 @@ const wsClient = new Fy1WSClient({
 async function initServiceWorker(): Promise<void> {
   await hardenSessionStorageAccess();
   cachedSettings = await loadSettings();
+  setActiveLanguage(cachedSettings.language);
   ensureKeepaliveAlarm();
   ensureContextMenus();
   wsClient.ensureConnected();
@@ -463,7 +466,7 @@ async function sendManualFillToTab(
     }
   }
 
-  let lastError = '当前页面未检测到可填入的验证码框 (或不支持扩展注入)';
+  let lastError = t('bgErrNoFieldInTab');
   for (const fid of candidateFrameIds) {
     try {
       const res = (await chrome.tabs.sendMessage(tabId, msg, { frameId: fid })) as
@@ -606,6 +609,7 @@ function buildDesensitizedForFrame(
 
   return {
     ok: true,
+    language: settings.language,
     connectionState: wsClient.state,
     lastError: wsClient.error,
     autofillMode: settings.autofillMode,
@@ -634,6 +638,7 @@ async function pushUpdatesToTrackedFrames(): Promise<void> {
     const payload = buildDesensitizedForFrame(frame, settings, activeTabIds.has(frame.tabId));
     const msg: SWToContentMessage = {
       type: 'SW_STATE_UPDATE',
+      language: payload.language,
       connectionState: payload.connectionState,
       lastError: payload.lastError,
       autofillMode: payload.autofillMode,
@@ -865,7 +870,7 @@ async function handleTestConnection(
   if (!parsed.isLoopback && chrome.permissions?.contains) {
     const permitted = await chrome.permissions.contains({ origins: [`${parsed.origin}/*`] });
     if (!permitted) {
-      return { ok: false, message: '尚未授予该远程地址的网络访问权限, 请点击授权后再测试' };
+      return { ok: false, message: t('testConnNeedPermission') };
     }
   }
 
@@ -875,7 +880,7 @@ async function handleTestConnection(
       signal: AbortSignal.timeout(6_000),
     });
     if (!hResp.ok) {
-      return { ok: false, message: `连接失败 (HTTP ${hResp.status})` };
+      return { ok: false, message: t('testConnHttpFailed', [hResp.status]) };
     }
     const health = (await hResp.json()) as { status?: string; version?: string; authRequired?: boolean };
     const authRequired = Boolean(health.authRequired);
@@ -893,7 +898,7 @@ async function handleTestConnection(
         return {
           ok: false,
           authRequired: true,
-          message: '服务在线, 但已开启访问密钥保护, 请填写访问密钥后重试',
+          message: t('testConnNeedSecret'),
         };
       }
       const tResp = await fetch(`${parsed.normalizedUrl}/api/v1/auth/ws-ticket`, {
@@ -903,10 +908,10 @@ async function handleTestConnection(
         signal: AbortSignal.timeout(6_000),
       });
       if (tResp.status === 401 || tResp.status === 403) {
-        return { ok: false, authRequired: true, message: '访问密钥不正确, 鉴权被拒绝' };
+        return { ok: false, authRequired: true, message: t('testConnBadSecret') };
       }
       if (!tResp.ok) {
-        return { ok: false, authRequired: true, message: `票据接口异常 (HTTP ${tResp.status})` };
+        return { ok: false, authRequired: true, message: t('testConnTicketError', [tResp.status]) };
       }
       const td = (await tResp.json()) as { ticket?: string };
       if (td.ticket) {
@@ -957,23 +962,27 @@ async function handleTestConnection(
         ok: false,
         authRequired,
         wsVerified: false,
-        message: 'HTTP 连通但 WebSocket 实时通道握手失败, 请检查反向代理是否转发 Upgrade 头',
+        message: t('testConnWsFailed'),
       };
     }
 
+    const versionLabel = (health.version || '').trim();
     return {
       ok: true,
       authRequired,
       wsVerified: true,
-      version: health.version || '',
+      version: versionLabel,
       message: authRequired
-        ? `连接成功 (Fy1OTP ${health.version || ''} · 已通过密钥与实时通道验证)`
-        : `连接成功 (Fy1OTP ${health.version || ''} · 实时推送正常)`,
+        ? t('testConnOkAuth', [versionLabel]).replace(/\s+·/, ' ·')
+        : t('testConnOkOpen', [versionLabel]).replace(/\s+·/, ' ·'),
     };
   } catch (err) {
     return {
       ok: false,
-      message: `无法连接到 ${parsed.normalizedUrl}: ${err instanceof Error ? err.message : '网络错误'}`,
+      message: t('testConnNetworkErr', [
+        parsed.normalizedUrl,
+        err instanceof Error && err.message ? err.message : t('testConnGenericErr'),
+      ]),
     };
   }
 }
@@ -1130,11 +1139,18 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
               }
             }
             const prevUrl = cachedSettings?.serverUrl;
+            const prevLanguage = cachedSettings?.language;
             const { settings, originChanged } = await saveSettingsWithSecretHygiene(rawMsg.settings, {
               sessionSecret: rawMsg.sessionSecret,
               clearSecret: rawMsg.clearSecret,
             });
             cachedSettings = settings;
+            const languageChanged = prevLanguage !== settings.language;
+            setActiveLanguage(settings.language);
+            if (languageChanged) {
+              wsClient.refreshLocale();
+              ensureContextMenus();
+            }
             const connectionConfigChanged =
               originChanged ||
               prevUrl !== settings.serverUrl ||
@@ -1176,7 +1192,7 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
         case 'UI_FILL_ACTIVE_TAB': {
           const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
           if (!tab?.id) {
-            sendResponse({ ok: false, error: '未找到当前活动标签页' });
+            sendResponse({ ok: false, error: t('bgErrNoActiveTab') });
             return;
           }
           const tabRes = await sendManualFillToTab(tab.id, {
