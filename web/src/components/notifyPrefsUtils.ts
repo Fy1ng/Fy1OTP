@@ -32,29 +32,59 @@ export const NOTIFY_MODE_OPTIONS: readonly NotifyModeOption[] = [
   },
 ];
 
-export function getNotifyModeIndex(mode: DesktopNotifyMode): number {
-  const idx = NOTIFY_MODE_OPTIONS.findIndex((opt) => opt.value === mode);
+export function getNotifyModeOptionsForPlatform(
+  platform?: string,
+  customToastSupported = true
+): readonly NotifyModeOption[] {
+  const os = (platform || '').toLowerCase();
+  const nativeLabel =
+    os === 'darwin' ? 'macOS 原生通知' : os === 'linux' ? '系统原生通知' : 'Windows 原生通知';
+  const nativeOption: NotifyModeOption = {
+    value: 'native',
+    label: nativeLabel,
+    badgeLabel: nativeLabel,
+    hint: '通过系统通知中心提醒；为保证零落盘，通知正文隐藏明文，点击「复制」直接写入剪贴板并标已读。',
+  };
+  if (!customToastSupported) {
+    return [nativeOption, NOTIFY_MODE_OPTIONS[2]];
+  }
+  return [NOTIFY_MODE_OPTIONS[0], nativeOption, NOTIFY_MODE_OPTIONS[2]];
+}
+
+export function getNotifyModeIndex(
+  mode: DesktopNotifyMode,
+  options: readonly NotifyModeOption[] = NOTIFY_MODE_OPTIONS
+): number {
+  const idx = options.findIndex((opt) => opt.value === mode);
   return idx >= 0 ? idx : 0;
 }
 
-export function getNotifyModeOption(mode: DesktopNotifyMode): NotifyModeOption {
-  return NOTIFY_MODE_OPTIONS[getNotifyModeIndex(mode)];
+export function getNotifyModeOption(
+  mode: DesktopNotifyMode,
+  options: readonly NotifyModeOption[] = NOTIFY_MODE_OPTIONS
+): NotifyModeOption {
+  return options[getNotifyModeIndex(mode, options)];
 }
 
-export function nextNotifyModeByKey(current: DesktopNotifyMode, key: string): DesktopNotifyMode | null {
-  const len = NOTIFY_MODE_OPTIONS.length;
-  const idx = getNotifyModeIndex(current);
+export function nextNotifyModeByKey(
+  current: DesktopNotifyMode,
+  key: string,
+  options: readonly NotifyModeOption[] = NOTIFY_MODE_OPTIONS
+): DesktopNotifyMode | null {
+  const len = options.length;
+  if (len === 0) return null;
+  const idx = getNotifyModeIndex(current, options);
   switch (key) {
     case 'ArrowRight':
     case 'ArrowDown':
-      return NOTIFY_MODE_OPTIONS[(idx + 1) % len].value;
+      return options[(idx + 1) % len].value;
     case 'ArrowLeft':
     case 'ArrowUp':
-      return NOTIFY_MODE_OPTIONS[(idx - 1 + len) % len].value;
+      return options[(idx - 1 + len) % len].value;
     case 'Home':
-      return NOTIFY_MODE_OPTIONS[0].value;
+      return options[0].value;
     case 'End':
-      return NOTIFY_MODE_OPTIONS[len - 1].value;
+      return options[len - 1].value;
     default:
       return null;
   }

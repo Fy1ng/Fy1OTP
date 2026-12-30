@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -697,17 +698,26 @@ func TestWindowControlBridgeAndBootstrap(t *testing.T) {
 		t.Fatalf("bootstrap2 GET: %v", err)
 	}
 	var boot2 struct {
-		CustomTitleBar  bool   `json:"customTitleBar"`
-		WindowTitle     string `json:"windowTitle"`
-		WindowMaximized bool   `json:"windowMaximized"`
+		Platform             string `json:"platform"`
+		CustomTitleBar       bool   `json:"customTitleBar"`
+		CustomToastSupported bool   `json:"customToastSupported"`
+		WindowTitle          string `json:"windowTitle"`
+		WindowMaximized      bool   `json:"windowMaximized"`
 	}
 	if err := json.NewDecoder(resp2.Body).Decode(&boot2); err != nil {
 		resp2.Body.Close()
 		t.Fatalf("decode boot2: %v", err)
 	}
 	resp2.Body.Close()
-	if !boot2.CustomTitleBar || boot2.WindowTitle != "Fy1OTP [标题栏测试]" || boot2.WindowMaximized {
-		t.Fatalf("unexpected wired bootstrap window state: %+v", boot2)
+	wantCustomBar := SupportsCustomTitleBar(runtime.GOOS)
+	wantCustomToast := SupportsCustomToast(runtime.GOOS)
+	if boot2.Platform != runtime.GOOS ||
+		boot2.CustomTitleBar != wantCustomBar ||
+		boot2.CustomToastSupported != wantCustomToast ||
+		boot2.WindowTitle != "Fy1OTP [标题栏测试]" ||
+		boot2.WindowMaximized {
+		t.Fatalf("unexpected wired bootstrap window state: %+v (want platform=%s customTitleBar=%v customToast=%v)",
+			boot2, runtime.GOOS, wantCustomBar, wantCustomToast)
 	}
 
 	// Spoofed forwarded header must be rejected with 403.

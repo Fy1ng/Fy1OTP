@@ -67,18 +67,23 @@ type toastPayload struct {
 	IsTest      bool   `json:"isTest"`
 }
 
-// safeNativeNotifyService wraps Wails's OS notifications service so COM/registry errors
-// or isolated test instances (--data-dir) NEVER crash app.Run() or pollute HKCU production registration.
+// safeNativeNotifyService wraps Wails's OS notifications service so COM/registry/bundle/D-Bus errors
+// or isolated test instances (--data-dir) NEVER crash app.Run() or pollute production registration.
 type safeNativeNotifyService struct {
-	mu           sync.RWMutex
-	inner        *notifications.NotificationService
-	disabled     bool
-	disabledNote string
-	available    bool
-	initErr      string
-	iconPath     string
-	onStatus     func(available bool, errMsg string)
-	onResponse   func(res notifications.NotificationResult)
+	mu             sync.RWMutex
+	inner          *notifications.NotificationService
+	disabled       bool
+	disabledNote   string
+	started        bool
+	available      bool
+	authGranted    bool
+	authChecked    bool
+	authRequesting bool
+	actionsOK      bool
+	initErr        string
+	iconPath       string
+	onStatus       func(available bool, errMsg string)
+	onResponse     func(res notifications.NotificationResult)
 }
 
 func newSafeNativeNotifyService(dataDir string, disableRegistration bool, onStatus func(bool, string), onResponse func(notifications.NotificationResult)) *safeNativeNotifyService {
@@ -91,7 +96,9 @@ func newSafeNativeNotifyService(dataDir string, disableRegistration bool, onStat
 		s.disabledNote = "当前使用独立数据目录运行，已禁用系统原生通知注册以避免影响正式实例"
 	} else {
 		s.inner = notifications.New()
-		s.iconPath = filepath.Join(dataDir, "toast-icon.png")
+		if runtime.GOOS == "windows" {
+			s.iconPath = filepath.Join(dataDir, "toast-icon.png")
+		}
 	}
 	return s
 }
@@ -113,9 +120,13 @@ func (s *safeNativeNotifyService) ServiceStartup(ctx context.Context, opts appli
 	}
 
 	if err := s.inner.ServiceStartup(ctx, opts); err != nil {
-		msg := fmt.Sprintf("Windows 原生通知初始化失败: %v", err)
+		msg := fmt.Sprintf("系统原生通知初始化失败: %v", err)
+		if runtime.GOOS == "darwin" && strings.Contains(strings.ToLower(err.Error()), "bundle") {
+			msg = "macOS 系统原生通知需要以 Fy1OTP.app 应用程序包形态运行"
+		}
 		log.Printf("[fy1otp-desktop] %s", msg)
 		s.mu.Lock()
+		s.started = false
 		s.available = false
 		s.initErr = msg
 		s.mu.Unlock()
@@ -132,15 +143,19 @@ func (s *safeNativeNotifyService) ServiceStartup(ctx context.Context, opts appli
 		}
 	})
 
-	_ = s.inner.RegisterNotificationCategory(notifications.NotificationCategory{
+	actionsOK := true
+	if err := s.inner.RegisterNotificationCategory(notifications.NotificationCategory{
 		ID: nativeCategoryID,
 		Actions: []notifications.NotificationAction{
 			{ID: nativeActionCopy, Title: "复制"},
 			{ID: nativeActionRead, Title: "已读"},
 		},
-	})
+	}); err != nil {
+		actionsOK = false
+		log.Printf("[fy1otp-desktop] register notification category failed: %v", err)
+	}
 
-	// Persist crisp app icon PNG once so Windows Toast renders the Fy1OTP badge cleanly via appLogoOverride.
+	// Persist crisp app icon PNG once on Windows so Toast renders the Fy1OTP badge cleanly via appLogoOverride.
 	if s.iconPath != "" {
 		if err := os.MkdirAll(filepath.Dir(s.iconPath), 0o700); err == nil {
 			_ = os.WriteFile(s.iconPath, desktop.AppIconPNG(), 0o600)
@@ -148,21 +163,99 @@ func (s *safeNativeNotifyService) ServiceStartup(ctx context.Context, opts appli
 	}
 
 	s.mu.Lock()
+	s.started = true
+	s.actionsOK = actionsOK
 	s.available = true
+	s.authGranted = runtime.GOOS != "darwin"
+	s.authChecked = runtime.GOOS != "darwin"
 	s.initErr = ""
 	s.mu.Unlock()
 	if s.onStatus != nil {
 		s.onStatus(true, "")
 	}
+
+	// On macOS, UNUserNotificationCenter startup does not confirm user authorization.
+	// Probe authorization asynchronously so app startup never blocks up to 15s.
+	if runtime.GOOS == "darwin" {
+		go s.probeDarwinAuthorization()
+	}
 	return nil
+}
+
+func (s *safeNativeNotifyService) probeDarwinAuthorization() {
+	s.mu.RLock()
+	inner := s.inner
+	started := s.started
+	s.mu.RUnlock()
+	if !started || inner == nil {
+		return
+	}
+	granted, err := inner.CheckNotificationAuthorization()
+	s.mu.Lock()
+	s.authChecked = true
+	if err != nil {
+		s.authGranted = false
+		s.initErr = fmt.Sprintf("macOS 系统通知权限检测失败: %v", err)
+	} else if !granted {
+		s.authGranted = false
+		s.initErr = "尚未授权 macOS 系统通知，请点击「发送测试通知」或前往「系统设置 -> 通知」允许 Fy1OTP"
+	} else {
+		s.authGranted = true
+		s.initErr = ""
+	}
+	avail := s.available && s.authGranted
+	msg := s.initErr
+	onStatus := s.onStatus
+	s.mu.Unlock()
+	if onStatus != nil {
+		onStatus(avail, msg)
+	}
+}
+
+func (s *safeNativeNotifyService) RequestAuthAsync() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	s.mu.Lock()
+	if !s.started || s.inner == nil || s.authGranted || s.authRequesting {
+		s.mu.Unlock()
+		return
+	}
+	s.authRequesting = true
+	inner := s.inner
+	s.mu.Unlock()
+
+	go func() {
+		granted, err := inner.RequestNotificationAuthorization()
+		s.mu.Lock()
+		s.authRequesting = false
+		s.authChecked = true
+		if err != nil {
+			s.authGranted = false
+			s.initErr = fmt.Sprintf("请求 macOS 系统通知权限失败: %v", err)
+		} else if !granted {
+			s.authGranted = false
+			s.initErr = "macOS 系统通知权限未开启，请在「系统设置 -> 通知 -> Fy1OTP」中开启"
+		} else {
+			s.authGranted = true
+			s.initErr = ""
+		}
+		avail := s.available && s.authGranted
+		msg := s.initErr
+		onStatus := s.onStatus
+		s.mu.Unlock()
+		if onStatus != nil {
+			onStatus(avail, msg)
+		}
+	}()
 }
 
 func (s *safeNativeNotifyService) ServiceShutdown() error {
 	s.mu.RLock()
-	avail := s.available
+	started := s.started
 	inner := s.inner
 	s.mu.RUnlock()
-	if avail && inner != nil {
+	if started && inner != nil {
 		return inner.ServiceShutdown()
 	}
 	return nil
@@ -171,19 +264,32 @@ func (s *safeNativeNotifyService) ServiceShutdown() error {
 func (s *safeNativeNotifyService) Available() (bool, string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if runtime.GOOS == "darwin" && s.authChecked && !s.authGranted {
+		return false, s.initErr
+	}
 	return s.available, s.initErr
 }
 
 func (s *safeNativeNotifyService) SendWithActions(opts notifications.NotificationOptions) error {
 	s.mu.RLock()
 	avail := s.available
+	authChecked := s.authChecked
+	authGranted := s.authGranted
+	actionsOK := s.actionsOK
 	errMsg := s.initErr
 	inner := s.inner
 	iconPath := s.iconPath
 	s.mu.RUnlock()
 	if !avail || inner == nil {
 		if errMsg == "" {
-			errMsg = "Windows 原生通知当前不可用"
+			errMsg = "系统原生通知当前不可用"
+		}
+		return errors.New(errMsg)
+	}
+	if runtime.GOOS == "darwin" && authChecked && !authGranted {
+		s.RequestAuthAsync()
+		if errMsg == "" {
+			errMsg = "macOS 系统通知尚未授权，已发起权限请求或在系统设置中开启"
 		}
 		return errors.New(errMsg)
 	}
@@ -193,6 +299,10 @@ func (s *safeNativeNotifyService) SendWithActions(opts notifications.Notificatio
 				{ID: "app-logo", Path: iconPath, Type: "appLogoOverride"},
 			}
 		}
+	}
+	if !actionsOK {
+		opts.CategoryID = ""
+		return inner.SendNotification(opts)
 	}
 	return inner.SendNotificationWithActions(opts)
 }
@@ -204,6 +314,7 @@ type notifyManager struct {
 	ctrl           *desktop.Controller
 	nativeSvc      *safeNativeNotifyService
 	getMainHWND    func() uintptr
+	isMainFocused  func() bool
 	openMainWindow func()
 	setTrayTooltip func(string)
 	bridgeOrigin   string
@@ -229,6 +340,7 @@ func newNotifyManager(
 	ctrl *desktop.Controller,
 	nativeSvc *safeNativeNotifyService,
 	getMainHWND func() uintptr,
+	isMainFocused func() bool,
 	openMainWindow func(),
 	setTrayTooltip func(string),
 ) *notifyManager {
@@ -236,6 +348,7 @@ func newNotifyManager(
 		ctrl:           ctrl,
 		nativeSvc:      nativeSvc,
 		getMainHWND:    getMainHWND,
+		isMainFocused:  isMainFocused,
 		openMainWindow: openMainWindow,
 		setTrayTooltip: setTrayTooltip,
 		bridgeOrigin:   canonicalOrigin(ctrl.BridgeURL()),
@@ -327,10 +440,15 @@ func (m *notifyManager) HandleRawMessage(win application.Window, message string,
 	if message == "fy1otp:toast:ready" {
 		m.mu.Lock()
 		m.toastReady = true
-		active := m.activeToast
+		var snapshot activeToastState
+		hasActive := false
+		if m.activeToast != nil && (m.activeToast.isTest || m.activeToast.entry.ExpiresAt.IsZero() || time.Now().UTC().Before(m.activeToast.entry.ExpiresAt)) {
+			snapshot = *m.activeToast
+			hasActive = true
+		}
 		m.mu.Unlock()
-		if active != nil {
-			m.pushToastPayload(tw, active)
+		if hasActive {
+			m.presentCustomToastAsync(tw, snapshot)
 		}
 		return
 	}
@@ -394,7 +512,11 @@ func (m *notifyManager) TriggerTestPreview(override *desktop.TestNotifyPreviewPr
 	}
 	mode := config.NormalizeNotifyMode(prefs.NotifyMode)
 	if mode == config.NotifyModeOff {
-		return errors.New("当前桌面通知已关闭，请先选择「自绘制悬浮通知」或「Windows 原生通知」")
+		return errors.New("当前桌面通知已关闭，请先选择提醒方式")
+	}
+	if mode == config.NotifyModeCustom && !desktop.SupportsCustomToast(runtime.GOOS) {
+		mode = config.NotifyModeNative
+		prefs.NotifyMode = mode
 	}
 	now := time.Now().UTC()
 	sample := otp.Entry{
@@ -418,6 +540,9 @@ func (m *notifyManager) dispatchOTPNotification(epoch uint64, entry otp.Entry, i
 	if mode == config.NotifyModeOff {
 		return nil
 	}
+	if mode == config.NotifyModeCustom && !desktop.SupportsCustomToast(runtime.GOOS) {
+		mode = config.NotifyModeNative
+	}
 
 	// Same-ID enrichment updates an already-visible custom toast in-place without replaying sound or re-sending native toast.
 	if isUpdate && !isTest {
@@ -427,9 +552,10 @@ func (m *notifyManager) dispatchOTPNotification(epoch uint64, entry otp.Entry, i
 		ready := m.toastReady
 		if active != nil && active.entry.ID == entry.ID && active.epoch == epoch {
 			active.entry = entry
+			snapshot := *active
 			m.mu.Unlock()
 			if tw != nil && ready {
-				m.pushToastPayload(tw, active)
+				m.pushToastPayload(tw, &snapshot)
 			}
 			return nil
 		}
@@ -442,6 +568,13 @@ func (m *notifyManager) dispatchOTPNotification(epoch uint64, entry otp.Entry, i
 		mainHWND = m.getMainHWND()
 	}
 	fg := desktop.InspectForegroundWindow(mainHWND)
+	mainFG := fg.IsMainWindow
+	switch runtime.GOOS {
+	case "darwin":
+		mainFG = fg.IsOwnProcess && m.isMainFocused != nil && m.isMainFocused()
+	case "linux":
+		mainFG = m.isMainFocused != nil && m.isMainFocused()
+	}
 	extOtpFocus := false
 	if fg.IsBrowser && !fg.Minimized {
 		extOtpFocus = m.ctrl.HasLoopbackBrowserOtpFocus(fg.BrowserFamily)
@@ -451,7 +584,7 @@ func (m *notifyManager) dispatchOTPNotification(epoch uint64, entry otp.Entry, i
 		Mode:                     mode,
 		Trigger:                  prefs.NotifyTrigger,
 		BypassSuppression:        isTest,
-		MainWindowForeground:     fg.IsMainWindow,
+		MainWindowForeground:     mainFG,
 		OSForegroundIsBrowser:    fg.IsBrowser,
 		OSForegroundMinimized:    fg.Minimized,
 		ExtensionReportsOtpFocus: extOtpFocus,
@@ -509,7 +642,10 @@ func (m *notifyManager) ensureToastWindow() *application.WebviewWindow {
 			Frameless:        true,
 			DisableResize:    true,
 			AlwaysOnTop:      true,
-			ShowInactive:     true,
+			// CRITICAL (macOS): ShowInactive=true calls [NSWindow orderFront:] which puts the window BEHIND
+			// the active application. Leaving ShowInactive=false on macOS while using a NonActivating NSPanel
+			// makes Wails call [NSWindow orderFrontRegardless], floating above fullscreen/active apps without stealing focus.
+			ShowInactive:     runtime.GOOS != "darwin",
 			Hidden:           true,
 			BackgroundColour: application.NewRGB(255, 255, 255),
 			Windows: application.WindowsWindow{
@@ -517,6 +653,20 @@ func (m *notifyManager) ensureToastWindow() *application.WebviewWindow {
 				DisableFramelessWindowDecorations: true,
 				HiddenOnTaskbar:                   true,
 				WebView2CompositionHosting:        true,
+			},
+			Mac: application.MacWindow{
+				Appearance:  application.NSAppearanceNameAqua,
+				WindowClass: application.MacWindowClassPanel,
+				WindowLevel: application.MacWindowLevelFloating,
+				CollectionBehavior: application.MacWindowCollectionBehaviorCanJoinAllSpaces |
+					application.MacWindowCollectionBehaviorFullScreenAuxiliary |
+					application.MacWindowCollectionBehaviorStationary |
+					application.MacWindowCollectionBehaviorIgnoresCycle,
+				PanelPreferences: application.MacPanelPreferences{
+					FloatingPanel:          true,
+					NonActivating:          true,
+					BecomesKeyOnlyIfNeeded: true,
+				},
 			},
 			URL: m.ctrl.BridgeURL() + "/?view=desktop-toast",
 		})
@@ -568,7 +718,6 @@ func (m *notifyManager) showCustomToast(epoch uint64, entry otp.Entry, prefs con
 	}
 	m.activeToast = st
 	ready := m.toastReady
-	app := m.app
 
 	if durSec > 0 {
 		m.displayTimer = time.AfterFunc(time.Duration(durSec)*time.Second, func() {
@@ -587,26 +736,57 @@ func (m *notifyManager) showCustomToast(epoch uint64, entry otp.Entry, prefs con
 			m.dismissToastIfVersion(ver)
 		})
 	}
+	snapshot := *st
 	m.mu.Unlock()
 
+	if ready {
+		m.presentCustomToastAsync(tw, snapshot)
+	}
+}
+
+func (m *notifyManager) presentCustomToastAsync(tw *application.WebviewWindow, snapshot activeToastState) {
+	if tw == nil {
+		return
+	}
 	application.InvokeAsync(func() {
-		if ready {
-			m.pushToastPayload(tw, st)
+		// Re-check live version/epoch/expiry on UI thread so stale async tasks never pop a closed or expired toast.
+		m.mu.Lock()
+		cur := m.activeToast
+		app := m.app
+		curWin := m.toastWin
+		stale := cur == nil || curWin != tw || cur.version != snapshot.version || cur.epoch != snapshot.epoch ||
+			(!cur.isTest && !cur.entry.ExpiresAt.IsZero() && !time.Now().UTC().Before(cur.entry.ExpiresAt))
+		if !stale {
+			snapshot = *cur
 		}
-		tw.Show()
-		hwnd := uintptr(tw.NativeWindow())
-		if hwnd != 0 {
-			m.mu.Lock()
-			m.toastHWND = hwnd
-			m.mu.Unlock()
-			desktop.PositionAndRaiseTopMostNoActivate(hwnd, toastWindowMargin)
-		} else if app != nil && app.Screen != nil {
+		m.mu.Unlock()
+		if stale {
+			return
+		}
+
+		m.pushToastPayload(tw, &snapshot)
+
+		if runtime.GOOS == "windows" {
+			tw.Show()
+			hwnd := uintptr(tw.NativeWindow())
+			if hwnd != 0 {
+				m.mu.Lock()
+				m.toastHWND = hwnd
+				m.mu.Unlock()
+				desktop.PositionAndRaiseTopMostNoActivate(hwnd, toastWindowMargin)
+			}
+			return
+		}
+
+		// macOS: compute logical-point coordinates inside primary WorkArea and call SetPosition BEFORE Show().
+		if app != nil && app.Screen != nil {
 			if primary := app.Screen.GetPrimary(); primary != nil {
 				wa := primary.WorkArea
 				x, y := desktop.SafeToastWindowPos(wa.X, wa.Y, wa.Width, wa.Height, toastWindowWidth, toastWindowHeight, toastWindowMargin)
 				tw.SetPosition(x, y)
 			}
 		}
+		tw.Show()
 	})
 }
 
@@ -808,7 +988,7 @@ func (m *notifyManager) dismissToastIfID(id string) {
 
 func (m *notifyManager) sendNativeToast(epoch uint64, entry otp.Entry, prefs config.DesktopPrefs, isTest bool) error {
 	if m.nativeSvc == nil {
-		return errors.New("Windows 原生通知服务未初始化")
+		return errors.New("系统原生通知服务未初始化")
 	}
 	notifID := "fy1otp_" + randomHex(8)
 	// Strict zero-disk-persistence invariant (B02): Windows persists native Toast XML & action payloads in
@@ -956,10 +1136,6 @@ func (m *notifyManager) deleteSentNativeByOTPID(otpID string) {
 }
 
 func (m *notifyManager) updateTrayTooltipForOTP(entry otp.Entry) {
-	issuer := strings.TrimSpace(entry.Issuer)
-	if issuer == "" {
-		issuer = "新验证码"
-	}
 	m.mu.Lock()
 	m.tipGen++
 	gen := m.tipGen
@@ -976,8 +1152,10 @@ func (m *notifyManager) updateTrayTooltipForOTP(entry otp.Entry) {
 	}
 	m.mu.Unlock()
 
+	// Privacy invariant: NEVER expose plaintext OTP codes or issuer names in OS tray tooltips
+	// (on Linux StatusNotifierItem publishes tooltips over Session D-Bus).
 	if m.setTrayTooltip != nil {
-		m.setTrayTooltip(fmt.Sprintf("Fy1OTP · 最新: %s %s", issuer, entry.Code))
+		m.setTrayTooltip("Fy1OTP · 收到新验证码 (点击复制)")
 	}
 }
 
@@ -1040,8 +1218,13 @@ func (m *notifyManager) resetTrayTooltip() {
 }
 
 func copyDesktopSecret(app *application.App, text string) error {
-	if runtime.GOOS == "windows" {
-		return desktop.CopySecretText(text)
+	err := desktop.CopySecretText(text)
+	if err == nil {
+		return nil
+	}
+	// Never silently fall back to an unprotected clipboard when Windows/macOS native privacy copy failed.
+	if !errors.Is(err, desktop.ErrNativePrivacyClipboardUnsupported) {
+		return err
 	}
 	if app != nil && app.Clipboard != nil {
 		if app.Clipboard.SetText(text) {

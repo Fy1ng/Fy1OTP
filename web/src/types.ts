@@ -107,6 +107,7 @@ export type FirewallStatus =
 
 export interface DesktopBootstrap {
   isDesktop: boolean;
+  platform?: string;
   version: string;
   prefs: DesktopPrefs;
   localListen: string;
@@ -116,6 +117,7 @@ export interface DesktopBootstrap {
   nativeNotifyAvailable?: boolean;
   nativeNotifyError?: string;
   customTitleBar?: boolean;
+  customToastSupported?: boolean;
   windowTitle?: string;
   windowMaximized?: boolean;
 }

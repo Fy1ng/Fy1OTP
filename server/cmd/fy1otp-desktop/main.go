@@ -70,6 +70,8 @@ func main() {
 		app        *application.App
 		winMu      sync.Mutex
 		mainWindow *application.WebviewWindow
+		mainWinID  uint64
+		mainFocus  bool
 		trayMu     sync.Mutex
 		tray       *application.SystemTray
 		notifyMgr  *notifyManager
@@ -94,6 +96,13 @@ func main() {
 		return uintptr(w.NativeWindow())
 	}
 
+	isMainWindowFocused := func() bool {
+		winMu.Lock()
+		focused := mainWindow != nil && mainFocus
+		winMu.Unlock()
+		return focused
+	}
+
 	startHidden := *flagStartHidden
 	if !startHidden {
 		if prefsStore, pErr := config.OpenDesktopPrefsStore(dataDir); pErr == nil {
@@ -116,20 +125,22 @@ func main() {
 
 	ensureWindow := func() {
 		winMu.Lock()
-		defer winMu.Unlock()
-		if mainWindow != nil {
-			mainWindow.Show()
-			mainWindow.Focus()
+		if existing := mainWindow; existing != nil {
+			winMu.Unlock()
+			existing.Show()
+			existing.Focus()
 			return
 		}
-		w := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		winMu.Unlock()
+
+		winOpts := application.WebviewWindowOptions{
 			Name:             "main",
 			Title:            winTitle,
 			Width:            1040,
 			Height:           700,
 			MinWidth:         780,
 			MinHeight:        540,
-			Frameless:        true,
+			Frameless:        runtime.GOOS == "windows",
 			BackgroundColour: application.NewRGB(243, 245, 248),
 			Windows: application.WindowsWindow{
 				Theme:                             application.Light,
@@ -137,8 +148,34 @@ func main() {
 				NonClientRegionSupport:            true,
 				WebView2CompositionHosting:        true,
 			},
+			Mac: application.MacWindow{
+				Appearance:              application.NSAppearanceNameAqua,
+				TitleBar:                application.MacTitleBarHiddenInset,
+				InvisibleTitleBarHeight: 38,
+			},
+			Linux: application.LinuxWindow{
+				Icon:             desktop.AppIconPNG(),
+				WebviewGpuPolicy: application.WebviewGpuPolicyOnDemand,
+			},
 			URL: ctrl.BridgeURL(),
-		})
+		}
+
+		w := app.Window.NewWithOptions(winOpts)
+
+		winMu.Lock()
+		if existing := mainWindow; existing != nil {
+			winMu.Unlock()
+			w.Close()
+			existing.Show()
+			existing.Focus()
+			return
+		}
+		mainWinID++
+		thisID := mainWinID
+		mainWindow = w
+		mainFocus = true
+		winMu.Unlock()
+
 		pushMaxState := func(maximized bool) {
 			w.ExecJS(fmt.Sprintf("window.dispatchEvent(new CustomEvent('fy1otp:window-state',{detail:{maximized:%t}}));", maximized))
 		}
@@ -151,15 +188,36 @@ func main() {
 		w.OnWindowEvent(events.Common.WindowRestore, func(e *application.WindowEvent) {
 			pushMaxState(w.IsMaximised())
 		})
-		// Allow destroying window on close to release WebView memory while staying resident in tray.
-		w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		w.OnWindowEvent(events.Common.WindowFocus, func(e *application.WindowEvent) {
 			winMu.Lock()
-			if mainWindow == w {
-				mainWindow = nil
+			if mainWinID == thisID && mainWindow == w {
+				mainFocus = true
 			}
 			winMu.Unlock()
 		})
-		mainWindow = w
+		w.OnWindowEvent(events.Common.WindowLostFocus, func(e *application.WindowEvent) {
+			winMu.Lock()
+			if mainWinID == thisID && mainWindow == w {
+				mainFocus = false
+			}
+			winMu.Unlock()
+		})
+		w.OnWindowEvent(events.Common.WindowMinimise, func(e *application.WindowEvent) {
+			winMu.Lock()
+			if mainWinID == thisID && mainWindow == w {
+				mainFocus = false
+			}
+			winMu.Unlock()
+		})
+		// Allow destroying window on close to release WebView memory while staying resident in tray.
+		w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+			winMu.Lock()
+			if mainWinID == thisID && mainWindow == w {
+				mainWindow = nil
+				mainFocus = false
+			}
+			winMu.Unlock()
+		})
 		w.Show()
 		w.Focus()
 	}
@@ -188,7 +246,7 @@ func main() {
 			}
 		},
 	)
-	notifyMgr = newNotifyManager(ctrl, nativeSvc, getMainHWND, ensureWindow, setTrayTooltip)
+	notifyMgr = newNotifyManager(ctrl, nativeSvc, getMainHWND, isMainWindowFocused, ensureWindow, setTrayTooltip)
 
 	app = application.New(application.Options{
 		Name:           "Fy1OTP",
@@ -223,6 +281,9 @@ func main() {
 	ctrl.SetOTPEventHandler(notifyMgr.HandleOTPEvent)
 	ctrl.SetTestNotifyHandler(notifyMgr.TriggerTestPreview)
 	ctrl.SetOpenURLHandler(app.Browser.OpenURL)
+	ctrl.SetCopySecretHandler(func(text string) error {
+		return copyDesktopSecret(app, text)
+	})
 	ctrl.SetWindowControls(desktop.WindowControls{
 		Title: winTitle,
 		Minimize: func() {
@@ -270,9 +331,14 @@ func main() {
 	trayMu.Lock()
 	tray = t
 	trayMu.Unlock()
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		t.SetTemplateIcon(desktop.TrayTemplateIconPNG())
-	} else {
+	case "linux":
+		// Use a single static tray icon on Linux: Wails v3.2.0's Linux tray backend can leave
+		// D-Bus props nil when no StatusNotifierWatcher is present, and SetDarkModeIcon overwrites SetIcon.
+		t.SetIcon(desktop.TrayStatusIconForPlatform(desktop.TrayStatusOnline, false))
+	default:
 		initStatus := ctrl.CurrentTrayStatus()
 		t.SetIcon(desktop.TrayStatusIconForPlatform(initStatus, false))
 		t.SetDarkModeIcon(desktop.TrayStatusIconForPlatform(initStatus, true))
@@ -327,9 +393,13 @@ func main() {
 	})
 
 	t.SetMenu(menu)
-	t.OnClick(func() {
-		ensureWindow()
-	})
+	// On macOS, registering OnClick intercepts left-click before the menu opens; leaving it unset
+	// matches standard macOS menu bar UX where left-clicking opens the dropdown menu.
+	if runtime.GOOS != "darwin" {
+		t.OnClick(func() {
+			ensureWindow()
+		})
+	}
 
 	app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(event *application.ApplicationEvent) {
 		ensureWindow()

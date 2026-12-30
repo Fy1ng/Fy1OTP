@@ -10,6 +10,7 @@ import {
   formatNotifyDurationLabel,
   getNotifyModeIndex,
   getNotifyModeOption,
+  getNotifyModeOptionsForPlatform,
   nextNotifyModeByKey,
 } from '../src/components/notifyPrefsUtils.ts';
 
@@ -74,4 +75,18 @@ test('notify mode options have deterministic indices and leak zero internal code
     const combined = `${opt.label} ${opt.badgeLabel} ${opt.hint}`;
     assert.doesNotMatch(combined, /zulip|chime|\bo3\b|wails|webview|wpndatabase/i);
   }
+});
+
+test('getNotifyModeOptionsForPlatform adapts labels for macOS and omits unsupported custom toast on Linux', () => {
+  const macOpts = getNotifyModeOptionsForPlatform('darwin', true);
+  assert.equal(macOpts.length, 3);
+  assert.equal(macOpts[1].label, 'macOS 原生通知');
+
+  const linuxOpts = getNotifyModeOptionsForPlatform('linux', false);
+  assert.equal(linuxOpts.length, 2);
+  assert.equal(linuxOpts[0].value, 'native');
+  assert.equal(linuxOpts[0].label, '系统原生通知');
+  assert.equal(linuxOpts[1].value, 'off');
+  assert.equal(nextNotifyModeByKey('native', 'ArrowRight', linuxOpts), 'off');
+  assert.equal(nextNotifyModeByKey('off', 'ArrowRight', linuxOpts), 'native');
 });

@@ -1,10 +1,14 @@
 package main
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
+
+	"github.com/fy1ng/fy1otp/internal/otp"
 )
 
 func TestIsTrustedToastOriginWindowsAndIframeGuard(t *testing.T) {
@@ -81,5 +85,27 @@ func TestHandleNativeResponseIgnoresUnknownAndStaleNotifID(t *testing.T) {
 	})
 	if !opened {
 		t.Fatalf("default body click should open main window")
+	}
+}
+
+func TestTrayTooltipNeverExposesPlaintextOTPOrIssuer(t *testing.T) {
+	var tip string
+	mgr := &notifyManager{
+		setTrayTooltip: func(s string) { tip = s },
+		sentNative:     make(map[string]nativeToastRef),
+	}
+	defer mgr.Close()
+
+	mgr.updateTrayTooltipForOTP(otp.Entry{
+		ID:        "otp-1",
+		Code:      "749201",
+		Issuer:    "SecretBank",
+		ExpiresAt: time.Now().UTC().Add(5 * time.Minute),
+	})
+	if tip == "" {
+		t.Fatalf("expected non-empty tray tooltip")
+	}
+	if strings.Contains(tip, "749201") || strings.Contains(tip, "SecretBank") {
+		t.Fatalf("tray tooltip must NEVER leak plaintext OTP or issuer (D-Bus/hover privacy): got %q", tip)
 	}
 }

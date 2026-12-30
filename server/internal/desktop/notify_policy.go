@@ -12,6 +12,7 @@ import (
 type ForegroundInfo struct {
 	HWND          uintptr
 	IsMainWindow  bool
+	IsOwnProcess  bool
 	IsBrowser     bool
 	BrowserFamily string
 	Minimized     bool

@@ -1,11 +1,11 @@
-//go:build !windows
+//go:build !windows && !(darwin && cgo) && !linux
 
 package desktop
 
-// InspectForegroundWindow returns an empty stub on non-Windows targets (fail-open to notify).
-func InspectForegroundWindow(mainHWND uintptr) ForegroundInfo {
+// InspectForegroundWindow returns an empty stub on unsupported targets (fail-open to notify).
+func InspectForegroundWindow(_ uintptr) ForegroundInfo {
 	return ForegroundInfo{}
 }
 
 // PositionAndRaiseTopMostNoActivate is a no-op stub on non-Windows targets.
-func PositionAndRaiseTopMostNoActivate(hwnd uintptr, marginDIP int) {}
+func PositionAndRaiseTopMostNoActivate(_ uintptr, _ int) {}

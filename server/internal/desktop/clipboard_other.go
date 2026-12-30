@@ -1,10 +1,8 @@
-//go:build !windows
+//go:build !windows && !(darwin && cgo)
 
 package desktop
 
-import "errors"
-
-// CopySecretText is implemented natively on Windows; non-Windows falls back to Wails clipboard in caller.
-func CopySecretText(text string) error {
-	return errors.New("native privacy clipboard unsupported on this OS")
+// CopySecretText signals that this OS lacks an OS-native privacy-marked clipboard implementation.
+func CopySecretText(_ string) error {
+	return ErrNativePrivacyClipboardUnsupported
 }

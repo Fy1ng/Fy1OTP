@@ -20,11 +20,26 @@ pnpm install
 pnpm run build
 ```
 
-### 2. 编译桌面端 GUI (Windows)
+### 2. 编译桌面端 GUI (Windows / macOS / Linux)
+- **Windows**:
 ```powershell
 cd server
 go build -ldflags="-H windowsgui -s -w" -o bin/fy1otp-desktop.exe ./cmd/fy1otp-desktop
 ```
+- **macOS (Apple Silicon / Intel, 需在 macOS 环境下执行 `CGO_ENABLED=1`)**:
+```bash
+./scripts/package-macos-app.sh
+```
+  > 打包脚本会自动构建前端、`Fy1OTP.icns`、内置提示音与 `Info.plist`, 并执行本地 ad-hoc 签名以支持本机系统通知. 若未做 Apple Developer ID 公证, 首次打开需在「系统设置 -> 隐私与安全性」放行或执行 `xattr -dr com.apple.quarantine Fy1OTP.app`.
+- **Linux (需 GTK4 与 WebKitGTK 6.0, 如 Ubuntu 24.04+ / Debian 13+ / Fedora 40+)**:
+```bash
+./scripts/package-linux-desktop.sh
+```
+  > Linux 桌面端使用原生窗口边框与脱敏系统通知 (不启用独立悬浮窗, 避免 Wayland/GTK4 抢焦点与定位异常); 在无托盘宿主的 GNOME 环境中, 再次启动应用即可通过单实例机制唤回主窗口.
+
+- **云机自动化验收 (Grok Build macOS / Ubuntu VM)**:
+  - macOS: `./scripts/verify-macos-cloud.sh`
+  - Linux: `./scripts/verify-linux-cloud.sh`
 
 ### 3. 一键交叉编译全平台无头服务与双浏览器扩展
 支持一次性产出 `linux` / `darwin` / `windows` (`amd64` + `arm64`) 无头服务二进制、Chromium 与 Firefox 扩展发布包及 `SHA256SUMS.txt`:

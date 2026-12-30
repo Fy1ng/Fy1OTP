@@ -192,6 +192,13 @@ export const api = {
     });
   },
 
+  copyDesktopSecret(text: string) {
+    return req<{ ok: boolean }>('/_desktop/clipboard/copy', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
+  },
+
   health() {
     return req<{ service?: string; status: string; version: string; authRequired: boolean }>('/api/v1/health');
   },

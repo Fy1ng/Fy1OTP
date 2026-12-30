@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,6 +86,7 @@ type Controller struct {
 	onTrayStatus  func(TrayStatus)
 	onTestNotify  func(*TestNotifyPreviewPrefs) error
 	openURL       func(string) error
+	copySecret    func(string) error
 	winCtrl       WindowControls
 	opts          ControllerOptions
 
@@ -183,6 +185,13 @@ func NewControllerWithOptions(dataDir string, webFS fs.FS, onNewOTP func(otp.Ent
 func (c *Controller) SetOpenURLHandler(fn func(string) error) {
 	c.mu.Lock()
 	c.openURL = fn
+	c.mu.Unlock()
+}
+
+// SetCopySecretHandler registers the OS-native privacy-marked clipboard copy handler for desktop main UI.
+func (c *Controller) SetCopySecretHandler(fn func(string) error) {
+	c.mu.Lock()
+	c.copySecret = fn
 	c.mu.Unlock()
 }
 
@@ -1421,10 +1430,43 @@ func (c *Controller) bridgeHandler() http.Handler {
 	mux.HandleFunc("POST /_desktop/window/toggle-maximize", c.handleWindowToggleMaximize)
 	mux.HandleFunc("POST /_desktop/window/close", c.handleWindowClose)
 	mux.HandleFunc("POST /_desktop/notify/test", c.handleTestNotify)
+	mux.HandleFunc("POST /_desktop/clipboard/copy", c.handleCopySecret)
 	mux.HandleFunc("/api/", c.handleProxyOrLocal)
 	mux.HandleFunc("/ws", c.handleWSProxyOrLocal)
 	mux.Handle("/", c.staticUIHandler())
 	return mux
+}
+
+func (c *Controller) handleCopySecret(w http.ResponseWriter, r *http.Request) {
+	if !verifyDirectLoopbackBridgeCaller(r) {
+		writeBridgeErr(w, http.StatusForbidden, "desktop clipboard bridge requires direct loopback access")
+		return
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil {
+		writeBridgeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if body.Text == "" {
+		writeBridgeErr(w, http.StatusBadRequest, "剪贴板内容不能为空")
+		return
+	}
+	c.mu.Lock()
+	fn := c.copySecret
+	c.mu.Unlock()
+	if fn == nil {
+		writeBridgeErr(w, http.StatusServiceUnavailable, "桌面剪贴板通道未就绪")
+		return
+	}
+	if err := fn(body.Text); err != nil {
+		writeBridgeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }
 
 func (c *Controller) handleWindowMinimize(w http.ResponseWriter, r *http.Request) {
@@ -1686,14 +1728,21 @@ func (c *Controller) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	if winCtrl.IsMaximized != nil {
 		winMaximized = winCtrl.IsMaximized()
 	}
-	customTitleBar := winCtrl.Minimize != nil && winCtrl.ToggleMaximize != nil && winCtrl.Close != nil
+	customTitleBar := SupportsCustomTitleBar(runtime.GOOS) &&
+		winCtrl.Minimize != nil && winCtrl.ToggleMaximize != nil && winCtrl.Close != nil
+	customToastSupported := SupportsCustomToast(runtime.GOOS)
+	pubPrefs := prefs.Public()
+	if !customToastSupported && pubPrefs.NotifyMode == config.NotifyModeCustom {
+		pubPrefs.NotifyMode = config.NotifyModeNative
+	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"isDesktop":             true,
+		"platform":              runtime.GOOS,
 		"version":               api.AppVersion,
-		"prefs":                 prefs.Public(),
+		"prefs":                 pubPrefs,
 		"localListen":           localListen,
 		"localError":            localErr,
 		"firewallStatus":        fwState,
@@ -1701,6 +1750,7 @@ func (c *Controller) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"nativeNotifyAvailable": nativeOK,
 		"nativeNotifyError":     nativeErr,
 		"customTitleBar":        customTitleBar,
+		"customToastSupported":  customToastSupported,
 		"windowTitle":           winTitle,
 		"windowMaximized":       winMaximized,
 	})
@@ -1768,6 +1818,9 @@ func (c *Controller) handleUpdatePrefs(w http.ResponseWriter, r *http.Request) {
 			if m != config.NotifyModeCustom && m != config.NotifyModeNative && m != config.NotifyModeOff {
 				return errors.New("提醒方式无效，请重新选择")
 			}
+			if m == config.NotifyModeCustom && !SupportsCustomToast(runtime.GOOS) {
+				return errors.New("当前系统暂不支持独立悬浮通知，请使用系统原生通知")
+			}
 			p.NotifyMode = m
 		}
 		if body.NotifyTrigger != nil {
@@ -1798,7 +1851,15 @@ func (c *Controller) handleUpdatePrefs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if body.AutoStart != nil {
-		_ = SetAutoStart(*body.AutoStart)
+		if err := SetAutoStart(*body.AutoStart); err != nil {
+			actual := GetAutoStart()
+			_, _ = c.prefsStore.Update(func(p *config.DesktopPrefs) error {
+				p.AutoStart = actual
+				return nil
+			})
+			writeBridgeErr(w, http.StatusBadRequest, fmt.Sprintf("设置开机自启失败: %v", err))
+			return
+		}
 	}
 
 	c.mu.Lock()

@@ -3,15 +3,11 @@
 package desktop
 
 import (
-	_ "embed"
 	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
 )
-
-//go:embed assets/chime_o3.wav
-var chimeO3WAV []byte
 
 const (
 	sndAsync     = 0x0001
@@ -28,11 +24,6 @@ var (
 	chimePinner runtime.Pinner
 	chimePtr    uintptr
 )
-
-// ChimeO3WAVBytes returns the embedded CC0 Zulip Chime PCM WAV bytes (read-only).
-func ChimeO3WAVBytes() []byte {
-	return chimeO3WAV
-}
 
 // PlayNotificationSound plays the embedded O3 (Zulip Chime) 16-bit PCM WAV asynchronously from memory.
 // Uses runtime.Pinner so the buffer address stays permanently pinned while winmm plays asynchronously.

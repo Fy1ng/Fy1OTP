@@ -1264,9 +1264,11 @@ func TestIMAPSpamTransientSelectFailureRetriesAndExtracts(t *testing.T) {
 	t.Cleanup(func() { imapSpamCheckInterval = origInterval })
 
 	fakeSrv := startFakeIMAPServer(t, nil)
+	fakeSrv.mu.Lock()
 	fakeSrv.enableJunk = true
 	// Simulate a strict IMAP server that allows only 1 concurrent connection -> exercises single-connection fallback!
 	fakeSrv.maxActiveConns = 1
+	fakeSrv.mu.Unlock()
 
 	dir := t.TempDir()
 	t.Setenv("FY1OTP_MASTER_KEY", "imap-spam-retry-key")
@@ -1356,8 +1358,10 @@ func TestIMAPRestorePrimaryFailurePropagatesAndReconnects(t *testing.T) {
 
 	t.Run("restore primary failure after Junk SELECT failure exits session and reconnects", func(t *testing.T) {
 		fakeSrv := startFakeIMAPServer(t, nil)
+		fakeSrv.mu.Lock()
 		fakeSrv.enableJunk = true
 		fakeSrv.maxActiveConns = 1
+		fakeSrv.mu.Unlock()
 
 		dir := t.TempDir()
 		t.Setenv("FY1OTP_MASTER_KEY", "imap-restore-1")
@@ -1432,8 +1436,10 @@ func TestIMAPRestorePrimaryFailurePropagatesAndReconnects(t *testing.T) {
 
 	t.Run("restore primary failure after on_used Junk mark-read exits session and reconnects", func(t *testing.T) {
 		fakeSrv := startFakeIMAPServer(t, nil)
+		fakeSrv.mu.Lock()
 		fakeSrv.enableJunk = true
 		fakeSrv.maxActiveConns = 1
+		fakeSrv.mu.Unlock()
 
 		dir := t.TempDir()
 		t.Setenv("FY1OTP_MASTER_KEY", "imap-restore-2")

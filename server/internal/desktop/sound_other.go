@@ -1,19 +1,9 @@
-//go:build !windows
+//go:build !windows && !darwin && !linux
 
 package desktop
 
-import _ "embed"
-
-//go:embed assets/chime_o3.wav
-var chimeO3WAV []byte
-
-// ChimeO3WAVBytes returns the embedded CC0 Zulip Chime PCM WAV bytes (read-only).
-func ChimeO3WAVBytes() []byte {
-	return chimeO3WAV
-}
-
-// PlayNotificationSound is a no-op stub on non-Windows targets.
+// PlayNotificationSound is a no-op stub on unsupported OS targets.
 func PlayNotificationSound() {}
 
-// StopNotificationSound is a no-op stub on non-Windows targets.
+// StopNotificationSound is a no-op stub on unsupported OS targets.
 func StopNotificationSound() {}

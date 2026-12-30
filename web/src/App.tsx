@@ -45,12 +45,12 @@ import {
   NOTIFY_DURATION_DEFAULT_SEC,
   NOTIFY_DURATION_MAX_SEC,
   NOTIFY_DURATION_MIN_SEC,
-  NOTIFY_MODE_OPTIONS,
   clampNotifyDurationSec,
   durationSliderPercent,
   formatNotifyDurationLabel,
   getNotifyModeIndex,
   getNotifyModeOption,
+  getNotifyModeOptionsForPlatform,
   nextNotifyModeByKey,
 } from './components/notifyPrefsUtils';
 import { AccountSyncModal } from './components/AccountSyncModal';
@@ -1168,11 +1168,19 @@ export function App() {
 
   async function copyCode(entry: OTPEntry) {
     try {
-      await navigator.clipboard.writeText(entry.code);
+      if (bootstrap?.isDesktop) {
+        // Route through OS-native privacy clipboard bridge (Windows Win+V/Cloud exclusion, macOS Concealed+CurrentHostOnly).
+        await api.copyDesktopSecret(entry.code);
+      } else {
+        await navigator.clipboard.writeText(entry.code);
+      }
       setCopiedId(entry.id);
       window.setTimeout(() => setCopiedId((cur) => (cur === entry.id ? '' : cur)), 1500);
-    } catch {
-      flashNotice('error', '复制失败, 请选中验证码手动复制.');
+    } catch (err) {
+      flashNotice(
+        'error',
+        err instanceof Error && err.message ? err.message : '复制失败, 请选中验证码手动复制.'
+      );
       return;
     }
     if (!entry.usedAt) {
@@ -1902,7 +1910,7 @@ export function App() {
 
   async function handleTestDesktopNotify() {
     if (notifyForm.notifyMode === 'off') {
-      flashNotice('info', '请先选择「自绘制悬浮通知」或「Windows 原生通知」再发送测试提醒.');
+      flashNotice('info', '请先开启桌面提醒方式再发送测试提醒.');
       return;
     }
     setNotifyTestBusy(true);
@@ -2004,9 +2012,10 @@ export function App() {
   const wsDotClass = connState === 'connected' ? 'ok' : connState === 'connecting' ? 'warn' : 'err';
 
   const hasTopbarActions = tab === 'otps' || tab === 'accounts';
+  const isMacDesktop = Boolean(bootstrap?.isDesktop && bootstrap.platform === 'darwin');
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${isMacDesktop ? 'is-mac-desktop' : ''}`}>
       <aside className="sidebar">
         <div
           className={`brand-block ${hasCustomTitleBar ? 'is-draggable' : ''}`}
@@ -2097,6 +2106,14 @@ export function App() {
               onToggleMaximize={handleWindowToggleMaximize}
               onClose={handleWindowClose}
             />
+          </div>
+        )}
+
+        {isMacDesktop && !hasCustomTitleBar && customWindowBadge && (
+          <div className="mac-test-badge-bar">
+            <span className="win-test-badge" title={bootstrap?.windowTitle}>
+              {customWindowBadge}
+            </span>
           </div>
         )}
 
@@ -2819,8 +2836,17 @@ export function App() {
           {tab === 'settings' &&
             (() => {
               const isRemoteConnected = Boolean(bootstrap?.isDesktop && bootstrap.prefs.mode === 'remote');
-              const activeNotifyIdx = getNotifyModeIndex(notifyForm.notifyMode);
-              const activeNotifyMeta = getNotifyModeOption(notifyForm.notifyMode);
+              const customToastSupported = bootstrap?.customToastSupported !== false;
+              const notifyModeOptions = getNotifyModeOptionsForPlatform(
+                bootstrap?.platform,
+                customToastSupported
+              );
+              const effectiveNotifyMode: DesktopNotifyMode =
+                !customToastSupported && notifyForm.notifyMode === 'custom'
+                  ? 'native'
+                  : notifyForm.notifyMode;
+              const activeNotifyIdx = getNotifyModeIndex(effectiveNotifyMode, notifyModeOptions);
+              const activeNotifyMeta = getNotifyModeOption(effectiveNotifyMode, notifyModeOptions);
               const isManualClose = notifyForm.notifyDurationSec === 0;
               const sliderDurationSec = isManualClose
                 ? lastTimedDurationSec
@@ -2930,14 +2956,14 @@ export function App() {
                             aria-labelledby="desk-notify-mode-label"
                             style={
                               {
-                                '--seg-count': NOTIFY_MODE_OPTIONS.length,
+                                '--seg-count': notifyModeOptions.length,
                                 '--seg-index': activeNotifyIdx,
                               } as React.CSSProperties
                             }
                           >
                             <span className="seg-slider-thumb" aria-hidden="true" />
-                            {NOTIFY_MODE_OPTIONS.map((opt, idx) => {
-                              const selected = notifyForm.notifyMode === opt.value;
+                            {notifyModeOptions.map((opt, idx) => {
+                              const selected = effectiveNotifyMode === opt.value;
                               return (
                                 <button
                                   key={opt.value}
@@ -2951,11 +2977,17 @@ export function App() {
                                   className={`seg-slider-btn ${selected ? 'active' : ''}`}
                                   onClick={() => selectNotifyMode(opt.value)}
                                   onKeyDown={(e) => {
-                                    const nextMode = nextNotifyModeByKey(notifyForm.notifyMode, e.key);
+                                    const nextMode = nextNotifyModeByKey(
+                                      effectiveNotifyMode,
+                                      e.key,
+                                      notifyModeOptions
+                                    );
                                     if (!nextMode) return;
                                     e.preventDefault();
                                     selectNotifyMode(nextMode);
-                                    notifyModeBtnRefs.current[getNotifyModeIndex(nextMode)]?.focus();
+                                    notifyModeBtnRefs.current[
+                                      getNotifyModeIndex(nextMode, notifyModeOptions)
+                                    ]?.focus();
                                   }}
                                 >
                                   {opt.label}
@@ -2963,7 +2995,11 @@ export function App() {
                               );
                             })}
                           </div>
-                          <span className="field-hint">{activeNotifyMeta.hint}</span>
+                          <span className="field-hint">
+                            {activeNotifyMeta.hint}
+                            {!customToastSupported &&
+                              ' (Linux 桌面端暂不支持不抢焦点独立悬浮窗，已自动采用系统原生通知)'}
+                          </span>
                         </div>
 
                         {notifyForm.notifyMode !== 'off' && (
@@ -2986,7 +3022,7 @@ export function App() {
                           </div>
                         )}
 
-                        {notifyForm.notifyMode === 'custom' && (
+                        {effectiveNotifyMode === 'custom' && (
                           <div className="field">
                             <div className="slider-field-head">
                               <label htmlFor="desk-notify-dur">自动停留时长</label>
@@ -3113,9 +3149,12 @@ export function App() {
                               </button>
                             </div>
                           </div>
-                          {notifyForm.notifyMode === 'native' && bootstrap.nativeNotifyAvailable === false && (
+                          {effectiveNotifyMode === 'native' && bootstrap.nativeNotifyAvailable === false && (
                             <div className="notify-status-note">
-                              {bootstrap.nativeNotifyError || '当前实例未启用 Windows 原生通知，建议改用「自绘制悬浮通知」。'}
+                              {bootstrap.nativeNotifyError ||
+                                (customToastSupported
+                                  ? '当前实例未启用系统原生通知，建议改用「自绘制悬浮通知」。'
+                                  : '当前实例未启用系统原生通知，请检查桌面通知服务状态。')}
                             </div>
                           )}
                         </>
@@ -3139,7 +3178,9 @@ export function App() {
                         <div className="setting-row">
                           <div className="setting-row-copy">
                             <span className="setting-row-title">开机静默自启动</span>
-                            <span className="setting-row-desc">登录 Windows 后自动在系统托盘后台静默启动</span>
+                            <span className="setting-row-desc">
+                              登录系统后自动在{isMacDesktop ? '菜单栏' : '系统托盘'}后台静默启动
+                            </span>
                           </div>
                           <button
                             type="button"

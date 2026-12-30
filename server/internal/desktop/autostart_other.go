@@ -3,18 +3,29 @@
 package desktop
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
-// SetAutoStart manages autostart on Linux (XDG .desktop) and macOS (LaunchAgent plist).
-func SetAutoStart(enabled bool) error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
+const (
+	macLaunchAgentFilename = "io.github.fy1ng.fy1otp.desktop.plist"
+	macLegacyPlistFilename = "com.fy1ng.fy1otp.plist"
+	linuxAutostartFilename = "io.github.fy1ng.fy1otp.desktop"
+	linuxLegacyFilename    = "fy1otp.desktop"
+)
+
+func linuxAutostartDir(home string) string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		return filepath.Join(xdg, "autostart")
 	}
+	return filepath.Join(home, ".config", "autostart")
+}
+
+// SetAutoStart manages autostart on Linux (XDG .desktop honoring XDG_CONFIG_HOME & APPIMAGE)
+// and macOS (XML-escaped LaunchAgent plist rejecting App Translocation ephemeral paths).
+func SetAutoStart(enabled bool) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
@@ -22,41 +33,53 @@ func SetAutoStart(enabled bool) error {
 
 	if runtime.GOOS == "darwin" {
 		dir := filepath.Join(home, "Library", "LaunchAgents")
-		p := filepath.Join(dir, "com.fy1ng.fy1otp.plist")
+		p := filepath.Join(dir, macLaunchAgentFilename)
+		legacy := filepath.Join(dir, macLegacyPlistFilename)
 		if !enabled {
-			_ = os.Remove(p)
-			return nil
+			return removeAutostartFiles(p, legacy)
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		plist, err := FormatMacLaunchAgentPlist(exe)
+		if err != nil {
+			return err
 		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>com.fy1ng.fy1otp</string>
-<key>ProgramArguments</key><array><string>%s</string><string>--start-hidden</string></array>
-<key>RunAtLoad</key><true/>
-</dict></plist>
-`, exe)
+		if err := removeAutostartFiles(legacy); err != nil {
+			return err
+		}
 		return os.WriteFile(p, []byte(plist), 0o644)
 	}
 
 	// Linux XDG autostart
-	dir := filepath.Join(home, ".config", "autostart")
-	p := filepath.Join(dir, "fy1otp.desktop")
+	dir := linuxAutostartDir(home)
+	p := filepath.Join(dir, linuxAutostartFilename)
+	legacy := filepath.Join(dir, linuxLegacyFilename)
 	if !enabled {
-		_ = os.Remove(p)
-		return nil
+		return removeAutostartFiles(p, legacy)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	target := ResolveLinuxAutostartExec(exe, os.Getenv("APPIMAGE"))
+	desktopEntry, err := FormatLinuxDesktopEntry(target)
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	desktopEntry := fmt.Sprintf(`[Desktop Entry]
-Type=Application
-Name=Fy1OTP
-Exec="%s" --start-hidden
-X-GNOME-Autostart-enabled=true
-`, exe)
+	if err := removeAutostartFiles(legacy); err != nil {
+		return err
+	}
 	return os.WriteFile(p, []byte(desktopEntry), 0o644)
 }
 
@@ -66,9 +89,16 @@ func GetAutoStart() bool {
 		return false
 	}
 	if runtime.GOOS == "darwin" {
-		_, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents", "com.fy1ng.fy1otp.plist"))
+		if _, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents", macLaunchAgentFilename)); err == nil {
+			return true
+		}
+		_, err := os.Stat(filepath.Join(home, "Library", "LaunchAgents", macLegacyPlistFilename))
 		return err == nil
 	}
-	_, err = os.Stat(filepath.Join(home, ".config", "autostart", "fy1otp.desktop"))
+	dir := linuxAutostartDir(home)
+	if _, err := os.Stat(filepath.Join(dir, linuxAutostartFilename)); err == nil {
+		return true
+	}
+	_, err = os.Stat(filepath.Join(dir, linuxLegacyFilename))
 	return err == nil
 }
