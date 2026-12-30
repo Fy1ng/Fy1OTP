@@ -241,6 +241,7 @@ export function App() {
   const [notifyTestBusy, setNotifyTestBusy] = useState(false);
   const [runtimeSaveBusy, setRuntimeSaveBusy] = useState(false);
   const [serverSaveBusy, setServerSaveBusy] = useState(false);
+  const [webhookCopied, setWebhookCopied] = useState(false);
   const [autosaveBadge, setAutosaveBadge] = useState<{ visible: boolean; text: string }>({
     visible: false,
     text: '已自动保存',
@@ -250,6 +251,7 @@ export function App() {
   const bootstrapRef = useRef<DesktopBootstrap | null>(bootstrap);
   bootstrapRef.current = bootstrap;
   const autosaveTimerRef = useRef<number | null>(null);
+  const webhookCopyTimerRef = useRef<number | null>(null);
   const instantSaveSeqRef = useRef<number>(0);
   const durationCommitTimerRef = useRef<number | null>(null);
   const [lanScanBusy, setLanScanBusy] = useState(false);
@@ -344,6 +346,9 @@ export function App() {
     return () => {
       if (autosaveTimerRef.current !== null) {
         window.clearTimeout(autosaveTimerRef.current);
+      }
+      if (webhookCopyTimerRef.current !== null) {
+        window.clearTimeout(webhookCopyTimerRef.current);
       }
       if (durationCommitTimerRef.current !== null) {
         window.clearTimeout(durationCommitTimerRef.current);
@@ -3480,37 +3485,61 @@ export function App() {
                           Webhook 短信接入协议 (兼容 SmsForwarder / iOS 快捷指令)
                         </h4>
                         <span className="field-hint">
-                          无需安装安卓端时，可在 SmsForwarder 或 iOS 快捷指令自动化中配置 HTTP POST 推送到下方接口（开启访问密钥时需在请求头附带{' '}
+                          无需安装安卓端时，可在 SmsForwarder 或 iOS 快捷指令自动化中配置 HTTP POST 推送到下方接口（开启访问密钥时需附带请求头{' '}
                           <code className="mono" translate="no">Authorization: Bearer &lt;密钥&gt;</code>）。
                         </span>
-                        <div className="field-hint mono" translate="no">
-                          POST {info?.lanEndpoints?.[0] ?? 'http://127.0.0.1:18492'}/api/v1/ingest/sms
-                        </div>
-                        <CustomScrollArea
-                          axis="x"
-                          className="code-block-host"
-                          viewportClassName="code-block-viewport"
-                          contentClassName="code-block-inner"
-                          trackInset={6}
-                          minThumbSize={28}
-                          compact
-                        >
-                          <pre className="code-block" translate="no">
-                            {JSON.stringify(
-                              {
-                                deviceId: 'iqoo-neo7',
-                                deviceName: 'iQOO Neo 7',
-                                simSlot: 1,
-                                messageId: 'unique-msg-id',
-                                sender: '10690012345',
-                                body: '【Cloudflare】您的验证码是 482910，5分钟内有效。',
-                                redacted: false,
-                              },
-                              null,
-                              2
-                            )}
-                          </pre>
-                        </CustomScrollArea>
+                        {(() => {
+                          const webhookEndpoint = `${info?.lanEndpoints?.[0] ?? 'http://127.0.0.1:18492'}/api/v1/ingest/sms`;
+                          return (
+                            <>
+                              <div className="webhook-endpoint-row">
+                                <span className="webhook-method" translate="no">
+                                  POST
+                                </span>
+                                <code className="webhook-url mono" translate="no">
+                                  {webhookEndpoint}
+                                </code>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={async () => {
+                                    try {
+                                      await navigator.clipboard.writeText(webhookEndpoint);
+                                      setWebhookCopied(true);
+                                      if (webhookCopyTimerRef.current !== null) {
+                                        window.clearTimeout(webhookCopyTimerRef.current);
+                                      }
+                                      webhookCopyTimerRef.current = window.setTimeout(() => {
+                                        setWebhookCopied(false);
+                                        webhookCopyTimerRef.current = null;
+                                      }, 1800);
+                                    } catch {
+                                      flashNotice('error', '复制失败, 请手动选中下方接口地址复制.');
+                                    }
+                                  }}
+                                >
+                                  {webhookCopied ? (
+                                    <>
+                                      <Check size={13} aria-hidden="true" />
+                                      <span>已复制</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy size={13} aria-hidden="true" />
+                                      <span>复制地址</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                              <div className="webhook-payload-row">
+                                <span className="webhook-payload-label">JSON 请求体</span>
+                                <code className="webhook-payload-code mono" translate="no">
+                                  {'{ "body": "短信正文", "sender": "发件号码(可选)" }'}
+                                </code>
+                              </div>
+                            </>
+                          );
+                        })()}
                       </section>
                     </div>
                   </details>
