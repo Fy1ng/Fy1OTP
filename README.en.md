@@ -141,3 +141,10 @@ cd extension && npm install && npm run build
 | **Headless Server** | Linux · macOS · Windows (`amd64` / `arm64`) · Docker | Single static Go binary, zero GUI deps, shared Web console |
 | **Browser Extension** | Chrome · Edge · Firefox (140+) | MV3 dual build, inline autofill capsule, focus-aware silencing |
 | **Mobile** | Android 8.0+ (Native) · iPhone (Shortcuts) | QR pairing, encrypted mail sync to Android, zero-app iOS relay |
+
+---
+
+## License &amp; Privacy
+
+- **License**: Released under the [GNU General Public License v3.0 (GPL-3.0)](./LICENSE).
+- **Privacy Policy**: Full data-handling disclosures for the browser extension and native clients are published in [PRIVACY.md](./PRIVACY.md).

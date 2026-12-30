@@ -141,3 +141,10 @@ cd extension && npm install && npm run build
 | **无头服务** | Linux · macOS · Windows (`amd64` / `arm64`) · Docker | 单文件纯 Go 运行、零桌面依赖、共享 Web 管理台 |
 | **浏览器扩展** | Chrome · Edge · Firefox (140+) | MV3 架构、内联自动填充胶囊、前台感知防重复弹窗 |
 | **移动端** | Android 8.0+ (原生) · iPhone (快捷指令) | 扫码一键配对、Android 邮箱加密同步、iPhone 零 App 接入 |
+
+---
+
+## 开源协议与隐私政策
+
+- **开源协议**：本项目采用 [GNU General Public License v3.0 (GPL-3.0)](./LICENSE) 开源。
+- **隐私政策**：浏览器扩展与全端数据处理说明请参阅 [PRIVACY.md](./PRIVACY.md)。
