@@ -201,47 +201,53 @@ fun Fy1OtpBrandLogo(
         drawPath(
             path = squircle,
             brush = Brush.verticalGradient(
-                colors = listOf(Color(0xFF1E2330), Color(0xFF0D1017)),
+                colors = listOf(Color(0xFF273043), Color(0xFF111622)),
                 startY = 0f,
                 endY = 128f * s,
             ),
         )
         drawPath(
             path = squircle,
-            color = Color.White.copy(alpha = 0.16f),
-            style = Stroke(width = 2f * s),
+            color = Color.White.copy(alpha = 0.30f),
+            style = Stroke(width = 3.2f * s),
         )
 
+        val gScale = 1.1959f * s
+        val gx = -15.23f * s
+        val gy = -14.03f * s
+        fun mx(x: Float): Float = gx + x * gScale
+        fun my(y: Float): Float = gy + y * gScale
+
         val upperBar = Path().apply {
-            moveTo(32f * s, 45f * s)
-            cubicTo(32f * s, 39f * s, 36.8f * s, 34f * s, 43f * s, 34f * s)
-            lineTo(88f * s, 34f * s)
-            cubicTo(93f * s, 34f * s, 95.8f * s, 39.8f * s, 92.6f * s, 43.7f * s)
-            lineTo(83.2f * s, 55f * s)
-            lineTo(43f * s, 55f * s)
-            cubicTo(36.8f * s, 55f * s, 32f * s, 50.6f * s, 32f * s, 45f * s)
+            moveTo(mx(32f), my(45f))
+            cubicTo(mx(32f), my(39f), mx(36.8f), my(34f), mx(43f), my(34f))
+            lineTo(mx(88f), my(34f))
+            cubicTo(mx(93f), my(34f), mx(95.8f), my(39.8f), mx(92.6f), my(43.7f))
+            lineTo(mx(83.2f), my(55f))
+            lineTo(mx(43f), my(55f))
+            cubicTo(mx(36.8f), my(55f), mx(32f), my(50.6f), mx(32f), my(45f))
             close()
         }
-        drawPath(path = upperBar, color = Color(0xFFF8FAFC))
+        drawPath(path = upperBar, color = Color(0xFFFFFFFF))
 
         val lowerBar = Path().apply {
-            moveTo(32f * s, 72f * s)
-            cubicTo(32f * s, 66.5f * s, 36.5f * s, 62f * s, 42f * s, 62f * s)
-            lineTo(75.5f * s, 62f * s)
-            cubicTo(80.3f * s, 62f * s, 83f * s, 67.5f * s, 80f * s, 71.4f * s)
-            lineTo(68.5f * s, 86f * s)
-            cubicTo(66.6f * s, 88.4f * s, 63.7f * s, 89.8f * s, 60.6f * s, 89.8f * s)
-            lineTo(42f * s, 89.8f * s)
-            cubicTo(36.5f * s, 89.8f * s, 32f * s, 85.3f * s, 32f * s, 79.8f * s)
-            lineTo(32f * s, 72f * s)
+            moveTo(mx(32f), my(72f))
+            cubicTo(mx(32f), my(66.5f), mx(36.5f), my(62f), mx(42f), my(62f))
+            lineTo(mx(75.5f), my(62f))
+            cubicTo(mx(80.3f), my(62f), mx(83f), my(67.5f), mx(80f), my(71.4f))
+            lineTo(mx(68.5f), my(86f))
+            cubicTo(mx(66.6f), my(88.4f), mx(63.7f), my(89.8f), mx(60.6f), my(89.8f))
+            lineTo(mx(42f), my(89.8f))
+            cubicTo(mx(36.5f), my(89.8f), mx(32f), my(85.3f), mx(32f), my(79.8f))
+            lineTo(mx(32f), my(72f))
             close()
         }
-        drawPath(path = lowerBar, color = Color(0xFFF8FAFC).copy(alpha = 0.88f))
+        drawPath(path = lowerBar, color = Color(0xFFF1F5F9).copy(alpha = 0.92f))
 
         drawCircle(
             color = Color(0xFF38BDF8),
-            radius = 12.5f * s,
-            center = Offset(88f * s, 84f * s),
+            radius = 12.5f * gScale,
+            center = Offset(mx(88f), my(84f)),
         )
     }
 }
