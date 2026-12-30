@@ -430,6 +430,7 @@ fun MainScreen(
                             onDraftTokenChange = viewModel::updateDraftBearerToken,
                             onSaveManual = viewModel::saveManualConnection,
                             onReversePushToggle = viewModel::setReversePushEnabled,
+                            onAutoCopyEmailOtpToggle = viewModel::setAutoCopyEmailOtpToClipboard,
                             onLockScreenMaskToggle = viewModel::setLockScreenMaskCode,
                             onNativeLiveUpdatesToggle = viewModel::setNativeLiveUpdatesEnabled,
                             onOpenPromotedSettings = onOpenPromotedNotificationSettings,
@@ -2308,6 +2309,7 @@ private fun ServerConnectionSection(
 private fun OtpAlertsAndIslandCard(
     state: MainUiState,
     onReversePushToggle: (Boolean) -> Unit,
+    onAutoCopyEmailOtpToggle: (Boolean) -> Unit,
     onLockScreenMaskToggle: (Boolean) -> Unit,
     onNativeLiveUpdatesToggle: (Boolean) -> Unit,
     onOpenPromotedSettings: () -> Unit,
@@ -2342,6 +2344,17 @@ private fun OtpAlertsAndIslandCard(
             subtitle = "通过实时通道同步电脑端提取的邮箱与其他设备验证码到手机",
             checked = prefs.reversePushEnabled,
             onCheckedChange = onReversePushToggle,
+        )
+
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(thickness = 1.dp, color = p.border)
+        Spacer(Modifier.height(12.dp))
+
+        SettingToggleRow(
+            title = "收到邮箱验证码自动写入剪贴板",
+            subtitle = "配合输入法剪贴板建议条实现键盘上方一键粘贴，可能会覆盖上一条剪贴板内容",
+            checked = prefs.autoCopyEmailOtpToClipboard,
+            onCheckedChange = onAutoCopyEmailOtpToggle,
         )
 
         Spacer(Modifier.height(12.dp))
@@ -3757,6 +3770,7 @@ private fun SettingsTabContent(
     onDraftTokenChange: (String) -> Unit,
     onSaveManual: () -> Unit,
     onReversePushToggle: (Boolean) -> Unit,
+    onAutoCopyEmailOtpToggle: (Boolean) -> Unit,
     onLockScreenMaskToggle: (Boolean) -> Unit,
     onNativeLiveUpdatesToggle: (Boolean) -> Unit,
     onOpenPromotedSettings: () -> Unit,
@@ -3805,6 +3819,7 @@ private fun SettingsTabContent(
     OtpAlertsAndIslandCard(
         state = state,
         onReversePushToggle = onReversePushToggle,
+        onAutoCopyEmailOtpToggle = onAutoCopyEmailOtpToggle,
         onLockScreenMaskToggle = onLockScreenMaskToggle,
         onNativeLiveUpdatesToggle = onNativeLiveUpdatesToggle,
         onOpenPromotedSettings = onOpenPromotedSettings,

@@ -257,6 +257,7 @@ class RuntimeLifecycleAndUiTest {
         assertTrue(store1.preferences.value.copyAutoMarksRead)
         assertTrue(store1.preferences.value.lockScreenMaskCode)
         assertTrue(store1.preferences.value.reversePushEnabled)
+        assertTrue(store1.preferences.value.autoCopyEmailOtpToClipboard)
         assertTrue(store1.preferences.value.nativeLiveUpdatesEnabled)
         assertFalse(store1.preferences.value.floatingIslandEnabled)
         assertEquals(6, store1.preferences.value.floatingIslandOffsetDp)
@@ -271,6 +272,7 @@ class RuntimeLifecycleAndUiTest {
                 excludeFromRecents = true,
                 copyAutoMarksRead = false,
                 lockScreenMaskCode = false,
+                autoCopyEmailOtpToClipboard = false,
                 floatingIslandEnabled = true,
                 floatingIslandOffsetDp = 99, // must clamp to 48
                 localImapCoexistenceMode = LocalImapCoexistenceMode.ALWAYS_LOCAL,
@@ -283,6 +285,7 @@ class RuntimeLifecycleAndUiTest {
         assertTrue(reloaded.excludeFromRecents)
         assertFalse(reloaded.copyAutoMarksRead)
         assertFalse(reloaded.lockScreenMaskCode)
+        assertFalse(reloaded.autoCopyEmailOtpToClipboard)
         assertTrue(reloaded.floatingIslandEnabled)
         assertEquals(48, reloaded.floatingIslandOffsetDp)
         assertEquals(LocalImapCoexistenceMode.ALWAYS_LOCAL, reloaded.localImapCoexistenceMode)

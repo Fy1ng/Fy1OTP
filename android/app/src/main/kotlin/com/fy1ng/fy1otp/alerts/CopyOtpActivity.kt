@@ -35,27 +35,37 @@ object SensitiveClipboard {
         val booleanExtras: Map<String, Boolean>,
     )
 
-    fun buildSpec(code: String): SensitiveClipSpec {
+    fun buildSpec(code: String, markSensitive: Boolean = true): SensitiveClipSpec {
         return SensitiveClipSpec(
             label = CLIP_LABEL,
             text = code,
-            booleanExtras = mapOf(EXTRA_IS_SENSITIVE to true),
+            booleanExtras = if (markSensitive) mapOf(EXTRA_IS_SENSITIVE to true) else emptyMap(),
         )
     }
 
-    fun writeToClipboard(context: Context, code: String): Boolean {
+    fun writeToClipboard(
+        context: Context,
+        code: String,
+        markSensitive: Boolean = true,
+    ): Boolean {
         val trimmed = code.trim()
         if (trimmed.isEmpty()) return false
         val cm = context.getSystemService(ClipboardManager::class.java) ?: return false
-        val spec = buildSpec(trimmed)
+        val spec = buildSpec(trimmed, markSensitive = markSensitive)
         val clip = ClipData.newPlainText(spec.label, spec.text)
-        val extras = PersistableBundle()
-        for ((key, value) in spec.booleanExtras) {
-            extras.putBoolean(key, value)
+        if (spec.booleanExtras.isNotEmpty()) {
+            val extras = PersistableBundle()
+            for ((key, value) in spec.booleanExtras) {
+                extras.putBoolean(key, value)
+            }
+            clip.description.extras = extras
         }
-        clip.description.extras = extras
-        cm.setPrimaryClip(clip)
-        return true
+        return try {
+            cm.setPrimaryClip(clip)
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     /**

@@ -1308,6 +1308,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         Fy1OtpApp.syncMonitoringRuntime(appContext)
     }
 
+    fun setAutoCopyEmailOtpToClipboard(enabled: Boolean) {
+        container?.credentialStore?.updatePreferences {
+            it.copy(autoCopyEmailOtpToClipboard = enabled)
+        }
+    }
+
     fun setLockScreenMaskCode(enabled: Boolean) {
         container?.credentialStore?.updatePreferences { it.copy(lockScreenMaskCode = enabled) }
     }

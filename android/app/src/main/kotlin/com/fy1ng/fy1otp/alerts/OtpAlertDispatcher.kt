@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
@@ -25,6 +27,7 @@ data class OtpAlertSettings(
     val floatingIslandOffsetDp: Int = FloatingIslandOverlayController.DEFAULT_USER_OFFSET_DP,
     val lockScreenMaskCode: Boolean = true,
     val copyAutoMarksRead: Boolean = true,
+    val autoCopyEmailOtpToClipboard: Boolean = true,
 ) {
     companion object {
         fun fromPreferences(prefs: AppPreferences): OtpAlertSettings {
@@ -34,6 +37,7 @@ data class OtpAlertSettings(
                 floatingIslandOffsetDp = prefs.floatingIslandOffsetDp,
                 lockScreenMaskCode = prefs.lockScreenMaskCode,
                 copyAutoMarksRead = prefs.copyAutoMarksRead,
+                autoCopyEmailOtpToClipboard = prefs.autoCopyEmailOtpToClipboard,
             )
         }
     }
@@ -51,7 +55,78 @@ data class AlertDispatchResult(
     val fellBackFromUnpromotableTier1: Boolean,
     val overlayShown: Boolean,
     val evictedOtpId: String? = null,
+    val autoCopiedToClipboard: Boolean = false,
 )
+
+/**
+ * Thread-safe, strictly RAM-only coordinator for auto-writing incoming email OTPs to Android's
+ * system clipboard so mobile IME keyboard suggestion bars can display the code for one-tap paste.
+ *
+ * Invariants:
+ * - Enabled only when [OtpAlertSettings.autoCopyEmailOtpToClipboard] is true.
+ * - Skips preview alerts, blank IDs/codes, and SMS OTPs (Android/IME handles native SMS natively).
+ * - Deduplicates per `otp.id` in a bounded RAM cache so reconnect replays never overwrite clipboard twice.
+ * - Writes with `markSensitive = false` (omitting `EXTRA_IS_SENSITIVE`) so Android 13+ keyboard bars
+ *   show plaintext OTP digits instead of masking them with dots.
+ * - Exception-safe: OEM background clipboard denials return `false` cleanly without crashing or blocking alerts.
+ */
+internal class OtpAutoClipboardCoordinator(
+    private val maxTrackedIds: Int = MAX_TRACKED_IDS,
+) {
+    private val lock = Any()
+    private val copiedIds = LinkedHashMap<String, Boolean>(maxTrackedIds + 1, 0.75f, false)
+
+    fun isEligible(
+        otp: IncomingOtp,
+        settings: OtpAlertSettings,
+        isPreview: Boolean,
+    ): Boolean {
+        if (isPreview) return false
+        if (!settings.autoCopyEmailOtpToClipboard) return false
+        if (otp.id.isBlank() || otp.code.trim().isEmpty()) return false
+        return otp.channel.equals("email", ignoreCase = true) ||
+            otp.source == IncomingOtpSource.LOCAL_IMAP
+    }
+
+    fun tryAutoCopy(
+        otp: IncomingOtp,
+        settings: OtpAlertSettings,
+        isPreview: Boolean,
+        writeClipboard: (code: String, markSensitive: Boolean) -> Boolean,
+    ): Boolean {
+        if (!isEligible(otp, settings, isPreview)) return false
+        val normalizedId = otp.id.trim()
+        val cleanCode = otp.code.trim()
+        val reserved = synchronized(lock) {
+            if (copiedIds.containsKey(normalizedId)) {
+                false
+            } else {
+                copiedIds[normalizedId] = true
+                while (copiedIds.size > maxTrackedIds) {
+                    val oldest = copiedIds.keys.firstOrNull() ?: break
+                    copiedIds.remove(oldest)
+                }
+                true
+            }
+        }
+        if (!reserved) return false
+        return try {
+            writeClipboard(cleanCode, false)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            copiedIds.clear()
+        }
+    }
+
+    companion object {
+        const val MAX_TRACKED_IDS = 128
+    }
+}
 
 data class SlotAllocation(
     val notificationId: Int,
@@ -284,6 +359,8 @@ class OtpAlertDispatcher(
     private val elapsedRealtimeProvider: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
     private val appContext = context.applicationContext
+    private val autoClipboardCoordinator = OtpAutoClipboardCoordinator()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     init {
         latestDispatcher = java.lang.ref.WeakReference(this)
@@ -332,6 +409,23 @@ class OtpAlertDispatcher(
         val allocation = slotPool.allocate(otp.id)
         val slotId = allocation.notificationId
         val remainingMs = (otp.expiresAtElapsedMs - elapsedRealtimeProvider()).coerceAtLeast(1_000L)
+
+        // Auto-write incoming email OTPs to system clipboard (plaintext, without EXTRA_IS_SENSITIVE)
+        // so Android IME keyboard suggestion bars can offer immediate one-tap paste.
+        val autoCopiedToClipboard = autoClipboardCoordinator.tryAutoCopy(
+            otp = otp,
+            settings = settings,
+            isPreview = isPreview,
+            writeClipboard = { code, markSensitive ->
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    SensitiveClipboard.writeToClipboard(appContext, code, markSensitive = markSensitive)
+                } else {
+                    mainHandler.post {
+                        SensitiveClipboard.writeToClipboard(appContext, code, markSensitive = markSensitive)
+                    }
+                }
+            },
+        )
 
         // Tier 3: Opt-in Floating Island Capsule (if enabled & overlay permission granted)
         val shouldShowOverlay = settings.floatingIslandEnabled &&
@@ -422,6 +516,7 @@ class OtpAlertDispatcher(
             fellBackFromUnpromotableTier1 = plan.fellBackFromUnpromotableTier1,
             overlayShown = overlayShown,
             evictedOtpId = allocation.evictedOtpId,
+            autoCopiedToClipboard = autoCopiedToClipboard,
         )
     }
 

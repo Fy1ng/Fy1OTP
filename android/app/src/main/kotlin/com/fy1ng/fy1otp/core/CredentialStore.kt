@@ -29,6 +29,7 @@ data class AppPreferences(
     val oemPowerUnrestrictedConfirmed: Boolean = false,
     val recentsLockConfirmed: Boolean = false,
     val reversePushEnabled: Boolean = true,
+    val autoCopyEmailOtpToClipboard: Boolean = true,
     val nativeLiveUpdatesEnabled: Boolean = true,
     val floatingIslandEnabled: Boolean = false,
     val floatingIslandOffsetDp: Int = 6,
@@ -160,6 +161,7 @@ class AndroidFileStorageBackend(context: Context) : CredentialStorageBackend {
             oemPowerUnrestrictedConfirmed = prefs.getBoolean("oem_power_confirmed", false),
             recentsLockConfirmed = prefs.getBoolean("recents_lock_confirmed", false),
             reversePushEnabled = prefs.getBoolean("reverse_push_enabled", true),
+            autoCopyEmailOtpToClipboard = prefs.getBoolean("auto_copy_email_otp_to_clipboard", true),
             nativeLiveUpdatesEnabled = prefs.getBoolean("native_live_updates_enabled", true),
             floatingIslandEnabled = prefs.getBoolean("floating_island_enabled", false),
             floatingIslandOffsetDp = prefs.getInt("floating_island_offset_dp", 6).coerceIn(0, 48),
@@ -184,6 +186,7 @@ class AndroidFileStorageBackend(context: Context) : CredentialStorageBackend {
             .putBoolean("oem_power_confirmed", prefs.oemPowerUnrestrictedConfirmed)
             .putBoolean("recents_lock_confirmed", prefs.recentsLockConfirmed)
             .putBoolean("reverse_push_enabled", prefs.reversePushEnabled)
+            .putBoolean("auto_copy_email_otp_to_clipboard", prefs.autoCopyEmailOtpToClipboard)
             .putBoolean("native_live_updates_enabled", prefs.nativeLiveUpdatesEnabled)
             .putBoolean("floating_island_enabled", prefs.floatingIslandEnabled)
             .putInt("floating_island_offset_dp", prefs.floatingIslandOffsetDp.coerceIn(0, 48))

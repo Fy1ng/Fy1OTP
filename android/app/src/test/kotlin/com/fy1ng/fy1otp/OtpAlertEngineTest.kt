@@ -14,6 +14,7 @@ import com.fy1ng.fy1otp.alerts.OtpAlertActionDelegate
 import com.fy1ng.fy1otp.alerts.OtpAlertDecisionEngine
 import com.fy1ng.fy1otp.alerts.OtpAlertDispatcher
 import com.fy1ng.fy1otp.alerts.OtpAlertSettings
+import com.fy1ng.fy1otp.alerts.OtpAutoClipboardCoordinator
 import com.fy1ng.fy1otp.alerts.OtpNotificationSlotPool
 import com.fy1ng.fy1otp.alerts.SensitiveClipboard
 import com.fy1ng.fy1otp.alerts.decideTier1ShortCriticalText
@@ -294,10 +295,134 @@ class OtpAlertEngineTest {
         assertEquals(true, spec.booleanExtras["android.content.extra.IS_SENSITIVE"])
         assertEquals(true, spec.booleanExtras[ClipDescription.EXTRA_IS_SENSITIVE])
 
+        // Auto-clipboard mode omits EXTRA_IS_SENSITIVE so Android 13+ IME suggestion bars display plaintext
+        val plaintextSpec = SensitiveClipboard.buildSpec("739204", markSensitive = false)
+        assertEquals("Fy1OTP 验证码", plaintextSpec.label)
+        assertEquals("739204", plaintextSpec.text)
+        assertTrue(
+            "Plaintext auto-copy spec MUST NOT attach EXTRA_IS_SENSITIVE",
+            plaintextSpec.booleanExtras.isEmpty(),
+        )
+
         assertTrue(SensitiveClipboard.shouldShowCopyToast(sdkInt = 26))
         assertTrue(SensitiveClipboard.shouldShowCopyToast(sdkInt = 32))
         assertFalse(SensitiveClipboard.shouldShowCopyToast(sdkInt = 33))
         assertFalse(SensitiveClipboard.shouldShowCopyToast(sdkInt = 36))
+    }
+
+    @Test
+    fun autoClipboardCoordinatorHandlesEmailSourcesToggleDedupeBoundariesAndExceptions() {
+        // Default preference is ON
+        assertTrue(AppPreferences().autoCopyEmailOtpToClipboard)
+        assertTrue(OtpAlertSettings.fromPreferences(AppPreferences()).autoCopyEmailOtpToClipboard)
+
+        val coordinator = OtpAutoClipboardCoordinator(maxTrackedIds = 2)
+        val written = mutableListOf<Pair<String, Boolean>>()
+        val enabledSettings = OtpAlertSettings(autoCopyEmailOtpToClipboard = true)
+        val disabledSettings = OtpAlertSettings(autoCopyEmailOtpToClipboard = false)
+
+        // 1. Reverse-pushed email OTP -> writes trimmed plaintext with markSensitive = false
+        val serverEmail = sampleOtp(id = "srv-email-1", code = "  739204  ", channel = "email")
+        assertTrue(
+            coordinator.tryAutoCopy(serverEmail, enabledSettings, isPreview = false) { code, sensitive ->
+                written += code to sensitive
+                true
+            }
+        )
+        assertEquals(listOf("739204" to false), written)
+
+        // 2. Duplicate replay of same otp.id -> ignored, never writes twice
+        assertFalse(
+            coordinator.tryAutoCopy(serverEmail, enabledSettings, isPreview = false) { code, sensitive ->
+                written += code to sensitive
+                true
+            }
+        )
+        assertEquals(1, written.size)
+
+        // 3. Standalone Local IMAP email OTP -> also auto-copied in plaintext
+        val localImapOtp = sampleOtp(id = "imap-1", code = "519204", channel = "email")
+            .copy(source = IncomingOtpSource.LOCAL_IMAP)
+        assertTrue(
+            coordinator.tryAutoCopy(localImapOtp, enabledSettings, isPreview = false) { code, sensitive ->
+                written += code to sensitive
+                true
+            }
+        )
+        assertEquals(listOf("739204" to false, "519204" to false), written)
+
+        // 4. Toggle OFF -> never writes clipboard
+        val toggledOffOtp = sampleOtp(id = "srv-email-off", code = "112233", channel = "email")
+        assertFalse(
+            coordinator.tryAutoCopy(toggledOffOtp, disabledSettings, isPreview = false) { code, sensitive ->
+                written += code to sensitive
+                true
+            }
+        )
+        assertEquals(2, written.size)
+
+        // 5. Preview alert -> never overwrites user's clipboard
+        val previewOtp = sampleOtp(id = "preview-1", code = "482910", channel = "email")
+        assertFalse(
+            coordinator.tryAutoCopy(previewOtp, enabledSettings, isPreview = true) { code, sensitive ->
+                written += code to sensitive
+                true
+            }
+        )
+        assertEquals(2, written.size)
+
+        // 6. SMS OTP from server -> skipped (Android/IME handles native SMS natively)
+        val smsOtp = sampleOtp(id = "srv-sms-1", code = "888999", channel = "sms")
+        assertFalse(
+            coordinator.tryAutoCopy(smsOtp, enabledSettings, isPreview = false) { code, sensitive ->
+                written += code to sensitive
+                true
+            }
+        )
+        assertEquals(2, written.size)
+
+        // 7. Blank ID or blank code boundary -> skipped safely
+        val blankCode = sampleOtp(id = "srv-blank", code = "   ", channel = "email")
+        val blankId = sampleOtp(id = "  ", code = "123456", channel = "email")
+        assertFalse(
+            coordinator.tryAutoCopy(blankCode, enabledSettings, isPreview = false) { code, sensitive ->
+                written += code to sensitive
+                true
+            }
+        )
+        assertFalse(
+            coordinator.tryAutoCopy(blankId, enabledSettings, isPreview = false) { code, sensitive ->
+                written += code to sensitive
+                true
+            }
+        )
+        assertEquals(2, written.size)
+
+        // 8. OEM SecurityException on background clipboard write -> swallowed cleanly, returns false
+        val deniedOtp = sampleOtp(id = "srv-denied", code = "654321", channel = "email")
+        assertFalse(
+            coordinator.tryAutoCopy(deniedOtp, enabledSettings, isPreview = false) { _, _ ->
+                throw SecurityException("OEM denied background clipboard write")
+            }
+        )
+        // Denied ID stays tracked so reconnect replay does not spam failures
+        var retryAttempted = false
+        assertFalse(
+            coordinator.tryAutoCopy(deniedOtp, enabledSettings, isPreview = false) { _, _ ->
+                retryAttempted = true
+                true
+            }
+        )
+        assertFalse(retryAttempted)
+
+        // 9. Bounded tracking map (maxTrackedIds = 2): inserting srv-denied evicted srv-email-1 cleanly
+        assertTrue(
+            coordinator.tryAutoCopy(serverEmail, enabledSettings, isPreview = false) { code, sensitive ->
+                written += code to sensitive
+                true
+            }
+        )
+        assertEquals(3, written.size)
     }
 
     // -------------------------------------------------------------------------
@@ -625,6 +750,7 @@ class OtpAlertEngineTest {
             floatingIslandOffsetDp = 18,
             lockScreenMaskCode = false,
             copyAutoMarksRead = false,
+            autoCopyEmailOtpToClipboard = false,
         )
         val settings = OtpAlertSettings.fromPreferences(prefs)
         assertFalse(settings.nativeLiveUpdatesEnabled)
@@ -632,6 +758,7 @@ class OtpAlertEngineTest {
         assertEquals(18, settings.floatingIslandOffsetDp)
         assertFalse(settings.lockScreenMaskCode)
         assertFalse(settings.copyAutoMarksRead)
+        assertFalse(settings.autoCopyEmailOtpToClipboard)
     }
 
     @Test
