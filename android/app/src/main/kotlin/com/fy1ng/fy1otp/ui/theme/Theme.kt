@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -319,7 +320,7 @@ fun PrimaryActionButton(
         enabled = enabled,
         modifier = modifier.defaultMinSize(minHeight = 46.dp),
         shape = RoundedCornerShape(8.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = p.primaryBg,
             contentColor = p.primaryFg,
@@ -331,13 +332,16 @@ fun PrimaryActionButton(
             androidx.compose.material3.Icon(
                 imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.size(17.dp),
+                modifier = Modifier.size(16.dp),
             )
-            Spacer(Modifier.width(7.dp))
+            Spacer(Modifier.width(6.dp))
         }
         Text(
             text = text,
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -360,7 +364,7 @@ fun SecondaryActionButton(
         modifier = modifier.defaultMinSize(minHeight = 46.dp),
         shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, if (enabled) borderColor else p.border),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = p.surface,
             contentColor = fg,
@@ -373,11 +377,14 @@ fun SecondaryActionButton(
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(5.dp))
         }
         Text(
             text = text,
             style = MaterialTheme.typography.titleSmall,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

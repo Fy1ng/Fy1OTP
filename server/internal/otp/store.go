@@ -35,6 +35,7 @@ type Entry struct {
 	Code            string     `json:"code"`
 	Channel         string     `json:"channel"`     // "sms" | "email"
 	SourceLabel     string     `json:"sourceLabel"` // e.g. "iQOO Neo 7 (SIM1)" or "Gmail"
+	SourceDeviceID  string     `json:"sourceDeviceId,omitempty"`
 	Issuer          string     `json:"issuer"`
 	DomainHints     []string   `json:"domainHints"`
 	Sender          string     `json:"sender"`
@@ -58,6 +59,7 @@ type IngestRequest struct {
 	Code            string
 	Channel         string
 	SourceLabel     string
+	SourceDeviceID  string
 	Issuer          string
 	DomainHints     []string
 	Sender          string
@@ -240,39 +242,13 @@ func (s *Store) Add(req IngestRequest) AddResult {
 		cleanCode := strings.TrimSpace(req.Code)
 		cleanIssuer := strings.TrimSpace(req.Issuer)
 		cleanSource := strings.TrimSpace(req.SourceLabel)
+		cleanSourceDeviceID := strings.TrimSpace(req.SourceDeviceID)
 		for i := range s.items {
 			it := &s.items[i]
 			if it.Code == cleanCode && it.Channel == req.Channel &&
 				it.Simulated == req.Simulated &&
 				now.Sub(it.ReceivedAt) <= 30*time.Second &&
 				issuersCompatibleForMerge(it.Issuer, cleanIssuer) {
-				upgraded := false
-				if effectiveTTL > it.effectiveTTL && candidateExpiresAt.After(it.ExpiresAt) {
-					it.effectiveTTL = effectiveTTL
-					it.ExpiresAt = candidateExpiresAt
-					upgraded = true
-				}
-				if !isRichBrandIssuer(it.Issuer) && isRichBrandIssuer(cleanIssuer) {
-					it.Issuer = cleanIssuer
-					upgraded = true
-				}
-				if (!strings.Contains(it.SourceLabel, "(SIM") && strings.Contains(cleanSource, "(SIM")) ||
-					(it.SourceLabel == "" && cleanSource != "") {
-					it.SourceLabel = cleanSource
-					upgraded = true
-				}
-				if len(req.DomainHints) > 0 {
-					mergedHints, hintsChanged := mergeUniqueStrings(it.DomainHints, req.DomainHints)
-					if hintsChanged {
-						it.DomainHints = mergedHints
-						upgraded = true
-					}
-				}
-				if !it.Redacted && !req.Redacted && len(req.Snippet) > len(it.Snippet) {
-					it.Snippet = req.Snippet
-					upgraded = true
-				}
-
 				tbExp := now.Add(tbDur)
 				if it.ExpiresAt.After(tbExp) {
 					tbExp = it.ExpiresAt
@@ -291,6 +267,48 @@ func (s *Store) Add(req IngestRequest) AddResult {
 						}
 					}
 				}
+				// NEVER merge/upgrade an already-used entry (prevents re-broadcasting used OTPs as otp.new).
+				if it.UsedAt != nil {
+					return AddResult{
+						Entry:     cloneEntry(*it),
+						Seq:       s.seq,
+						Accepted:  true,
+						Duplicate: true,
+						Upgraded:  false,
+						Reason:    "already_used",
+					}
+				}
+				upgraded := false
+				if effectiveTTL > it.effectiveTTL && candidateExpiresAt.After(it.ExpiresAt) {
+					it.effectiveTTL = effectiveTTL
+					it.ExpiresAt = candidateExpiresAt
+					upgraded = true
+				}
+				if !isRichBrandIssuer(it.Issuer) && isRichBrandIssuer(cleanIssuer) {
+					it.Issuer = cleanIssuer
+					upgraded = true
+				}
+				if (!strings.Contains(it.SourceLabel, "(SIM") && strings.Contains(cleanSource, "(SIM")) ||
+					(it.SourceLabel == "" && cleanSource != "") {
+					it.SourceLabel = cleanSource
+					upgraded = true
+				}
+				if it.SourceDeviceID == "" && cleanSourceDeviceID != "" {
+					it.SourceDeviceID = cleanSourceDeviceID
+					upgraded = true
+				}
+				if len(req.DomainHints) > 0 {
+					mergedHints, hintsChanged := mergeUniqueStrings(it.DomainHints, req.DomainHints)
+					if hintsChanged {
+						it.DomainHints = mergedHints
+						upgraded = true
+					}
+				}
+				if !it.Redacted && !req.Redacted && len(req.Snippet) > len(it.Snippet) {
+					it.Snippet = req.Snippet
+					upgraded = true
+				}
+
 				if upgraded {
 					s.seq++
 				}
@@ -324,6 +342,7 @@ func (s *Store) Add(req IngestRequest) AddResult {
 		Code:            strings.TrimSpace(req.Code),
 		Channel:         req.Channel,
 		SourceLabel:     req.SourceLabel,
+		SourceDeviceID:  strings.TrimSpace(req.SourceDeviceID),
 		Issuer:          strings.TrimSpace(req.Issuer),
 		DomainHints:     append([]string(nil), req.DomainHints...),
 		Sender:          strings.TrimSpace(req.Sender),

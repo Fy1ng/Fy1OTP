@@ -16,12 +16,16 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okio.BufferedSink
 import java.io.IOException
 import java.net.ConnectException
 import java.net.Proxy
 import java.net.SocketTimeoutException
+import java.net.URLEncoder
 import java.net.UnknownHostException
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
 import javax.net.ssl.SSLException
@@ -125,6 +129,42 @@ data class DeviceHeartbeatRequest(
     val status: String,
 )
 
+@Serializable
+data class ServerOtpDto(
+    val id: String = "",
+    val dedupeKey: String = "",
+    val code: String = "",
+    val channel: String = "",
+    val sourceLabel: String = "",
+    val sourceDeviceId: String = "",
+    val issuer: String = "",
+    val domainHints: List<String>? = null,
+    val sender: String = "",
+    val snippet: String = "",
+    val redacted: Boolean = false,
+    val simulated: Boolean = false,
+    val fromSpam: Boolean = false,
+    val receivedAt: String = "",
+    val expiresAt: String = "",
+    val usedAt: String? = null,
+) {
+    override fun toString(): String =
+        "ServerOtpDto(id=$id, channel=$channel, issuer=$issuer, sourceLabel=$sourceLabel, " +
+            "sourceDeviceId=$sourceDeviceId, simulated=$simulated, fromSpam=$fromSpam, used=${usedAt != null})"
+}
+
+@Serializable
+private data class OtpListResponse(
+    val seq: Long = 0L,
+    val items: List<ServerOtpDto> = emptyList(),
+)
+
+@Serializable
+private data class MarkOtpUsedResponse(
+    val changed: Boolean = false,
+    val seq: Long = 0L,
+)
+
 data class VerifiedHealth(
     val endpoint: ValidatedEndpoint,
     val version: String,
@@ -155,6 +195,7 @@ sealed interface IngestOutcome {
 enum class ProbeSpeed {
     STANDARD,
     FAST_PAIRING,
+    REACHABILITY_2500MS,
     SUBNET_SCAN,
 }
 
@@ -173,6 +214,7 @@ class Fy1OtpApiClient(
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+        coerceInputValues = true
     }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -251,6 +293,11 @@ class Fy1OtpApiClient(
                     connectTimeout(1_200, TimeUnit.MILLISECONDS)
                     readTimeout(1_500, TimeUnit.MILLISECONDS)
                     callTimeout(1_800, TimeUnit.MILLISECONDS)
+                }
+                ProbeSpeed.REACHABILITY_2500MS -> {
+                    connectTimeout(1_500, TimeUnit.MILLISECONDS)
+                    readTimeout(2_000, TimeUnit.MILLISECONDS)
+                    callTimeout(2_500, TimeUnit.MILLISECONDS)
                 }
                 ProbeSpeed.SUBNET_SCAN -> {
                     connectTimeout(380, TimeUnit.MILLISECONDS)
@@ -749,6 +796,203 @@ class Fy1OtpApiClient(
         } catch (_: Exception) {
             false
         }
+    }
+
+    /**
+     * Opens an origin-bound, non-redirecting WebSocket connection to `/ws` using
+     * `Authorization: Bearer <token>` header (never embedding secrets in URL query parameters).
+     */
+    fun openWebSocket(
+        credentials: PairedServerCredentials,
+        listener: WebSocketListener,
+        forceDirectNoProxy: Boolean = false,
+    ): Result<WebSocket> {
+        val validated = when (val check = EndpointPolicy.validate(credentials.origin)) {
+            is EndpointValidationResult.Valid -> check.endpoint
+            is EndpointValidationResult.Invalid -> {
+                return Result.failure(IllegalArgumentException(check.message))
+            }
+        }
+        val token = credentials.tokenForOrigin(validated.origin)
+        if (token != null && !isValidHttpHeaderToken(token)) {
+            return Result.failure(IllegalArgumentException("本地保存的访问密钥格式无效, 请重新配对"))
+        }
+
+        val wsScheme = if (validated.scheme == "https") "wss" else "ws"
+        val wsOrigin = wsScheme + validated.origin.removePrefix(validated.scheme)
+        val reqBuilder = Request.Builder()
+            .url("$wsOrigin/ws")
+            .header("Cache-Control", "no-store")
+        if (token != null) {
+            reqBuilder.header("Authorization", "Bearer $token")
+        }
+
+        val baseTransport = if (forceDirectNoProxy && !validated.isLocalOrOverlayHost) {
+            directNoProxyBaseClient
+        } else {
+            selectTransportClient(validated, noRetry = true)
+        }
+        val wsClient = baseTransport.newBuilder()
+            .connectTimeout(5_000, TimeUnit.MILLISECONDS)
+            .writeTimeout(10_000, TimeUnit.MILLISECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(0, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .build()
+
+        return try {
+            Result.success(wsClient.newWebSocket(reqBuilder.build(), listener))
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(diagnoseOrHumanizeError(validated, e), e))
+        }
+    }
+
+    /**
+     * Marks an OTP as used on the paired server (`POST /api/v1/otps/{id}/used`).
+     * Returns `Success(true)` if newly marked used, `Success(false)` if already used or expired (404),
+     * or `Failure` on transport/auth/policy errors.
+     */
+    suspend fun markOtpUsed(
+        credentials: PairedServerCredentials,
+        otpId: String,
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        val cleanId = otpId.trim()
+        if (cleanId.isEmpty() || cleanId.contains('/') || cleanId.contains("..")) {
+            return@withContext Result.failure(IllegalArgumentException("无效的验证码标识"))
+        }
+        val validated = when (val check = EndpointPolicy.validate(credentials.origin)) {
+            is EndpointValidationResult.Valid -> check.endpoint
+            is EndpointValidationResult.Invalid -> {
+                return@withContext Result.failure(IllegalArgumentException(check.message))
+            }
+        }
+        val token = credentials.tokenForOrigin(validated.origin)
+        if (token != null && !isValidHttpHeaderToken(token)) {
+            return@withContext Result.failure(IllegalArgumentException("本地保存的访问密钥格式无效, 请重新配对"))
+        }
+
+        val encodedId = URLEncoder.encode(cleanId, StandardCharsets.UTF_8.name())
+        val reqBuilder = Request.Builder()
+            .url("${validated.origin}/api/v1/otps/$encodedId/used")
+            .header("Cache-Control", "no-store")
+            .post(ByteArray(0).toRequestBody(null))
+        if (token != null) {
+            reqBuilder.header("Authorization", "Bearer $token")
+        }
+        val req = reqBuilder.build()
+        val primaryClient = selectTransportClient(validated)
+
+        try {
+            val response = try {
+                primaryClient.newCall(req).execute()
+            } catch (e: IOException) {
+                if (shouldRetryHttpsWithoutDeadLocalProxy(validated, e)) {
+                    directNoProxyBaseClient.newCall(req).execute()
+                } else {
+                    throw e
+                }
+            }
+
+            response.use { resp ->
+                when (resp.code) {
+                    200 -> {
+                        val raw = resp.body?.string().orEmpty()
+                        val parsed = if (raw.isBlank()) {
+                            MarkOtpUsedResponse(changed = true)
+                        } else {
+                            json.decodeFromString(MarkOtpUsedResponse.serializer(), raw)
+                        }
+                        Result.success(parsed.changed)
+                    }
+                    404 -> Result.success(false)
+                    401 -> Result.failure(IllegalStateException("访问密钥失效或未配置, 请重新扫码配对"))
+                    403 -> Result.failure(IllegalStateException("服务端拒绝当前 Host 访问"))
+                    in 300..399 -> Result.failure(IllegalStateException("服务端返回重定向响应, 已阻断凭据外发"))
+                    else -> Result.failure(IllegalStateException("标记已读失败 (HTTP ${resp.code})"))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(diagnoseOrHumanizeError(validated, e)))
+        }
+    }
+
+    /**
+     * Fetches currently active unused OTPs (`GET /api/v1/otps?includeUsed=false`).
+     * Used ONLY for process-kill RAM-miss recovery in `CopyOtpActivity` (strict 2.5s budget).
+     */
+    suspend fun fetchActiveOtps(
+        credentials: PairedServerCredentials,
+    ): Result<List<ServerOtpDto>> = withContext(Dispatchers.IO) {
+        val validated = when (val check = EndpointPolicy.validate(credentials.origin)) {
+            is EndpointValidationResult.Valid -> check.endpoint
+            is EndpointValidationResult.Invalid -> {
+                return@withContext Result.failure(IllegalArgumentException(check.message))
+            }
+        }
+        val token = credentials.tokenForOrigin(validated.origin)
+        if (token != null && !isValidHttpHeaderToken(token)) {
+            return@withContext Result.failure(IllegalArgumentException("本地保存的访问密钥格式无效, 请重新配对"))
+        }
+
+        val reqBuilder = Request.Builder()
+            .url("${validated.origin}/api/v1/otps?includeUsed=false")
+            .header("Cache-Control", "no-store")
+            .get()
+        if (token != null) {
+            reqBuilder.header("Authorization", "Bearer $token")
+        }
+        val req = reqBuilder.build()
+        val primaryClient = selectTransportClient(validated, noRetry = true, speed = ProbeSpeed.REACHABILITY_2500MS)
+
+        try {
+            val response = try {
+                primaryClient.newCall(req).execute()
+            } catch (e: IOException) {
+                if (shouldRetryHttpsWithoutDeadLocalProxy(validated, e)) {
+                    directNoProxyBaseClient.newBuilder()
+                        .connectTimeout(1_500, TimeUnit.MILLISECONDS)
+                        .readTimeout(2_000, TimeUnit.MILLISECONDS)
+                        .callTimeout(2_500, TimeUnit.MILLISECONDS)
+                        .retryOnConnectionFailure(false)
+                        .build()
+                        .newCall(req)
+                        .execute()
+                } else {
+                    throw e
+                }
+            }
+
+            response.use { resp ->
+                when (resp.code) {
+                    200 -> {
+                        val raw = resp.body?.string().orEmpty()
+                        val parsed = json.decodeFromString(OtpListResponse.serializer(), raw)
+                        val active = parsed.items.filter { item ->
+                            item.usedAt == null && item.id.isNotBlank() && item.code.isNotBlank()
+                        }
+                        Result.success(active)
+                    }
+                    401 -> Result.failure(IllegalStateException("访问密钥失效或未配置, 请重新扫码配对"))
+                    403 -> Result.failure(IllegalStateException("服务端拒绝当前 Host 访问"))
+                    in 300..399 -> Result.failure(IllegalStateException("服务端返回重定向响应, 已阻断凭据外发"))
+                    else -> Result.failure(IllegalStateException("拉取验证码失败 (HTTP ${resp.code})"))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(diagnoseOrHumanizeError(validated, e)))
+        }
+    }
+
+    internal fun shouldUseDirectNoProxyFallbackForHttps(
+        credentials: PairedServerCredentials,
+        err: Throwable,
+    ): Boolean {
+        val validated = (EndpointPolicy.validate(credentials.origin) as? EndpointValidationResult.Valid)
+            ?.endpoint ?: return false
+        return shouldRetryHttpsWithoutDeadLocalProxy(validated, err)
     }
 
     private fun diagnoseOrHumanizeError(endpoint: ValidatedEndpoint, err: Throwable): String {

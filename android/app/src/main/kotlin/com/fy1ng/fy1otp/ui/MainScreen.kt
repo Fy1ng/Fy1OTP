@@ -2,6 +2,7 @@ package com.fy1ng.fy1otp.ui
 
 import android.Manifest
 import android.os.Build
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -18,6 +19,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,13 +51,18 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.DynamicFeed
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.DynamicFeed
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.LinkOff
@@ -70,13 +77,18 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -85,6 +97,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -99,23 +112,38 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.fy1ng.fy1otp.alerts.FloatingIslandOverlayController
+import com.fy1ng.fy1otp.alerts.LiveUpdateSupportStatus
 import com.fy1ng.fy1otp.core.ConnectionHealthState
 import com.fy1ng.fy1otp.core.EndpointPolicy
 import com.fy1ng.fy1otp.core.EndpointValidationResult
+import com.fy1ng.fy1otp.core.ImapWorkerState
+import com.fy1ng.fy1otp.core.IncomingOtp
+import com.fy1ng.fy1otp.core.IncomingOtpSource
+import com.fy1ng.fy1otp.core.LocalImapAccountConfig
+import com.fy1ng.fy1otp.core.LocalImapAccountStatus
+import com.fy1ng.fy1otp.core.LocalImapCoexistenceMode
 import com.fy1ng.fy1otp.core.NotificationRedactionKind
 import com.fy1ng.fy1otp.core.RelayActivityItem
 import com.fy1ng.fy1otp.core.RelayEventStatus
 import com.fy1ng.fy1otp.core.RomGuide
+import com.fy1ng.fy1otp.core.ServerSyncConnectionState
+import com.fy1ng.fy1otp.imap.CoexistenceDecision
+import com.fy1ng.fy1otp.imap.CoexistenceStatus
+import com.fy1ng.fy1otp.imap.ImapProviderPresets
 import com.fy1ng.fy1otp.ui.scanner.QrScannerSheet
 import com.fy1ng.fy1otp.ui.theme.Fy1OtpBrandLogo
 import com.fy1ng.fy1otp.ui.theme.LinearCard
@@ -125,9 +153,11 @@ import com.fy1ng.fy1otp.ui.theme.PrimaryActionButton
 import com.fy1ng.fy1otp.ui.theme.SecondaryActionButton
 import com.fy1ng.fy1otp.ui.theme.StatusPill
 import com.fy1ng.fy1otp.ui.theme.TabularMonoStyle
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
 
 private val TimeDisplayFormatter: DateTimeFormatter =
     DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault())
@@ -153,7 +183,7 @@ fun MainScreen(
         viewModel.refreshPermissions()
     }
 
-    // Re-check permissions & battery whitelist honestly whenever user returns from OS Settings.
+    // Re-check permissions, Live Updates capability, overlay grant, and FGS channel status on resume.
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -197,6 +227,14 @@ fun MainScreen(
     }
     val onOpenAppDetails = {
         RomGuide.openAppDetailsSettings(context)
+        Unit
+    }
+    val onOpenPromotedNotificationSettings = {
+        RomGuide.openPromotedNotificationSettings(context)
+        Unit
+    }
+    val onOpenOverlayPermissionSettings = {
+        RomGuide.openOverlayPermissionSettings(context)
         Unit
     }
 
@@ -291,6 +329,8 @@ fun MainScreen(
                     when (targetTab) {
                         NavTab.STATUS -> StatusTabContent(
                             state = state,
+                            onCopyOtp = viewModel::copyActiveOtp,
+                            onMarkOtpRead = viewModel::markActiveOtpRead,
                             onToggleMonitoring = { want ->
                                 viewModel.setMonitoringEnabled(
                                     enabled = want,
@@ -342,6 +382,22 @@ fun MainScreen(
                             onDraftUrlChange = viewModel::updateDraftServerUrl,
                             onDraftTokenChange = viewModel::updateDraftBearerToken,
                             onSaveManual = viewModel::saveManualConnection,
+                            onReversePushToggle = viewModel::setReversePushEnabled,
+                            onCopyAutoMarksReadToggle = viewModel::setCopyAutoMarksRead,
+                            onLockScreenMaskToggle = viewModel::setLockScreenMaskCode,
+                            onNativeLiveUpdatesToggle = viewModel::setNativeLiveUpdatesEnabled,
+                            onOpenPromotedSettings = onOpenPromotedNotificationSettings,
+                            onFloatingIslandToggle = viewModel::setFloatingIslandEnabled,
+                            onOpenOverlaySettings = onOpenOverlayPermissionSettings,
+                            onFloatingIslandOffsetChange = viewModel::setFloatingIslandOffsetDp,
+                            onPreviewOtpAlert = viewModel::previewOtpAlert,
+                            onCoexistenceModeSelect = viewModel::setLocalImapCoexistenceMode,
+                            onAddLocalImap = viewModel::openAddLocalImapDialog,
+                            onEditLocalImap = viewModel::openEditLocalImapDialog,
+                            onToggleLocalImapEnabled = viewModel::toggleLocalImapAccountEnabled,
+                            onTestLocalImap = viewModel::testExistingLocalImapAccount,
+                            onRetryLocalImap = viewModel::retryLocalImapAccount,
+                            onRequestDeleteLocalImap = viewModel::requestDeleteLocalImapAccount,
                             onRequestSmsPermission = onRequestSmsPermission,
                             onRequestNotificationPermission = onRequestNotificationPermission,
                             onRequestIgnoreBattery = onRequestIgnoreBattery,
@@ -353,6 +409,8 @@ fun MainScreen(
                             onOpenAppDetails = onOpenAppDetails,
                             onRedactedToggle = viewModel::setRedactedMode,
                             onBootAutoStartToggle = viewModel::setAutoStartOnBoot,
+                            onExcludeFromRecentsToggle = viewModel::setExcludeFromRecents,
+                            onOpenFgsChannelSettings = viewModel::openFgsChannelSettings,
                             onSaveDeviceName = viewModel::setDeviceName,
                             onSendTestPush = viewModel::sendConnectivityTestOtp,
                         )
@@ -390,7 +448,7 @@ fun MainScreen(
             textContentColor = p.inkMuted,
             title = { Text("解除服务端绑定?") },
             text = {
-                Text("解除后将立即停止短信监听、取消在途请求并清空本地硬件加密存储中的访问凭据.")
+                Text("解除后将立即停止短信转发与双向同步、取消在途请求并清空本地硬件加密存储中的服务端凭据（已配置的本机直连邮箱会保留）.")
             },
             confirmButton = {
                 TextButton(onClick = viewModel::confirmUnpairServer) {
@@ -399,6 +457,40 @@ fun MainScreen(
             },
             dismissButton = {
                 TextButton(onClick = { viewModel.openUnpairConfirm(false) }) {
+                    Text("取消", color = p.inkMuted)
+                }
+            },
+        )
+    }
+
+    state.localImapEditor?.let { editor ->
+        LocalImapAccountDialog(
+            editor = editor,
+            onDismiss = viewModel::dismissLocalImapDialog,
+            onSelectPreset = viewModel::selectImapProviderPreset,
+            onUpdate = viewModel::updateLocalImapEditor,
+            onTestConnection = viewModel::testLocalImapDraftConnection,
+            onSave = viewModel::saveLocalImapDraft,
+        )
+    }
+
+    state.deleteLocalImapConfirm?.let { target ->
+        AlertDialog(
+            onDismissRequest = { viewModel.requestDeleteLocalImapAccount(null) },
+            containerColor = p.surface,
+            titleContentColor = p.ink,
+            textContentColor = p.inkMuted,
+            title = { Text("删除本机邮箱?") },
+            text = {
+                Text("将停止监听 ${target.email} 并从硬件加密存储中移除该账号的授权码配置.")
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmDeleteLocalImapAccount) {
+                    Text("确认删除", color = p.danger, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.requestDeleteLocalImapAccount(null) }) {
                     Text("取消", color = p.inkMuted)
                 }
             },
@@ -430,7 +522,7 @@ private fun TopHeaderBar() {
                     color = p.ink,
                 )
                 Text(
-                    text = "短信验证码实时接力",
+                    text = "验证码实时接力与提醒",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.inkFaint,
                 )
@@ -480,7 +572,6 @@ private fun BottomTabNavigation(
                 label = "bottom_nav_slider_offset",
             )
 
-            // Scheme A: unified sliding rounded pill wrapping BOTH icon and label
             Box(
                 modifier = Modifier
                     .offset(x = sliderOffsetX)
@@ -594,8 +685,242 @@ private fun NoticeBanner(
 }
 
 @Composable
+private fun LiveIncomingOtpsCard(
+    otps: List<IncomingOtp>,
+    copiedOtpFeedbackId: String?,
+    onCopyOtp: (IncomingOtp) -> Unit,
+    onMarkRead: (String) -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    var nowElapsedMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+
+    // Tick every 1s ONLY while at least one live OTP is present (zero idle recompositions).
+    LaunchedEffect(otps.isNotEmpty()) {
+        if (!otps.isNotEmpty()) return@LaunchedEffect
+        while (true) {
+            nowElapsedMs = SystemClock.elapsedRealtime()
+            delay(1_000L)
+        }
+    }
+
+    LinearCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "实时验证码",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.ink,
+                )
+                StatusPill(text = "${otps.size} 条有效", tone = PillTone.ACCENT)
+            }
+            Text(
+                text = "仅存内存",
+                style = MaterialTheme.typography.labelMedium,
+                color = p.inkFaint,
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (otp in otps) {
+                val remainingMs = (otp.expiresAtElapsedMs - nowElapsedMs).coerceAtLeast(0L)
+                val (sourceLabel, sourceTone) = when {
+                    otp.simulated -> "模拟" to PillTone.WARN
+                    otp.source == IncomingOtpSource.LOCAL_IMAP -> "本机邮箱" to PillTone.ACCENT
+                    otp.channel.equals("email", ignoreCase = true) -> "邮件" to PillTone.ACCENT
+                    else -> "短信" to PillTone.NEUTRAL
+                }
+                val issuerText = otp.issuer.trim()
+                    .ifEmpty { otp.sourceLabel.trim() }
+                    .ifEmpty { "验证码" }
+                val isJustCopied = copiedOtpFeedbackId == otp.id
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(p.surfaceSubtle)
+                        .border(1.dp, p.border, RoundedCornerShape(9.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            StatusPill(text = sourceLabel, tone = sourceTone)
+                            Text(
+                                text = issuerText,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = p.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (otp.fromSpam) {
+                                StatusPill(text = "垃圾箱", tone = PillTone.WARN)
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = FloatingIslandOverlayController.formatCountdownMmSs(remainingMs),
+                            style = TabularMonoStyle.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.5.sp,
+                            ),
+                            color = if (remainingMs <= 30_000L) p.warn else p.accent,
+                            maxLines = 1,
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = otp.code,
+                            style = TabularMonoStyle.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 24.sp,
+                                lineHeight = 30.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.5.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = p.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Button(
+                                onClick = { onCopyOtp(otp) },
+                                modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isJustCopied) p.success else p.primaryBg,
+                                    contentColor = p.primaryFg,
+                                ),
+                            ) {
+                                Icon(
+                                    imageVector = if (isJustCopied) Icons.Outlined.Done else Icons.Outlined.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (isJustCopied) "已复制" else "复制",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { onMarkRead(otp.id) },
+                                modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, p.borderStrong),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = p.surface,
+                                    contentColor = p.inkMuted,
+                                ),
+                            ) {
+                                Text(
+                                    text = "已读",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun resolveReverseSyncPill(
+    paired: Boolean,
+    reversePushEnabled: Boolean,
+    syncState: ServerSyncConnectionState,
+): Pair<String, PillTone> {
+    if (!paired) return "未配对" to PillTone.NEUTRAL
+    if (!reversePushEnabled) return "已关闭" to PillTone.NEUTRAL
+    return when (syncState) {
+        ServerSyncConnectionState.CONNECTED -> "已连接" to PillTone.SUCCESS
+        ServerSyncConnectionState.CONNECTING -> "连接中" to PillTone.ACCENT
+        ServerSyncConnectionState.AUTH_ERROR -> "鉴权失败" to PillTone.DANGER
+        ServerSyncConnectionState.DISCONNECTED -> "重连中" to PillTone.WARN
+    }
+}
+
+private fun resolveLocalImapSummaryPill(
+    accounts: List<LocalImapAccountConfig>,
+    statuses: Map<String, LocalImapAccountStatus>,
+    coexistenceStatus: CoexistenceStatus,
+): Pair<String, PillTone> {
+    val enabled = accounts.filter { it.enabled }
+    if (enabled.isEmpty()) return "已停用" to PillTone.NEUTRAL
+    val anyAuthErr = enabled.any { statuses[it.id]?.state == ImapWorkerState.AUTH_ERROR }
+    if (anyAuthErr) return "鉴权失败" to PillTone.DANGER
+    return when (coexistenceStatus.decision) {
+        CoexistenceDecision.RUNNING_STANDALONE -> "独立接管中" to PillTone.SUCCESS
+        CoexistenceDecision.RUNNING_FAILOVER -> "已自动接管" to PillTone.WARN
+        CoexistenceDecision.PAUSED_BY_SERVER -> "已自动避让电脑端" to PillTone.ACCENT
+        CoexistenceDecision.DISABLED_SERVER_ONLY -> "仅服务端同步" to PillTone.NEUTRAL
+        CoexistenceDecision.RUNNING_ALWAYS_LOCAL -> {
+            val anyLive = enabled.any {
+                val st = statuses[it.id]?.state
+                st == ImapWorkerState.IDLE || st == ImapWorkerState.POLLING
+            }
+            if (anyLive) "运行中" to PillTone.SUCCESS else "连接中" to PillTone.ACCENT
+        }
+    }
+}
+
+private fun resolveSingleImapStatusPill(
+    account: LocalImapAccountConfig,
+    status: LocalImapAccountStatus?,
+): Pair<String, PillTone> {
+    if (!account.enabled) return "已停用" to PillTone.NEUTRAL
+    return when (status?.state) {
+        ImapWorkerState.IDLE -> "实时推送 (IDLE)" to PillTone.SUCCESS
+        ImapWorkerState.POLLING -> "轮询中" to PillTone.SUCCESS
+        ImapWorkerState.PAUSED_BY_SERVER -> "已自动避让电脑端" to PillTone.ACCENT
+        ImapWorkerState.AUTH_ERROR -> "鉴权失败" to PillTone.DANGER
+        ImapWorkerState.RECONNECTING -> "重连中" to PillTone.WARN
+        ImapWorkerState.CONNECTING -> "连接中" to PillTone.ACCENT
+        ImapWorkerState.DISABLED, null -> "待连接" to PillTone.NEUTRAL
+    }
+}
+
+@Composable
 private fun StatusTabContent(
     state: MainUiState,
+    onCopyOtp: (IncomingOtp) -> Unit,
+    onMarkOtpRead: (String) -> Unit,
     onToggleMonitoring: (Boolean) -> Unit,
     onRequestSmsPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
@@ -631,6 +956,16 @@ private fun StatusTabContent(
         state.runtimeState.health == ConnectionHealthState.AUTH_ERROR -> "鉴权失败" to PillTone.DANGER
         state.runtimeState.health == ConnectionHealthState.DEGRADED_RETRYING -> "重试排队中" to PillTone.WARN
         else -> "实时监听中" to PillTone.SUCCESS
+    }
+
+    // 0. Live Incoming OTPs Card (strictly RAM-only, shown whenever activeOtps is non-empty)
+    if (state.activeOtps.isNotEmpty()) {
+        LiveIncomingOtpsCard(
+            otps = state.activeOtps,
+            copiedOtpFeedbackId = state.copiedOtpFeedbackId,
+            onCopyOtp = onCopyOtp,
+            onMarkRead = onMarkOtpRead,
+        )
     }
 
     // 1. Primary Task & Master Control Card
@@ -692,6 +1027,60 @@ private fun StatusTabContent(
             )
         }
 
+        // Compact live status strip for Reverse Sync & Local Direct IMAP (shown only when configured)
+        val hasLocalImap = state.localImapAccounts.isNotEmpty()
+        if (cred != null || hasLocalImap) {
+            Spacer(Modifier.height(10.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(p.surfaceSubtle)
+                    .border(1.dp, p.border, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (cred != null) {
+                    val (syncLabel, syncTone) = resolveReverseSyncPill(
+                        paired = true,
+                        reversePushEnabled = state.preferences.reversePushEnabled,
+                        syncState = state.serverSyncState,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "双向同步（接收电脑端推送）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.inkMuted,
+                        )
+                        StatusPill(text = syncLabel, tone = syncTone)
+                    }
+                }
+                if (hasLocalImap) {
+                    val (imapLabel, imapTone) = resolveLocalImapSummaryPill(
+                        accounts = state.localImapAccounts,
+                        statuses = state.localImapStatuses,
+                        coexistenceStatus = state.coexistenceStatus,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "本机直连邮箱 (${state.localImapAccounts.count { it.enabled }}/${state.localImapAccounts.size})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.inkMuted,
+                        )
+                        StatusPill(text = imapLabel, tone = imapTone)
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(14.dp))
 
         when {
@@ -701,16 +1090,16 @@ private fun StatusTabContent(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     PrimaryActionButton(
-                        text = if (state.pairingBusy) "配对中…" else "扫码配对电脑端",
+                        text = if (state.pairingBusy) "配对中…" else "扫码配对",
                         icon = Icons.Outlined.QrCodeScanner,
                         enabled = !state.pairingBusy,
                         onClick = onOpenQrScanner,
-                        modifier = Modifier.weight(1.25f),
+                        modifier = Modifier.weight(1.1f),
                     )
                     SecondaryActionButton(
                         text = "局域网 / 手动",
                         onClick = onGoSettingsTab,
-                        modifier = Modifier.weight(0.95f),
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -864,6 +1253,7 @@ private fun MetricTile(
             text = label,
             style = MaterialTheme.typography.labelMedium,
             color = p.inkFaint,
+            maxLines = 1,
         )
         Spacer(Modifier.height(2.dp))
         Text(
@@ -905,7 +1295,6 @@ private fun PermissionsAndRomCard(
     val totalCount = autoChecks.size + manualChecks.size
     val allKeepAliveDone = completedCount == totalCount
 
-    // Stay expanded while any of the 6 keep-alive steps is incomplete; collapse cleanly once 6/6 done.
     var expanded by remember(allKeepAliveDone) { mutableStateOf(!allKeepAliveDone) }
     var romTipsOpen by remember { mutableStateOf(false) }
 
@@ -1171,6 +1560,8 @@ private fun ManualKeepAliveCheckRow(
                     text = if (confirmed) "已完成" else "标记已完成",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = if (confirmed) p.success else p.ink,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         }
@@ -1276,7 +1667,7 @@ private fun NotificationFallbackCard(
                         Spacer(Modifier.height(10.dp))
                         NoticeBanner(
                             tone = BannerTone.WARN,
-                            text = "检测到 Android 15+ 隐藏了验证码通知正文, 请按下方 Shizuku / 电脑 ADB 放行或关闭系统「增强型通知」后点击「刷新监听连接」.",
+                            text = "检测到 Android 15+ 隐藏了验证码通知正文, 请按下方 Shizuku / 电脑 ADB 放行或关闭系统「增强型通知」后点击「刷新监听」.",
                             onDismiss = onDismissAlert,
                         )
                     } else if (redactionAlert == NotificationRedactionKind.ROM_STAR_MASKED) {
@@ -1369,7 +1760,7 @@ private fun NotificationFallbackCard(
                     )
 
                     Text(
-                        text = "提示: 也可点下方「增强型通知设置」在系统通知页最底部关闭「增强型通知」直接生效 (全局放开, 安全起见仍推荐优先使用上方单应用放行). 小米需开「USB 调试(安全设置)」, OPPO/一加需开「禁止权限监控」. 执行命令后点击「刷新监听连接」立即生效.",
+                        text = "提示: 也可点下方「增强型通知」在系统通知页最底部关闭「增强型通知」直接生效 (全局放开, 安全起见仍推荐优先使用上方单应用放行). 小米需开「USB 调试(安全设置)」, OPPO/一加需开「禁止权限监控」. 执行命令后点击「刷新监听」立即生效.",
                         style = MaterialTheme.typography.bodySmall,
                         color = p.inkFaint,
                     )
@@ -1379,13 +1770,13 @@ private fun NotificationFallbackCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         SecondaryActionButton(
-                            text = "刷新监听连接",
+                            text = "刷新监听",
                             icon = Icons.Outlined.Refresh,
                             onClick = onRefreshBinding,
                             modifier = Modifier.weight(1f),
                         )
                         SecondaryActionButton(
-                            text = "增强型通知设置",
+                            text = "增强型通知",
                             onClick = onOpenEnhancedSettings,
                             modifier = Modifier.weight(1f),
                         )
@@ -1539,6 +1930,11 @@ private fun ServerConnectionSection(
     // 1. Active Bound Server Card (shown at top when already paired)
     if (cred != null) {
         val validated = (EndpointPolicy.validate(cred.origin) as? EndpointValidationResult.Valid)?.endpoint
+        val (syncLabel, syncTone) = resolveReverseSyncPill(
+            paired = true,
+            reversePushEnabled = state.preferences.reversePushEnabled,
+            syncState = state.serverSyncState,
+        )
         LinearCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1562,11 +1958,20 @@ private fun ServerConnectionSection(
                 color = p.ink,
             )
             Spacer(Modifier.height(4.dp))
-            Text(
-                text = "服务端验证码有效期: ${cred.serverOtpTtlSeconds} 秒 · 凭据仅对该单一地址生效",
-                style = MaterialTheme.typography.bodySmall,
-                color = p.inkMuted,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "验证码有效期 ${cred.serverOtpTtlSeconds} 秒 · 双向同步",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkMuted,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                StatusPill(text = syncLabel, tone = syncTone)
+            }
 
             if (validated?.isCleartextLan == true && (cred.authRequired || cred.bearerToken.isNotBlank())) {
                 Spacer(Modifier.height(8.dp))
@@ -1657,14 +2062,14 @@ private fun ServerConnectionSection(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     PrimaryActionButton(
-                        text = if (state.pairingBusy) "正在验证配对…" else "打开相机扫码",
+                        text = if (state.pairingBusy) "验证中…" else "扫码配对",
                         icon = Icons.Outlined.QrCodeScanner,
                         enabled = !state.pairingBusy,
                         onClick = onOpenQrScanner,
-                        modifier = Modifier.weight(1.25f),
+                        modifier = Modifier.weight(1f),
                     )
                     SecondaryActionButton(
-                        text = "粘贴配对文本",
+                        text = "粘贴文本",
                         icon = Icons.Outlined.ContentPaste,
                         enabled = !state.pairingBusy,
                         onClick = onOpenPasteDialog,
@@ -1731,7 +2136,11 @@ private fun ServerConnectionSection(
                                     text = srv.endpoint.origin,
                                     style = TabularMonoStyle,
                                     color = p.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                Spacer(Modifier.width(8.dp))
                                 StatusPill(
                                     text = if (srv.authRequired) "需密钥 · ${srv.latencyMs}ms" else "免鉴权 · ${srv.latencyMs}ms",
                                     tone = if (srv.authRequired) PillTone.WARN else PillTone.SUCCESS,
@@ -1808,6 +2217,715 @@ private fun ServerConnectionSection(
 }
 
 @Composable
+private fun OtpAlertsAndIslandCard(
+    state: MainUiState,
+    onReversePushToggle: (Boolean) -> Unit,
+    onCopyAutoMarksReadToggle: (Boolean) -> Unit,
+    onLockScreenMaskToggle: (Boolean) -> Unit,
+    onNativeLiveUpdatesToggle: (Boolean) -> Unit,
+    onOpenPromotedSettings: () -> Unit,
+    onFloatingIslandToggle: (Boolean) -> Unit,
+    onOpenOverlaySettings: () -> Unit,
+    onFloatingIslandOffsetChange: (Int) -> Unit,
+    onPreviewOtpAlert: () -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    val prefs = state.preferences
+    val cap = state.liveUpdateCapability
+
+    val (liveCapLabel, liveCapTone) = when (cap.status) {
+        LiveUpdateSupportStatus.ENABLED -> "已启用" to PillTone.SUCCESS
+        LiveUpdateSupportStatus.DISABLED_BY_USER -> "待开启" to PillTone.WARN
+        LiveUpdateSupportStatus.ROM_NOT_EXPOSED -> "固件未开放" to PillTone.NEUTRAL
+        LiveUpdateSupportStatus.UNSUPPORTED_OS -> "低于 Android 16" to PillTone.NEUTRAL
+    }
+
+    LinearCard {
+        Text(
+            text = "验证码提醒与灵动岛",
+            style = MaterialTheme.typography.titleMedium,
+            color = p.ink,
+        )
+        Spacer(Modifier.height(12.dp))
+
+        SettingToggleRow(
+            title = "接收电脑端验证码推送",
+            subtitle = "通过实时通道同步电脑端提取的邮箱与其他设备验证码到手机",
+            checked = prefs.reversePushEnabled,
+            onCheckedChange = onReversePushToggle,
+        )
+
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(thickness = 1.dp, color = p.border)
+        Spacer(Modifier.height(12.dp))
+
+        SettingToggleRow(
+            title = "复制后自动标为已读并收起提醒",
+            subtitle = "点击复制验证码后自动同步已读状态并关闭通知与悬浮胶囊",
+            checked = prefs.copyAutoMarksRead,
+            onCheckedChange = onCopyAutoMarksReadToggle,
+        )
+
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(thickness = 1.dp, color = p.border)
+        Spacer(Modifier.height(12.dp))
+
+        SettingToggleRow(
+            title = "锁屏隐藏验证码原文",
+            subtitle = "锁屏界面仅提示收到新验证码，解锁后再展示验证码与快捷操作",
+            checked = prefs.lockScreenMaskCode,
+            onCheckedChange = onLockScreenMaskToggle,
+        )
+
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(thickness = 1.dp, color = p.border)
+        Spacer(Modifier.height(12.dp))
+
+        // Android 16 Native Live Updates (Promoted Ongoing Notification)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Android 16 原生实况通知",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = p.ink,
+                    )
+                    StatusPill(text = liveCapLabel, tone = liveCapTone)
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = cap.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkMuted,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = prefs.nativeLiveUpdatesEnabled,
+                onCheckedChange = onNativeLiveUpdatesToggle,
+                colors = fy1SwitchColors(),
+            )
+        }
+        if (cap.canOpenPromotionSettings) {
+            Spacer(Modifier.height(8.dp))
+            SecondaryActionButton(
+                text = if (cap.status == LiveUpdateSupportStatus.ENABLED) "系统实况通知设置" else "去系统开启",
+                onClick = onOpenPromotedSettings,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(thickness = 1.dp, color = p.border)
+        Spacer(Modifier.height(12.dp))
+
+        // Optional Tier 3 Top Floating Island Overlay
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "顶部悬浮胶囊 (可选)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = p.ink,
+                    )
+                    StatusPill(
+                        text = if (state.canDrawOverlay) "已授权" else "待授权",
+                        tone = if (state.canDrawOverlay) PillTone.SUCCESS else PillTone.WARN,
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "适配无原生实况胶囊机型，屏幕顶部弹出验证码胶囊点击即复制，并保留通知栏备份",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkMuted,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = prefs.floatingIslandEnabled,
+                onCheckedChange = onFloatingIslandToggle,
+                colors = fy1SwitchColors(),
+            )
+        }
+
+        if (!state.canDrawOverlay && prefs.floatingIslandEnabled) {
+            Spacer(Modifier.height(8.dp))
+            SecondaryActionButton(
+                text = "授权悬浮窗",
+                onClick = onOpenOverlaySettings,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        if (prefs.floatingIslandEnabled) {
+            Spacer(Modifier.height(10.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(p.surfaceSubtle)
+                    .border(1.dp, p.border, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "纵向间距微调 (避开挖孔/状态栏)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.inkMuted,
+                    )
+                    Text(
+                        text = "${prefs.floatingIslandOffsetDp} dp",
+                        style = TabularMonoStyle.copy(fontWeight = FontWeight.SemiBold),
+                        color = p.ink,
+                    )
+                }
+                Slider(
+                    value = prefs.floatingIslandOffsetDp.toFloat(),
+                    onValueChange = { onFloatingIslandOffsetChange(it.roundToInt()) },
+                    valueRange = 0f..48f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = p.accentStrong,
+                        activeTrackColor = p.accentStrong,
+                        inactiveTrackColor = p.borderStrong,
+                    ),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (!state.canDrawOverlay && !prefs.floatingIslandEnabled) {
+                SecondaryActionButton(
+                    text = "授权悬浮窗",
+                    onClick = onOpenOverlaySettings,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            SecondaryActionButton(
+                text = "预览提醒效果",
+                icon = Icons.Outlined.NotificationsActive,
+                onClick = onPreviewOtpAlert,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LocalImapCard(
+    state: MainUiState,
+    onCoexistenceModeSelect: (LocalImapCoexistenceMode) -> Unit,
+    onAddAccount: () -> Unit,
+    onEditAccount: (LocalImapAccountConfig) -> Unit,
+    onToggleEnabled: (String, Boolean) -> Unit,
+    onTestAccount: (LocalImapAccountConfig) -> Unit,
+    onRetryAccount: (String) -> Unit,
+    onRequestDelete: (LocalImapAccountConfig) -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    val mode = state.preferences.localImapCoexistenceMode
+
+    val modeOptions = remember {
+        listOf(
+            Triple(LocalImapCoexistenceMode.AUTO_PAUSE_WHEN_SERVER_CONNECTED, "自动避让电脑端", 1.18f),
+            Triple(LocalImapCoexistenceMode.ALWAYS_LOCAL, "始终本机直连", 1.0f),
+            Triple(LocalImapCoexistenceMode.SERVER_ONLY, "仅服务端同步", 1.0f),
+        )
+    }
+
+    val modeHint = when (mode) {
+        LocalImapCoexistenceMode.AUTO_PAUSE_WHEN_SERVER_CONNECTED ->
+            if (state.localImapAccounts.isNotEmpty() && state.coexistenceStatus.summary.isNotBlank()) {
+                state.coexistenceStatus.summary
+            } else {
+                "推荐: 电脑端在线时自动暂停本机邮箱防多端连接冲突，未配对或断联超过 35 秒自动接管。"
+            }
+        LocalImapCoexistenceMode.ALWAYS_LOCAL ->
+            "无论电脑端是否在线，手机始终独立直连下方已启用的邮箱并自动去重。"
+        LocalImapCoexistenceMode.SERVER_ONLY ->
+            "暂停所有本机邮箱直连，仅接收电脑端同步过来的邮件与短信验证码。"
+    }
+
+    LinearCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Email,
+                    contentDescription = null,
+                    tint = p.accentStrong,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "本机直连邮箱",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.ink,
+                )
+            }
+            StatusPill(text = "免电脑独立模式", tone = PillTone.ACCENT)
+        }
+
+        state.localImapKeystoreError?.let { err ->
+            Spacer(Modifier.height(10.dp))
+            NoticeBanner(tone = BannerTone.ERROR, text = err, onDismiss = null)
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // Segmented coexistence mode selector
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(9.dp))
+                .background(p.surfaceSubtle)
+                .border(1.dp, p.border, RoundedCornerShape(9.dp))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            for ((itemMode, label, weight) in modeOptions) {
+                val selected = mode == itemMode
+                Box(
+                    modifier = Modifier
+                        .weight(weight)
+                        .defaultMinSize(minHeight = 38.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (selected) p.surface else Color.Transparent)
+                        .border(
+                            width = if (selected) 1.dp else 0.dp,
+                            color = if (selected) p.accentBorder else Color.Transparent,
+                            shape = RoundedCornerShape(7.dp),
+                        )
+                        .clickable(role = Role.RadioButton) { onCoexistenceModeSelect(itemMode) }
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (selected) p.accent else p.inkMuted,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = modeHint,
+            style = MaterialTheme.typography.bodySmall,
+            color = p.inkMuted,
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        if (state.localImapAccounts.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(p.surfaceSubtle)
+                    .border(1.dp, p.border, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+            ) {
+                Text(
+                    text = "暂未添加本机邮箱。支持 QQ / 163 / 126 / 飞书 / 阿里云及自定义 IMAP，未配对电脑也可独立实时接收邮箱验证码。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.inkMuted,
+                )
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (acc in state.localImapAccounts) {
+                    val status = state.localImapStatuses[acc.id]
+                    val (stLabel, stTone) = resolveSingleImapStatusPill(acc, status)
+                    val presetName = ImapProviderPresets.byId(acc.provider).displayName
+                    val isTesting = state.testingImapAccountId == acc.id
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(p.surfaceSubtle)
+                            .border(1.dp, p.border, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    StatusPill(text = presetName, tone = PillTone.NEUTRAL)
+                                    StatusPill(text = stLabel, tone = stTone)
+                                }
+                                Spacer(Modifier.height(5.dp))
+                                Text(
+                                    text = acc.email,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = p.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = acc.enabled,
+                                onCheckedChange = { onToggleEnabled(acc.id, it) },
+                                colors = fy1SwitchColors(),
+                            )
+                        }
+
+                        if (!status?.lastError.isNullOrBlank() &&
+                            (status?.state == ImapWorkerState.AUTH_ERROR || status?.state == ImapWorkerState.RECONNECTING)
+                        ) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = status.lastError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (status.state == ImapWorkerState.AUTH_ERROR) p.danger else p.warn,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            if (status?.state == ImapWorkerState.AUTH_ERROR && acc.enabled) {
+                                TextButton(
+                                    onClick = { onRetryAccount(acc.id) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Text("重试", color = p.accentStrong, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            TextButton(
+                                enabled = !isTesting,
+                                onClick = { onTestAccount(acc) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = if (isTesting) "测试中…" else "测试",
+                                    color = p.inkMuted,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                            TextButton(
+                                onClick = { onEditAccount(acc) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = null,
+                                    tint = p.inkMuted,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text("编辑", color = p.inkMuted, style = MaterialTheme.typography.labelMedium)
+                            }
+                            TextButton(
+                                onClick = { onRequestDelete(acc) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = p.danger,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text("删除", color = p.danger, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        SecondaryActionButton(
+            text = "添加本机邮箱",
+            icon = Icons.Outlined.Add,
+            onClick = onAddAccount,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun LocalImapAccountDialog(
+    editor: LocalImapEditorState,
+    onDismiss: () -> Unit,
+    onSelectPreset: (String) -> Unit,
+    onUpdate: ((LocalImapEditorState) -> LocalImapEditorState) -> Unit,
+    onTestConnection: () -> Unit,
+    onSave: () -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    val preset = ImapProviderPresets.byId(editor.providerId)
+    var showPassword by remember { mutableStateOf(false) }
+    var advancedServerOpen by remember(editor.providerId) {
+        mutableStateOf(editor.providerId == ImapProviderPresets.CUSTOM.id)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = p.surface,
+        titleContentColor = p.ink,
+        textContentColor = p.inkMuted,
+        title = {
+            Text(
+                text = if (editor.editingAccountId == null) "添加本机直连邮箱" else "编辑本机邮箱",
+                style = MaterialTheme.typography.titleMedium,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "选择邮箱服务商",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = p.inkFaint,
+                )
+
+                // 2 rows x 3 preset chips cleanly fitting narrow screens
+                val presetRows = remember { ImapProviderPresets.all.chunked(3) }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (row in presetRows) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            for (item in row) {
+                                val selected = editor.providerId == item.id
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (selected) p.accentSoft else p.surfaceSubtle)
+                                        .border(
+                                            1.dp,
+                                            if (selected) p.accentBorder else p.border,
+                                            RoundedCornerShape(7.dp),
+                                        )
+                                        .clickable(role = Role.RadioButton) { onSelectPreset(item.id) }
+                                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = item.displayName
+                                            .replace("网易 ", "")
+                                            .replace("阿里企业邮箱", "阿里云邮")
+                                            .replace("自定义 IMAP", "自定义"),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = if (selected) p.accent else p.inkMuted,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = editor.email,
+                    onValueChange = { next -> onUpdate { it.withEmailUpdated(next) } },
+                    label = { Text("邮箱地址") },
+                    placeholder = { Text("name@example.com") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email,
+                        imeAction = ImeAction.Next,
+                    ),
+                    colors = fy1TextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = editor.password,
+                    onValueChange = { next -> onUpdate { it.copy(password = next, inlineStatus = null) } },
+                    label = {
+                        Text(
+                            if (editor.hasExistingPassword) "授权码 / 密码 (留空保留当前)" else "授权码 / 应用专用密码"
+                        )
+                    },
+                    supportingText = {
+                        Text(text = preset.passwordHint, color = p.inkFaint)
+                    },
+                    singleLine = true,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { showPassword = !showPassword },
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showPassword) "隐藏授权码" else "显示授权码",
+                                tint = p.inkMuted,
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    colors = fy1TextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                // Server host/port: always visible for Custom, collapsible for presets
+                if (editor.providerId != ImapProviderPresets.CUSTOM.id) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(7.dp))
+                            .clickable(role = Role.Button) { advancedServerOpen = !advancedServerOpen }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "服务器参数 (${editor.imapHost}:${editor.imapPort})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.inkFaint,
+                        )
+                        Icon(
+                            imageVector = if (advancedServerOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = null,
+                            tint = p.inkFaint,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                if (advancedServerOpen || editor.providerId == ImapProviderPresets.CUSTOM.id) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = editor.imapHost,
+                            onValueChange = { next -> onUpdate { it.copy(imapHost = next, inlineStatus = null) } },
+                            label = { Text("IMAP 服务器") },
+                            placeholder = { Text("imap.example.com") },
+                            singleLine = true,
+                            textStyle = TabularMonoStyle.copy(color = p.ink),
+                            colors = fy1TextFieldColors(),
+                            modifier = Modifier.weight(1.7f),
+                        )
+                        OutlinedTextField(
+                            value = editor.imapPort,
+                            onValueChange = { next ->
+                                val digits = next.filter { it.isDigit() }.take(5)
+                                onUpdate { it.copy(imapPort = digits, inlineStatus = null) }
+                            },
+                            label = { Text("端口") },
+                            singleLine = true,
+                            textStyle = TabularMonoStyle.copy(color = p.ink),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = fy1TextFieldColors(),
+                            modifier = Modifier.weight(0.9f),
+                        )
+                    }
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = p.border)
+
+                SettingToggleRow(
+                    title = "监听垃圾箱 (Spam/Junk)",
+                    subtitle = "单连接定期检查垃圾箱中误判的验证码邮件",
+                    checked = editor.monitorSpam,
+                    onCheckedChange = { checked -> onUpdate { it.copy(monitorSpam = checked) } },
+                )
+
+                SettingToggleRow(
+                    title = "复制后将邮件标为已读",
+                    subtitle = "默认只读不修改邮件未读状态，开启后仅对复制的验证码邮件标记已读",
+                    checked = editor.markReadOnCopy,
+                    onCheckedChange = { checked -> onUpdate { it.copy(markReadOnCopy = checked) } },
+                )
+
+                editor.inlineStatus?.let { notice ->
+                    NoticeBanner(tone = notice.tone, text = notice.text, onDismiss = null)
+                }
+
+                SecondaryActionButton(
+                    text = if (editor.testing) "正在测试连接…" else "测试连接",
+                    icon = Icons.Outlined.NetworkCheck,
+                    enabled = !editor.testing && !editor.saving,
+                    onClick = onTestConnection,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !editor.testing && !editor.saving,
+                onClick = onSave,
+            ) {
+                Text("保存", color = p.accentStrong, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = p.inkMuted)
+            }
+        },
+    )
+}
+
+@Composable
 private fun SettingsTabContent(
     state: MainUiState,
     onOpenQrScanner: () -> Unit,
@@ -1819,6 +2937,22 @@ private fun SettingsTabContent(
     onDraftUrlChange: (String) -> Unit,
     onDraftTokenChange: (String) -> Unit,
     onSaveManual: () -> Unit,
+    onReversePushToggle: (Boolean) -> Unit,
+    onCopyAutoMarksReadToggle: (Boolean) -> Unit,
+    onLockScreenMaskToggle: (Boolean) -> Unit,
+    onNativeLiveUpdatesToggle: (Boolean) -> Unit,
+    onOpenPromotedSettings: () -> Unit,
+    onFloatingIslandToggle: (Boolean) -> Unit,
+    onOpenOverlaySettings: () -> Unit,
+    onFloatingIslandOffsetChange: (Int) -> Unit,
+    onPreviewOtpAlert: () -> Unit,
+    onCoexistenceModeSelect: (LocalImapCoexistenceMode) -> Unit,
+    onAddLocalImap: () -> Unit,
+    onEditLocalImap: (LocalImapAccountConfig) -> Unit,
+    onToggleLocalImapEnabled: (String, Boolean) -> Unit,
+    onTestLocalImap: (LocalImapAccountConfig) -> Unit,
+    onRetryLocalImap: (String) -> Unit,
+    onRequestDeleteLocalImap: (LocalImapAccountConfig) -> Unit,
     onRequestSmsPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestIgnoreBattery: () -> Unit,
@@ -1830,6 +2964,8 @@ private fun SettingsTabContent(
     onOpenAppDetails: () -> Unit,
     onRedactedToggle: (Boolean) -> Unit,
     onBootAutoStartToggle: (Boolean) -> Unit,
+    onExcludeFromRecentsToggle: (Boolean) -> Unit,
+    onOpenFgsChannelSettings: () -> Unit,
     onSaveDeviceName: (String) -> Unit,
     onSendTestPush: () -> Unit,
 ) {
@@ -1840,7 +2976,7 @@ private fun SettingsTabContent(
     }
     var advancedOpen by remember { mutableStateOf(false) }
 
-    // 1. Server Pairing & Connection (merged into Settings)
+    // Card 1: Server Pairing & Connection
     ServerConnectionSection(
         state = state,
         onOpenQrScanner = onOpenQrScanner,
@@ -1854,25 +2990,33 @@ private fun SettingsTabContent(
         onSaveManual = onSaveManual,
     )
 
-    // 2. Keep-Alive Checklist (moved here automatically once all 6/6 steps are complete)
-    if (state.isKeepAliveReady) {
-        PermissionsAndRomCard(
-            permissions = state.permissions,
-            preferences = state.preferences,
-            romGuide = state.romGuide,
-            onRequestSmsPermission = onRequestSmsPermission,
-            onRequestNotificationPermission = onRequestNotificationPermission,
-            onRequestIgnoreBattery = onRequestIgnoreBattery,
-            onOpenOemAutostart = onOpenOemAutostart,
-            onOpenOemBackgroundPower = onOpenOemBackgroundPower,
-            onToggleAutostartConfirmed = onToggleAutostartConfirmed,
-            onTogglePowerConfirmed = onTogglePowerConfirmed,
-            onToggleRecentsLockConfirmed = onToggleRecentsLockConfirmed,
-            onOpenAppDetails = onOpenAppDetails,
-        )
-    }
+    // Card 2: OTP Alerts & Floating Island / Android 16 Live Updates
+    OtpAlertsAndIslandCard(
+        state = state,
+        onReversePushToggle = onReversePushToggle,
+        onCopyAutoMarksReadToggle = onCopyAutoMarksReadToggle,
+        onLockScreenMaskToggle = onLockScreenMaskToggle,
+        onNativeLiveUpdatesToggle = onNativeLiveUpdatesToggle,
+        onOpenPromotedSettings = onOpenPromotedSettings,
+        onFloatingIslandToggle = onFloatingIslandToggle,
+        onOpenOverlaySettings = onOpenOverlaySettings,
+        onFloatingIslandOffsetChange = onFloatingIslandOffsetChange,
+        onPreviewOtpAlert = onPreviewOtpAlert,
+    )
 
-    // 3. Privacy & Background Keepalive Preferences
+    // Card 3: Local Direct IMAP (Standalone Mode)
+    LocalImapCard(
+        state = state,
+        onCoexistenceModeSelect = onCoexistenceModeSelect,
+        onAddAccount = onAddLocalImap,
+        onEditAccount = onEditLocalImap,
+        onToggleEnabled = onToggleLocalImapEnabled,
+        onTestAccount = onTestLocalImap,
+        onRetryAccount = onRetryLocalImap,
+        onRequestDelete = onRequestDeleteLocalImap,
+    )
+
+    // Card 4: Privacy & Background Keepalive Preferences
     LinearCard {
         Text(
             text = "隐私与后台策略",
@@ -1894,10 +3038,55 @@ private fun SettingsTabContent(
 
         SettingToggleRow(
             title = "开机解锁后自动恢复监听",
-            subtitle = "设备重启并首次解锁后自动拉起静音前台监听服务",
+            subtitle = "设备重启并首次解锁后自动拉起静音前台服务与后台同步",
             checked = state.preferences.autoStartOnBoot,
             onCheckedChange = onBootAutoStartToggle,
         )
+
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(thickness = 1.dp, color = p.border)
+        Spacer(Modifier.height(12.dp))
+
+        SettingToggleRow(
+            title = "从最近任务隐藏",
+            subtitle = "应用卡片不出现在多任务列表中，减少一键清理误杀；需配合自启动与省电无限制使用",
+            checked = state.preferences.excludeFromRecents,
+            onCheckedChange = onExcludeFromRecentsToggle,
+        )
+
+        Spacer(Modifier.height(12.dp))
+        HorizontalDivider(thickness = 1.dp, color = p.border)
+        Spacer(Modifier.height(12.dp))
+
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "隐藏常驻保活通知",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = p.ink,
+                )
+                StatusPill(
+                    text = if (state.fgsChannelHidden) "已隐藏" else "显示中",
+                    tone = if (state.fgsChannelHidden) PillTone.SUCCESS else PillTone.NEUTRAL,
+                )
+            }
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = "仅关闭常驻状态通道，不掉保活且不影响新验证码弹窗与灵动岛",
+                style = MaterialTheme.typography.bodySmall,
+                color = p.inkMuted,
+            )
+            Spacer(Modifier.height(8.dp))
+            SecondaryActionButton(
+                text = "前往关闭常驻通道",
+                onClick = onOpenFgsChannelSettings,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
 
         Spacer(Modifier.height(14.dp))
         HorizontalDivider(thickness = 1.dp, color = p.border)
@@ -1924,7 +3113,25 @@ private fun SettingsTabContent(
         )
     }
 
-    // 4. Collapsible Advanced Settings (full-bleed header click target)
+    // Keep-Alive Checklist (moved here automatically once all 6/6 steps are complete)
+    if (state.isKeepAliveReady) {
+        PermissionsAndRomCard(
+            permissions = state.permissions,
+            preferences = state.preferences,
+            romGuide = state.romGuide,
+            onRequestSmsPermission = onRequestSmsPermission,
+            onRequestNotificationPermission = onRequestNotificationPermission,
+            onRequestIgnoreBattery = onRequestIgnoreBattery,
+            onOpenOemAutostart = onOpenOemAutostart,
+            onOpenOemBackgroundPower = onOpenOemBackgroundPower,
+            onToggleAutostartConfirmed = onToggleAutostartConfirmed,
+            onTogglePowerConfirmed = onTogglePowerConfirmed,
+            onToggleRecentsLockConfirmed = onToggleRecentsLockConfirmed,
+            onOpenAppDetails = onOpenAppDetails,
+        )
+    }
+
+    // Collapsible Advanced Settings
     LinearCard(contentPadding = PaddingValues(0.dp)) {
         Row(
             modifier = Modifier
@@ -1991,7 +3198,7 @@ private fun SettingsTabContent(
         }
     }
 
-    // 5. Minimal Permission & Zero-Persistence Boundary Card
+    // Security & Zero-Persistence Boundary Card
     LinearCard(subtle = true) {
         Text(
             text = "安全与零落盘边界",
@@ -2000,7 +3207,7 @@ private fun SettingsTabContent(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "Fy1OTP Android 端默认仅监听实时短信广播, 可选通知兜底仅过滤系统信息应用通知, 绝不读取历史短信库、聊天软件、通讯录或通话记录; 验证码与待重试队列仅驻留进程内存 (按短信正文有效期自动倒计时), 关闭开关或解除绑定时立即清空.",
+            text = "Fy1OTP 仅在本地硬件密钥库 (Android Keystore AES-256-GCM) 加密保存服务端访问凭据与可选本机邮箱授权码；所有收到的验证码、邮件正文、邮件 UID 游标与待重试队列严格驻留进程内存并按有效期自动销毁，永不写入磁盘或日志。",
             style = MaterialTheme.typography.bodySmall,
             color = p.inkMuted,
         )

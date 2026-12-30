@@ -16,24 +16,108 @@ import android.os.Build
 import android.os.UserManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import com.fy1ng.fy1otp.alerts.CopyOtpExecutor
+import com.fy1ng.fy1otp.alerts.OtpAlertActionBridge
+import com.fy1ng.fy1otp.alerts.OtpAlertActionDelegate
+import com.fy1ng.fy1otp.alerts.OtpAlertActionDelegateProvider
+import com.fy1ng.fy1otp.alerts.OtpAlertDispatcher
+import com.fy1ng.fy1otp.alerts.OtpAlertSettings
 import com.fy1ng.fy1otp.core.AndroidFileStorageBackend
 import com.fy1ng.fy1otp.core.AndroidLanNetworkProvider
 import com.fy1ng.fy1otp.core.AppPreferences
 import com.fy1ng.fy1otp.core.CredentialStore
 import com.fy1ng.fy1otp.core.Fy1OtpApiClient
+import com.fy1ng.fy1otp.core.IncomingOtp
+import com.fy1ng.fy1otp.core.IncomingOtpAlertListener
+import com.fy1ng.fy1otp.core.IncomingOtpHub
+import com.fy1ng.fy1otp.core.IncomingOtpSource
 import com.fy1ng.fy1otp.core.LanDiscoveryScanner
+import com.fy1ng.fy1otp.core.LocalImapCoexistenceMode
+import com.fy1ng.fy1otp.core.LocalImapMailRef
 import com.fy1ng.fy1otp.core.OtpRelayEngine
 import com.fy1ng.fy1otp.core.PairedServerCredentials
+import com.fy1ng.fy1otp.core.RuntimeLifecyclePolicy
+import com.fy1ng.fy1otp.core.ServerOtpSyncClient
+import com.fy1ng.fy1otp.imap.AndroidLocalImapFileBackend
+import com.fy1ng.fy1otp.imap.LocalImapAccountStore
+import com.fy1ng.fy1otp.imap.LocalImapCoexistenceController
+import com.fy1ng.fy1otp.imap.LocalImapManager
 import com.fy1ng.fy1otp.service.RelayForegroundService
 import com.fy1ng.fy1otp.service.SmsBroadcastReceiver
 import com.fy1ng.fy1otp.service.SmsNotificationListenerService
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 
-class AppContainer(appContext: Context) {
+internal suspend fun markOtpReadAndAwait(
+    otpId: String,
+    incomingOtpHub: IncomingOtpHub,
+    syncRemote: Boolean,
+    markServerUsed: suspend (String) -> Unit,
+    enqueueLocalImapMarkRead: (LocalImapMailRef) -> Unit,
+) {
+    val cleanId = otpId.trim()
+    if (cleanId.isEmpty()) return
+    val existing = incomingOtpHub.getActive(cleanId)
+    incomingOtpHub.markUsedAndDismiss(cleanId, syncRemote = false)
+    if (!syncRemote) return
+
+    when {
+        existing?.source == IncomingOtpSource.LOCAL_IMAP -> {
+            existing.localImapRef?.let { ref ->
+                runCatching { enqueueLocalImapMarkRead(ref) }
+            }
+        }
+        existing?.source == IncomingOtpSource.SERVER_WS ||
+            (existing == null && !cleanId.startsWith("imap:")) -> {
+            runCatching { markServerUsed(cleanId) }
+        }
+    }
+}
+
+internal class ActiveNetworkChangeTracker<T>(
+    initialActive: T?,
+    initialActiveIsVpn: Boolean = false,
+) {
+    private val lock = Any()
+    private var lastActive: T? = initialActive
+    private val activeVpnNetworks = LinkedHashSet<T>().apply {
+        if (initialActiveIsVpn && initialActive != null) {
+            add(initialActive)
+        }
+    }
+
+    fun onAvailable(network: T, currentActive: T?, isVpn: Boolean): Boolean = synchronized(lock) {
+        val addedNewVpn = if (isVpn) activeVpnNetworks.add(network) else false
+        val activeChanged = currentActive != null && currentActive != lastActive
+        if (activeChanged) {
+            lastActive = currentActive
+        }
+        addedNewVpn || activeChanged
+    }
+
+    fun onLost(network: T, currentActive: T?): Boolean = synchronized(lock) {
+        val removedVpn = activeVpnNetworks.remove(network)
+        val lostWasActive = lastActive != null && network == lastActive
+        val activeChanged = currentActive != lastActive
+        if (lostWasActive || activeChanged) {
+            lastActive = currentActive
+        }
+        removedVpn || lostWasActive || activeChanged
+    }
+}
+
+class AppContainer(context: Context) {
+    private val appContext: Context = context.applicationContext
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val networkProvider = AndroidLanNetworkProvider(appContext)
     val apiClient = Fy1OtpApiClient(networkProvider = networkProvider)
@@ -41,16 +125,295 @@ class AppContainer(appContext: Context) {
     val credentialStore = CredentialStore(
         backend = AndroidFileStorageBackend(appContext),
     )
+
+    val incomingOtpHub = IncomingOtpHub(scope = appScope)
+    val localImapStore = LocalImapAccountStore(
+        backend = AndroidLocalImapFileBackend(appContext),
+    )
+    val alertDispatcher = OtpAlertDispatcher(appContext)
+
     val relayEngine = OtpRelayEngine(
         credentialStore = credentialStore,
         apiClient = apiClient,
         isUserUnlockedProvider = { Fy1OtpApp.isUserUnlocked(appContext) },
         externalScope = appScope,
+        onLocalSmsCodeCaptured = { code ->
+            incomingOtpHub.recordLocalSmsSent(code)
+        },
     )
+
+    val serverSyncClient = ServerOtpSyncClient(
+        credentialStore = credentialStore,
+        apiClient = apiClient,
+        incomingOtpHub = incomingOtpHub,
+        appScope = appScope,
+    )
+
+    val localImapManager = LocalImapManager(
+        accountStore = localImapStore,
+        onOtpExtracted = { otp -> incomingOtpHub.onLocalImapOtp(otp) },
+        scope = appScope,
+        startPaused = true,
+    )
+
+    private val coexistenceModeFlow: StateFlow<LocalImapCoexistenceMode> =
+        credentialStore.preferences
+            .map { it.localImapCoexistenceMode }
+            .stateIn(
+                scope = appScope,
+                started = SharingStarted.Eagerly,
+                initialValue = credentialStore.preferences.value.localImapCoexistenceMode,
+            )
+
+    private val hasPairedServerFlow: StateFlow<Boolean> =
+        combine(
+            credentialStore.preferences,
+            credentialStore.credentials,
+            credentialStore.keystoreError,
+        ) { prefs, cred, err ->
+            RuntimeLifecyclePolicy.shouldRunReverseWs(prefs, cred != null && err == null)
+        }.stateIn(
+            scope = appScope,
+            started = SharingStarted.Eagerly,
+            initialValue = RuntimeLifecyclePolicy.shouldRunReverseWs(
+                credentialStore.preferences.value,
+                credentialStore.credentials.value != null &&
+                    credentialStore.keystoreError.value == null,
+            ),
+        )
+
+    private val hasEnabledLocalImapFlow: StateFlow<Boolean> =
+        localImapStore.accounts
+            .map { list -> list.any { it.enabled } }
+            .stateIn(
+                scope = appScope,
+                started = SharingStarted.Eagerly,
+                initialValue = localImapStore.accounts.value.any { it.enabled },
+            )
+
+    val coexistenceController = LocalImapCoexistenceController(
+        localImapManager = localImapManager,
+        coexistenceModeFlow = coexistenceModeFlow,
+        hasPairedServerFlow = hasPairedServerFlow,
+        serverConnectionStateFlow = serverSyncClient.connectionState,
+        serverDisconnectedSinceElapsedMsFlow = serverSyncClient.disconnectedSinceElapsedMs,
+        probeServerReachable = { serverSyncClient.probeServerReachable() },
+        scope = appScope,
+        hasEnabledLocalImapFlow = hasEnabledLocalImapFlow,
+        autoStart = false,
+    )
+
+    @Volatile
+    private var backgroundRuntimesActive: Boolean = false
+
+    val alertActionDelegate: OtpAlertActionDelegate = object : OtpAlertActionDelegate {
+        override fun resolveOtpCode(otpId: String): String? {
+            return incomingOtpHub.getActive(otpId)?.code
+        }
+
+        override suspend fun recoverOtpCodeFromServer(otpId: String): String? {
+            val cred = credentialStore.credentials.value ?: return null
+            if (credentialStore.keystoreError.value != null) return null
+            val active = withTimeoutOrNull(CopyOtpExecutor.DEFAULT_RECOVERY_TIMEOUT_MS) {
+                apiClient.fetchActiveOtps(cred).getOrNull()
+            } ?: return null
+            return active.firstOrNull {
+                it.id == otpId && it.usedAt == null && it.code.isNotBlank()
+            }?.code
+        }
+
+        override suspend fun onOtpCopied(otpId: String) {
+            handleOtpCopiedAndAwait(otpId)
+        }
+
+        override suspend fun onOtpMarkedRead(otpId: String) {
+            handleOtpMarkedReadAndAwait(otpId)
+        }
+
+        override fun onOtpDismissedLocally(otpId: String) {
+            incomingOtpHub.dismissLocally(otpId)
+            alertDispatcher.dismiss(otpId)
+        }
+    }
+
     private val lastOnlineHeartbeatMs = AtomicLong(0L)
 
     init {
+        incomingOtpHub.addListener(object : IncomingOtpAlertListener {
+            override fun onAlertCandidate(otp: IncomingOtp) {
+                val settings = OtpAlertSettings.fromPreferences(credentialStore.preferences.value)
+                alertDispatcher.dispatch(otp = otp, settings = settings)
+            }
+
+            override fun onDismissOtpAlert(otpId: String) {
+                alertDispatcher.dismiss(otpId)
+            }
+
+            override fun onOtpRemoved(otpId: String) {
+                alertDispatcher.dismiss(otpId)
+            }
+        })
+        OtpAlertActionBridge.register(alertActionDelegate)
         registerConnectivityFlush(appContext)
+    }
+
+    fun hasValidServerCredentials(): Boolean {
+        return credentialStore.credentials.value != null &&
+            credentialStore.keystoreError.value == null
+    }
+
+    fun hasEnabledLocalImapAccounts(): Boolean {
+        return localImapStore.accounts.value.any { it.enabled }
+    }
+
+    suspend fun handleOtpCopiedAndAwait(otpId: String) {
+        val prefs = credentialStore.preferences.value
+        if (prefs.copyAutoMarksRead) {
+            handleOtpMarkedReadAndAwait(otpId)
+        } else {
+            incomingOtpHub.dismissLocally(otpId)
+            alertDispatcher.dismiss(otpId)
+        }
+    }
+
+    suspend fun handleOtpMarkedReadAndAwait(otpId: String) {
+        val validCred = credentialStore.credentials.value?.takeIf {
+            credentialStore.keystoreError.value == null
+        }
+        markOtpReadAndAwait(
+            otpId = otpId,
+            incomingOtpHub = incomingOtpHub,
+            syncRemote = true,
+            markServerUsed = { id ->
+                if (validCred != null) {
+                    apiClient.markOtpUsed(validCred, id)
+                }
+            },
+            enqueueLocalImapMarkRead = { ref ->
+                localImapManager.enqueueMarkRead(ref)
+            },
+        )
+    }
+
+    fun handleOtpCopied(otpId: String) {
+        appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            handleOtpCopiedAndAwait(otpId)
+        }
+    }
+
+    fun handleOtpMarkedRead(otpId: String) {
+        appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            handleOtpMarkedReadAndAwait(otpId)
+        }
+    }
+
+    /**
+     * Synchronizes SMS receiver component state, reverse WebSocket push, local IMAP coexistence,
+     * and ForegroundService keep-alive according to [RuntimeLifecyclePolicy].
+     */
+    fun syncBackgroundRuntimes(startFgsIfNeeded: Boolean = true) {
+        val prefs = credentialStore.preferences.value
+        val hasValidServer = hasValidServerCredentials()
+        val hasEnabledLocalImap = hasEnabledLocalImapAccounts()
+
+        val smsReceiverEnabled = hasValidServer &&
+            prefs.monitoringEnabled &&
+            Fy1OtpApp.hasReceiveSmsPermission(appContext)
+        Fy1OtpApp.syncReceiverComponentState(appContext, enabled = smsReceiverEnabled)
+
+        val shouldKeepFgs = RuntimeLifecyclePolicy.shouldKeepForegroundServiceAlive(
+            prefs = prefs,
+            hasValidServerCred = hasValidServer,
+            hasEnabledLocalImap = hasEnabledLocalImap,
+        )
+
+        if (!shouldKeepFgs) {
+            backgroundRuntimesActive = false
+            coexistenceController.stop()
+            localImapManager.setPausedByServer(true)
+            serverSyncClient.syncDesiredState()
+            try {
+                appContext.stopService(Intent(appContext, RelayForegroundService::class.java))
+            } catch (_: Exception) {
+            }
+            relayEngine.setForegroundServiceRestrictionNotice(null)
+            relayEngine.refreshBaselineState()
+            return
+        }
+
+        backgroundRuntimesActive = true
+
+        if (RuntimeLifecyclePolicy.shouldRunReverseWs(prefs, hasValidServer)) {
+            serverSyncClient.start()
+        } else {
+            serverSyncClient.syncDesiredState()
+        }
+
+        coexistenceController.start()
+        appScope.launch {
+            coexistenceController.evaluateNow()
+        }
+
+        if (hasValidServer &&
+            prefs.monitoringEnabled &&
+            prefs.notificationFallbackEnabled &&
+            Fy1OtpApp.hasNotificationListenerAccess(appContext)
+        ) {
+            SmsNotificationListenerService.requestRebindSafely(appContext)
+        }
+
+        if (startFgsIfNeeded) {
+            val intent = Intent(appContext, RelayForegroundService::class.java)
+            try {
+                ContextCompat.startForegroundService(appContext, intent)
+                relayEngine.setForegroundServiceRestrictionNotice(null)
+            } catch (e: Exception) {
+                val isBgBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    e is ForegroundServiceStartNotAllowedException
+                val msg = if (isBgBlocked) {
+                    "系统限制了后台拉起常驻服务, 打开应用界面即可恢复常驻通知保活"
+                } else {
+                    "常驻保活服务启动受限, 请检查通知与后台运行权限"
+                }
+                relayEngine.setForegroundServiceRestrictionNotice(msg)
+            }
+        }
+        relayEngine.refreshBaselineState()
+    }
+
+    /**
+     * Triggered from the persistent foreground notification's "暂停监听" action:
+     * pauses SMS monitoring, reverse WS push, and temporarily disables active local IMAP accounts
+     * WITHOUT deleting any saved server credentials or IMAP account configs.
+     */
+    fun pauseAllMonitoringFromNotification() {
+        backgroundRuntimesActive = false
+        val hadServer = hasValidServerCredentials()
+        credentialStore.updatePreferences {
+            it.copy(
+                monitoringEnabled = false,
+                reversePushEnabled = false,
+            )
+        }
+        Fy1OtpApp.syncReceiverComponentState(appContext, enabled = false)
+        if (hadServer) {
+            reportDevicePresence("paused")
+        }
+        coexistenceController.stop()
+        localImapManager.setPausedByServer(true)
+        serverSyncClient.syncDesiredState()
+        incomingOtpHub.clearServerOtps()
+
+        val enabledImap = localImapStore.accounts.value.filter { it.enabled }
+        for (acc in enabledImap) {
+            localImapStore.updateAccount(acc.id) { it.copy(enabled = false) }
+        }
+        appScope.launch {
+            relayEngine.cancelAndPurgeQueue()
+            localImapManager.reconcileNow()
+        }
+        relayEngine.setForegroundServiceRestrictionNotice(null)
+        relayEngine.refreshBaselineState()
     }
 
     fun reportDevicePresence(
@@ -81,9 +444,21 @@ class AppContainer(appContext: Context) {
 
     private fun registerConnectivityFlush(context: Context) {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
-        // Watch all physical & VPN network transitions (including pure offline LAN Wi-Fi without WAN Internet)
-        // so stale pooled sockets are evicted immediately and queued SMS OTPs flush as soon as LAN comes up.
-        val req = NetworkRequest.Builder().build()
+        // Watch physical & VPN/Tailscale transitions (including offline LAN Wi-Fi without WAN Internet)
+        // by explicitly removing NET_CAPABILITY_NOT_VPN so VPN attach/detach events are delivered.
+        val req = NetworkRequest.Builder()
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        val initialActive = runCatching { cm.activeNetwork }.getOrNull()
+        val initialIsVpn = initialActive != null &&
+            runCatching {
+                cm.getNetworkCapabilities(initialActive)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }.getOrDefault(false)
+        val networkTracker = ActiveNetworkChangeTracker(
+            initialActive = initialActive,
+            initialActiveIsVpn = initialIsVpn,
+        )
         try {
             cm.registerNetworkCallback(
                 req,
@@ -93,24 +468,47 @@ class AppContainer(appContext: Context) {
                         appScope.launch {
                             relayEngine.onNetworkAvailable()
                         }
-                        val prefs = credentialStore.preferences.value
-                        if (prefs.monitoringEnabled && credentialStore.credentials.value != null) {
-                            reportDevicePresence("online", throttleMs = 5_000L)
+                        val currentActive = runCatching { cm.activeNetwork }.getOrNull()
+                        val isVpn = runCatching {
+                            cm.getNetworkCapabilities(network)
+                                ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+                        }.getOrDefault(false)
+                        val topologyChanged = networkTracker.onAvailable(
+                            network = network,
+                            currentActive = currentActive,
+                            isVpn = isVpn,
+                        )
+                        if (backgroundRuntimesActive && topologyChanged) {
+                            serverSyncClient.reconnectNow("network_change")
+                            coexistenceController.onNetworkTopologyChanged()
+                            val prefs = credentialStore.preferences.value
+                            if (RuntimeLifecyclePolicy.shouldSendSmsHeartbeat(prefs, hasValidServerCredentials())) {
+                                reportDevicePresence("online", throttleMs = 5_000L)
+                            }
                         }
                     }
 
                     override fun onLost(network: Network) {
                         apiClient.evictAllConnections()
+                        val currentActive = runCatching { cm.activeNetwork }.getOrNull()
+                        val topologyChanged = networkTracker.onLost(
+                            network = network,
+                            currentActive = currentActive,
+                        )
+                        if (backgroundRuntimesActive && topologyChanged) {
+                            serverSyncClient.reconnectNow("network_change")
+                            coexistenceController.onNetworkTopologyChanged()
+                        }
                     }
                 }
             )
         } catch (_: Exception) {
-            // Ignore if restricted on stripped ROMs; timer retry loop still runs.
+            // Ignore if restricted on stripped ROMs; timer retry loops still run.
         }
     }
 }
 
-class Fy1OtpApp : Application() {
+class Fy1OtpApp : Application(), OtpAlertActionDelegateProvider {
 
     private val lock = Any()
     @Volatile
@@ -121,9 +519,18 @@ class Fy1OtpApp : Application() {
         if (isUserUnlocked(this)) {
             val c = getOrInitContainer()
             if (c != null) {
-                syncReceiverComponentState(this, enabled = c.credentialStore.preferences.value.monitoringEnabled)
+                val hasValidServer = c.hasValidServerCredentials()
+                val prefs = c.credentialStore.preferences.value
+                syncReceiverComponentState(
+                    this,
+                    enabled = hasValidServer && prefs.monitoringEnabled && hasReceiveSmsPermission(this),
+                )
             }
         }
+    }
+
+    override fun provideOtpAlertActionDelegate(): OtpAlertActionDelegate? {
+        return getOrInitContainer()?.alertActionDelegate
     }
 
     fun getOrInitContainer(): AppContainer? {
@@ -209,49 +616,17 @@ class Fy1OtpApp : Application() {
         }
 
         /**
-         * Synchronizes static receiver state and ForegroundService lifecycle safely without crashing
-         * if Android 12+ background start restrictions block FGS launch.
+         * Synchronizes SMS receiver component, reverse WebSocket push, local IMAP coexistence,
+         * and ForegroundService lifecycle according to [RuntimeLifecyclePolicy].
          */
-        fun syncMonitoringRuntime(context: Context, wantActive: Boolean) {
+        fun syncMonitoringRuntime(context: Context) {
             val appCtx = context.applicationContext
             val container = containerOrNull(appCtx)
-            val prefs = container?.credentialStore?.preferences?.value
-            syncReceiverComponentState(appCtx, enabled = wantActive && hasReceiveSmsPermission(appCtx))
-
-            if (!wantActive) {
-                try {
-                    appCtx.stopService(Intent(appCtx, RelayForegroundService::class.java))
-                } catch (_: Exception) {
-                }
-                container?.relayEngine?.setForegroundServiceRestrictionNotice(null)
-                container?.relayEngine?.refreshBaselineState()
+            if (container == null) {
+                syncReceiverComponentState(appCtx, enabled = false)
                 return
             }
-
-            if (container == null || container.credentialStore.credentials.value == null) {
-                return
-            }
-
-            // Re-sync NotificationListenerService binding if opt-in fallback is enabled & authorized.
-            if (prefs?.notificationFallbackEnabled == true && hasNotificationListenerAccess(appCtx)) {
-                SmsNotificationListenerService.requestRebindSafely(appCtx)
-            }
-
-            val intent = Intent(appCtx, RelayForegroundService::class.java)
-            try {
-                ContextCompat.startForegroundService(appCtx, intent)
-                container.relayEngine.setForegroundServiceRestrictionNotice(null)
-            } catch (e: Exception) {
-                val isBgBlocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    e is ForegroundServiceStartNotAllowedException
-                val msg = if (isBgBlocked) {
-                    "系统限制了后台拉起常驻服务, 广播监听仍生效; 打开应用界面即可恢复常驻通知保活"
-                } else {
-                    "常驻保活服务启动受限, 请检查通知与后台运行权限"
-                }
-                container.relayEngine.setForegroundServiceRestrictionNotice(msg)
-            }
-            container.relayEngine.refreshBaselineState()
+            container.syncBackgroundRuntimes(startFgsIfNeeded = true)
         }
     }
 }

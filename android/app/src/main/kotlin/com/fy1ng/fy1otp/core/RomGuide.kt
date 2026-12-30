@@ -1,6 +1,7 @@
 package com.fy1ng.fy1otp.core
 
 import android.annotation.SuppressLint
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -56,6 +57,8 @@ object RomGuide {
 
     const val EXTRA_SETTINGS_FRAGMENT_ARG_KEY = ":settings:fragment_args_key"
     const val EXTRA_SETTINGS_SHOW_FRAGMENT_ARGS = ":settings:show_fragment_args"
+    const val ACTION_MANAGE_APP_PROMOTED_NOTIFICATIONS =
+        "android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS"
 
     fun detectForCurrentDevice(
         manufacturer: String = Build.MANUFACTURER.orEmpty(),
@@ -397,5 +400,112 @@ object RomGuide {
         }
         openNotificationListenerSettings(context)
         return false
+    }
+
+    /**
+     * Pure Intent spec chain for Android 16+ Promoted Notifications ("Live Updates") settings:
+     * 1. Platform Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS (API 36+)
+     * 2. Alternative OEM/preview action "android.settings.MANAGE_APP_PROMOTED_NOTIFICATIONS"
+     * 3. Standard Settings.ACTION_APP_NOTIFICATION_SETTINGS fallback
+     */
+    fun buildPromotedNotificationIntentSpecs(packageName: String): List<LaunchIntentSpec> {
+        return listOf(
+            LaunchIntentSpec(
+                action = Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS,
+                stringExtras = mapOf(Settings.EXTRA_APP_PACKAGE to packageName),
+            ),
+            LaunchIntentSpec(
+                action = ACTION_MANAGE_APP_PROMOTED_NOTIFICATIONS,
+                dataUri = "package:$packageName",
+                stringExtras = mapOf(Settings.EXTRA_APP_PACKAGE to packageName),
+            ),
+            LaunchIntentSpec(
+                action = Settings.ACTION_APP_NOTIFICATION_SETTINGS,
+                stringExtras = mapOf(Settings.EXTRA_APP_PACKAGE to packageName),
+            ),
+        )
+    }
+
+    /**
+     * Pure Intent spec chain for SYSTEM_ALERT_WINDOW ("Display over other apps") permission:
+     * 1. Settings.ACTION_MANAGE_OVERLAY_PERMISSION scoped to Fy1OTP package URI
+     * 2. App Details fallback
+     */
+    fun buildOverlayPermissionIntentSpecs(packageName: String): List<LaunchIntentSpec> {
+        return listOf(
+            LaunchIntentSpec(
+                action = Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                dataUri = "package:$packageName",
+            ),
+            buildAppDetailsIntentSpec(packageName),
+        )
+    }
+
+    fun openPromotedNotificationSettings(context: Context): Boolean {
+        val specs = buildPromotedNotificationIntentSpecs(context.packageName)
+        if (tryLaunchSpecs(specs) { spec -> context.startActivity(toAndroidIntent(spec)) }) {
+            return true
+        }
+        return openAppDetailsSettings(context)
+    }
+
+    fun openOverlayPermissionSettings(context: Context): Boolean {
+        val specs = buildOverlayPermissionIntentSpecs(context.packageName)
+        return tryLaunchSpecs(specs) { spec ->
+            context.startActivity(toAndroidIntent(spec))
+        }
+    }
+
+    /**
+     * Pure Intent spec chain to jump directly to a single NotificationChannel settings page
+     * (e.g. hiding the persistent keep-alive FGS channel while keeping OTP alert notifications active):
+     * 1. Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS (EXTRA_APP_PACKAGE + EXTRA_CHANNEL_ID)
+     * 2. Settings.ACTION_APP_NOTIFICATION_SETTINGS (EXTRA_APP_PACKAGE)
+     * 3. App Details fallback
+     */
+    fun buildNotificationChannelIntentSpecs(
+        packageName: String,
+        channelId: String,
+    ): List<LaunchIntentSpec> {
+        return listOf(
+            LaunchIntentSpec(
+                action = Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS,
+                stringExtras = mapOf(
+                    Settings.EXTRA_APP_PACKAGE to packageName,
+                    Settings.EXTRA_CHANNEL_ID to channelId,
+                ),
+            ),
+            LaunchIntentSpec(
+                action = Settings.ACTION_APP_NOTIFICATION_SETTINGS,
+                stringExtras = mapOf(Settings.EXTRA_APP_PACKAGE to packageName),
+            ),
+            buildAppDetailsIntentSpec(packageName),
+        )
+    }
+
+    fun openNotificationChannelSettings(context: Context, channelId: String): Boolean {
+        val specs = buildNotificationChannelIntentSpecs(context.packageName, channelId)
+        return tryLaunchSpecs(specs) { spec ->
+            context.startActivity(toAndroidIntent(spec))
+        }
+    }
+
+    internal fun isChannelImportanceHidden(importance: Int?): Boolean {
+        return importance == NotificationManager.IMPORTANCE_NONE
+    }
+
+    /**
+     * Returns true ONLY when the given notification channel exists and has been explicitly
+     * disabled by the user (IMPORTANCE_NONE). Safely returns false if the channel has not
+     * been created yet or if querying NotificationManager throws.
+     */
+    fun isNotificationChannelHidden(context: Context, channelId: String): Boolean {
+        if (channelId.isBlank()) return false
+        return try {
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return false
+            isChannelImportanceHidden(nm.getNotificationChannel(channelId)?.importance)
+        } catch (_: Throwable) {
+            false
+        }
     }
 }

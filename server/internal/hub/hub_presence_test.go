@@ -151,3 +151,78 @@ func TestSubscribeLocalDeliversOrderedEvents(t *testing.T) {
 		t.Fatalf("unexpected local event sequence: %+v then %+v", ev1, ev2)
 	}
 }
+
+func TestClientPingHandlerRefreshesReadDeadline(t *testing.T) {
+	origPongWait := pongWait
+	pongWait = 160 * time.Millisecond
+	defer func() {
+		pongWait = origPongWait
+	}()
+
+	h := New()
+	defer h.Close()
+
+	conn, cleanup := dialTestWSClient(t, h, true, false)
+	defer cleanup()
+
+	pongCh := make(chan string, 8)
+	conn.SetPongHandler(func(appData string) error {
+		pongCh <- appData
+		return nil
+	})
+
+	msgCh := make(chan string, 8)
+	errCh := make(chan error, 1)
+	go func() {
+		for {
+			_, raw, err := conn.ReadMessage()
+			if err != nil {
+				errCh <- err
+				return
+			}
+			msgCh <- string(raw)
+		}
+	}()
+
+	// Keep sending native WS Ping frames across 4 * 70ms = 280ms (> 160ms pongWait).
+	// Without PingHandler refreshing read deadline, the server would drop the socket at ~160ms.
+	for i := 0; i < 4; i++ {
+		time.Sleep(70 * time.Millisecond)
+		payload := "hb-" + string(rune('1'+i))
+		if err := conn.WriteControl(websocket.PingMessage, []byte(payload), time.Now().Add(time.Second)); err != nil {
+			t.Fatalf("write ping %d: %v", i, err)
+		}
+		select {
+		case got := <-pongCh:
+			if got != payload {
+				t.Fatalf("pong payload = %q, want %q", got, payload)
+			}
+		case err := <-errCh:
+			t.Fatalf("connection dropped despite native ping %d: %v", i, err)
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for pong %d", i)
+		}
+	}
+
+	if h.ClientCount() != 1 {
+		t.Fatalf("expected client still registered after native pings, got count=%d", h.ClientCount())
+	}
+
+	// Verify server can still broadcast to the kept-alive client.
+	h.Broadcast(Event{Type: "otp.new", Data: "alive"})
+	select {
+	case raw := <-msgCh:
+		if !strings.Contains(raw, `"alive"`) {
+			t.Fatalf("unexpected broadcast payload: %s", raw)
+		}
+	case err := <-errCh:
+		t.Fatalf("connection failed before receiving broadcast: %v", err)
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for broadcast on ping-kept-alive socket")
+	}
+
+	// Stop pinging -> server MUST time out and unregister the client after pongWait.
+	waitForCondition(t, 2*time.Second, func() bool {
+		return h.ClientCount() == 0
+	})
+}

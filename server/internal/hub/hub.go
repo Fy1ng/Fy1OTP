@@ -11,9 +11,10 @@ import (
 
 const (
 	writeWait      = 10 * time.Second
-	pongWait       = 65 * time.Second
 	sendBufferSize = 64
 )
+
+var pongWait = 65 * time.Second
 
 // Event is the canonical WebSocket envelope sent by the server.
 type Event struct {
@@ -38,6 +39,7 @@ type Client struct {
 	hub               *Hub
 	conn              *websocket.Conn
 	send              chan []byte
+	pongWait          time.Duration
 	snapshotAt        uint64
 	isLoopback        bool
 	isExtensionOrigin bool
@@ -130,6 +132,7 @@ func (h *Hub) RegisterAndSnapshotWithMeta(conn *websocket.Conn, isLoopback bool,
 		hub:               h,
 		conn:              conn,
 		send:              make(chan []byte, sendBufferSize),
+		pongWait:          pongWait,
 		isLoopback:        isLoopback,
 		isExtensionOrigin: isExtensionOrigin,
 	}
@@ -353,10 +356,21 @@ func (c *Client) writePump() {
 
 func (c *Client) readPump() {
 	defer c.hub.unregister(c)
+	pw := c.pongWait
+	if pw <= 0 {
+		pw = pongWait
+	}
 	c.conn.SetReadLimit(4096)
-	_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
+	_ = c.conn.SetReadDeadline(time.Now().Add(pw))
 	c.conn.SetPongHandler(func(string) error {
-		_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
+		_ = c.conn.SetReadDeadline(time.Now().Add(pw))
+		return nil
+	})
+	c.conn.SetPingHandler(func(appData string) error {
+		_ = c.conn.SetReadDeadline(time.Now().Add(pw))
+		if err := c.conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(writeWait)); err != nil && err != websocket.ErrCloseSent {
+			return err
+		}
 		return nil
 	})
 
@@ -365,7 +379,7 @@ func (c *Client) readPump() {
 		if err != nil {
 			return
 		}
-		_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
+		_ = c.conn.SetReadDeadline(time.Now().Add(pw))
 
 		var req struct {
 			Type                 string `json:"type"`

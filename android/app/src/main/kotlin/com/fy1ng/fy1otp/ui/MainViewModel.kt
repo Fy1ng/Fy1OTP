@@ -7,20 +7,34 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fy1ng.fy1otp.AppContainer
 import com.fy1ng.fy1otp.Fy1OtpApp
+import com.fy1ng.fy1otp.alerts.LiveUpdateCapability
+import com.fy1ng.fy1otp.alerts.LiveUpdateCapabilitySnapshot
+import com.fy1ng.fy1otp.alerts.LiveUpdateSupportStatus
+import com.fy1ng.fy1otp.alerts.OtpAlertSettings
+import com.fy1ng.fy1otp.alerts.SensitiveClipboard
 import com.fy1ng.fy1otp.core.AppPreferences
 import com.fy1ng.fy1otp.core.ClaimOutcome
 import com.fy1ng.fy1otp.core.DiscoveredLanServer
 import com.fy1ng.fy1otp.core.EndpointPolicy
 import com.fy1ng.fy1otp.core.EndpointValidationResult
+import com.fy1ng.fy1otp.core.IncomingOtp
 import com.fy1ng.fy1otp.core.IngestOutcome
 import com.fy1ng.fy1otp.core.LanDiscoveryVia
+import com.fy1ng.fy1otp.core.LocalImapAccountConfig
+import com.fy1ng.fy1otp.core.LocalImapAccountStatus
+import com.fy1ng.fy1otp.core.LocalImapCoexistenceMode
 import com.fy1ng.fy1otp.core.OtpExtractor
 import com.fy1ng.fy1otp.core.PairedServerCredentials
 import com.fy1ng.fy1otp.core.RelayActivityItem
 import com.fy1ng.fy1otp.core.RelayRuntimeState
 import com.fy1ng.fy1otp.core.RomGuide
 import com.fy1ng.fy1otp.core.RomTroubleshootingGuide
+import com.fy1ng.fy1otp.core.RuntimeLifecyclePolicy
+import com.fy1ng.fy1otp.core.ServerSyncConnectionState
 import com.fy1ng.fy1otp.core.SmsIngestRequest
+import com.fy1ng.fy1otp.imap.CoexistenceStatus
+import com.fy1ng.fy1otp.imap.ImapProviderPresets
+import com.fy1ng.fy1otp.service.RelayForegroundService
 import com.fy1ng.fy1otp.service.SmsNotificationListenerService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -121,6 +135,124 @@ data class DraftConnectionState(
 }
 
 /**
+ * Pure RAM-only form state for adding or editing a local direct IMAP account.
+ */
+data class LocalImapEditorState(
+    val editingAccountId: String? = null,
+    val providerId: String = ImapProviderPresets.QQ.id,
+    val name: String = "",
+    val email: String = "",
+    val imapHost: String = ImapProviderPresets.QQ.imapHost,
+    val imapPort: String = ImapProviderPresets.QQ.imapPort.toString(),
+    val useTls: Boolean = true,
+    val password: String = "",
+    val hasExistingPassword: Boolean = false,
+    val mailbox: String = "INBOX",
+    val monitorSpam: Boolean = false,
+    val sendImapId: Boolean = ImapProviderPresets.QQ.sendImapId,
+    val markReadOnCopy: Boolean = false,
+    val enabled: Boolean = true,
+    val testing: Boolean = false,
+    val saving: Boolean = false,
+    val inlineStatus: InlineNotice? = null,
+) {
+    fun withProviderPreset(presetId: String): LocalImapEditorState {
+        val preset = ImapProviderPresets.byId(presetId)
+        val nextHost = if (preset.id == ImapProviderPresets.CUSTOM.id) {
+            if (ImapProviderPresets.all.any { it.imapHost.equals(imapHost, ignoreCase = true) }) {
+                ""
+            } else {
+                imapHost
+            }
+        } else {
+            preset.imapHost
+        }
+        return copy(
+            providerId = preset.id,
+            imapHost = nextHost,
+            imapPort = preset.imapPort.toString(),
+            useTls = preset.useTls,
+            sendImapId = preset.sendImapId,
+            inlineStatus = null,
+        )
+    }
+
+    fun withEmailUpdated(newEmail: String): LocalImapEditorState {
+        val guessed = if (editingAccountId == null) {
+            ImapProviderPresets.guessForEmail(newEmail)
+        } else {
+            null
+        }
+        return if (guessed != null && guessed.id != providerId) {
+            copy(email = newEmail, inlineStatus = null).withProviderPreset(guessed.id)
+        } else {
+            copy(email = newEmail, inlineStatus = null)
+        }
+    }
+
+    fun toConfigOrError(existingPassword: String = ""): Result<LocalImapAccountConfig> {
+        val cleanEmail = email.trim()
+        val cleanHost = imapHost.trim()
+        val parsedPort = imapPort.trim().toIntOrNull()
+        val effectivePassword = if (password.isNotEmpty()) password else existingPassword
+
+        if (cleanEmail.isEmpty() || !cleanEmail.contains('@')) {
+            return Result.failure(IllegalArgumentException("请输入有效的邮箱地址"))
+        }
+        if (cleanHost.isEmpty()) {
+            return Result.failure(IllegalArgumentException("请填写 IMAP 服务器地址"))
+        }
+        if (parsedPort == null || parsedPort !in 1..65535) {
+            return Result.failure(IllegalArgumentException("IMAP 端口必须在 1-65535 之间"))
+        }
+        if (effectivePassword.isEmpty()) {
+            return Result.failure(IllegalArgumentException("请填写邮箱授权码或应用专用密码"))
+        }
+
+        val preset = ImapProviderPresets.byId(providerId)
+        val displayName = name.trim().ifEmpty { preset.displayName }
+        return Result.success(
+            LocalImapAccountConfig(
+                id = editingAccountId.orEmpty(),
+                name = displayName,
+                provider = preset.id,
+                email = cleanEmail,
+                imapHost = cleanHost,
+                imapPort = parsedPort,
+                useTls = useTls,
+                password = effectivePassword,
+                mailbox = mailbox.trim().ifEmpty { "INBOX" },
+                monitorSpam = monitorSpam,
+                sendImapId = ImapProviderPresets.shouldSendImapId(cleanHost, sendImapId),
+                markReadOnCopy = markReadOnCopy,
+                enabled = enabled,
+            )
+        )
+    }
+
+    companion object {
+        fun fromExisting(account: LocalImapAccountConfig): LocalImapEditorState {
+            return LocalImapEditorState(
+                editingAccountId = account.id,
+                providerId = ImapProviderPresets.byId(account.provider).id,
+                name = account.name,
+                email = account.email,
+                imapHost = account.imapHost,
+                imapPort = account.imapPort.toString(),
+                useTls = account.useTls,
+                password = "",
+                hasExistingPassword = account.password.isNotEmpty(),
+                mailbox = account.mailbox,
+                monitorSpam = account.monitorSpam,
+                sendImapId = account.sendImapId,
+                markReadOnCopy = account.markReadOnCopy,
+                enabled = account.enabled,
+            )
+        }
+    }
+}
+
+/**
  * Pure in-memory UI state holder.
  * Deliberately avoids SavedStateHandle / Bundle serialization to uphold Zero-OTP-Disk-Persistence.
  */
@@ -131,6 +263,20 @@ data class MainUiState(
     val keystoreError: String? = null,
     val runtimeState: RelayRuntimeState = RelayRuntimeState(),
     val recentActivity: List<RelayActivityItem> = emptyList(),
+    val activeOtps: List<IncomingOtp> = emptyList(),
+    val serverSyncState: ServerSyncConnectionState = ServerSyncConnectionState.DISCONNECTED,
+    val localImapAccounts: List<LocalImapAccountConfig> = emptyList(),
+    val localImapStatuses: Map<String, LocalImapAccountStatus> = emptyMap(),
+    val localImapKeystoreError: String? = null,
+    val coexistenceStatus: CoexistenceStatus = CoexistenceStatus(),
+    val liveUpdateCapability: LiveUpdateCapabilitySnapshot = LiveUpdateCapabilitySnapshot(
+        status = LiveUpdateSupportStatus.UNSUPPORTED_OS,
+        summary = LiveUpdateCapability.MSG_UNSUPPORTED_OS,
+        canOpenPromotionSettings = false,
+    ),
+    val canDrawOverlay: Boolean = false,
+    val fgsChannelHidden: Boolean = false,
+    val copiedOtpFeedbackId: String? = null,
     val permissions: SystemPermissionSnapshot = SystemPermissionSnapshot(),
     val romGuide: RomTroubleshootingGuide = RomGuide.detectForCurrentDevice(),
     val notice: InlineNotice? = null,
@@ -145,6 +291,9 @@ data class MainUiState(
     val lanScanHint: String = "",
     val draft: DraftConnectionState = DraftConnectionState(),
     val manualSaveBusy: Boolean = false,
+    val localImapEditor: LocalImapEditorState? = null,
+    val deleteLocalImapConfirm: LocalImapAccountConfig? = null,
+    val testingImapAccountId: String? = null,
 ) {
     val draftServerUrl: String get() = draft.url
     val draftBearerToken: String get() = draft.bearerToken
@@ -176,6 +325,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var lanScanJob: Job? = null
     private var deviceNameSyncJob: Job? = null
+    private var copyFeedbackJob: Job? = null
     private var autoLanScannedOnce = false
 
     // Monotonic version & commit lock serializing QR pairing, manual save, and unpair
@@ -193,6 +343,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     preferences = container.credentialStore.preferences.value,
                     pairedCredentials = initialCred,
                     keystoreError = container.credentialStore.keystoreError.value,
+                    activeOtps = container.incomingOtpHub.activeOtps.value,
+                    serverSyncState = container.serverSyncClient.connectionState.value,
+                    localImapAccounts = container.localImapStore.accounts.value,
+                    localImapStatuses = container.localImapManager.statuses.value,
+                    localImapKeystoreError = container.localImapStore.keystoreError.value,
+                    coexistenceStatus = container.coexistenceController.status.value,
                     draft = DraftConnectionState(url = initialCred?.origin.orEmpty()),
                 )
             }
@@ -232,10 +388,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { it.copy(recentActivity = list) }
                 }
             }
+            viewModelScope.launch {
+                container.incomingOtpHub.activeOtps.collectLatest { otps ->
+                    _uiState.update { it.copy(activeOtps = otps) }
+                }
+            }
+            viewModelScope.launch {
+                container.serverSyncClient.connectionState.collectLatest { st ->
+                    _uiState.update { it.copy(serverSyncState = st) }
+                }
+            }
+            viewModelScope.launch {
+                container.localImapStore.accounts.collectLatest { accounts ->
+                    _uiState.update { it.copy(localImapAccounts = accounts) }
+                }
+            }
+            viewModelScope.launch {
+                container.localImapStore.keystoreError.collectLatest { err ->
+                    _uiState.update { it.copy(localImapKeystoreError = err) }
+                }
+            }
+            viewModelScope.launch {
+                container.localImapManager.statuses.collectLatest { statuses ->
+                    _uiState.update { it.copy(localImapStatuses = statuses) }
+                }
+            }
+            viewModelScope.launch {
+                container.coexistenceController.status.collectLatest { coex ->
+                    _uiState.update { it.copy(coexistenceStatus = coex) }
+                }
+            }
 
             val prefs = container.credentialStore.preferences.value
-            if (prefs.monitoringEnabled && initialCred != null && Fy1OtpApp.hasAnyActiveCapturePermission(appContext, prefs)) {
-                Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = true)
+            val hasValidServer = container.hasValidServerCredentials()
+            val hasEnabledImap = container.hasEnabledLocalImapAccounts()
+            if (RuntimeLifecyclePolicy.shouldKeepForegroundServiceAlive(prefs, hasValidServer, hasEnabledImap)) {
+                Fy1OtpApp.syncMonitoringRuntime(appContext)
             }
         }
     }
@@ -254,7 +442,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ignoringBatteryOptimizations = ignoringBattery,
             notificationListenerGranted = listenerGranted,
         )
-        _uiState.update { it.copy(permissions = snap) }
+        val liveCap = LiveUpdateCapability.probe(appContext)
+        val overlayGranted = LiveUpdateCapability.canDrawOverlay(appContext)
+        val fgsHidden = RomGuide.isNotificationChannelHidden(appContext, RelayForegroundService.CHANNEL_ID)
+
+        _uiState.update {
+            it.copy(
+                permissions = snap,
+                liveUpdateCapability = liveCap,
+                canDrawOverlay = overlayGranted,
+                fgsChannelHidden = fgsHidden,
+            )
+        }
         val c = container
         if (c != null) {
             val prefs = c.credentialStore.preferences.value
@@ -266,7 +465,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ) {
                 SmsNotificationListenerService.requestRebindSafely(appContext)
             }
-            if (prefs.monitoringEnabled && cred != null && Fy1OtpApp.hasAnyActiveCapturePermission(appContext, prefs)) {
+            if (RuntimeLifecyclePolicy.shouldSendSmsHeartbeat(prefs, c.hasValidServerCredentials()) &&
+                Fy1OtpApp.hasAnyActiveCapturePermission(appContext, prefs)
+            ) {
                 c.reportDevicePresence("online", throttleMs = 10_000L)
             }
             c.relayEngine.refreshBaselineState()
@@ -297,6 +498,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(unpairConfirmOpen = open) }
     }
 
+    fun copyActiveOtp(otp: IncomingOtp) {
+        val c = container ?: return
+        val wrote = SensitiveClipboard.writeToClipboard(appContext, otp.code)
+        if (!wrote) {
+            _uiState.update {
+                it.copy(notice = InlineNotice(BannerTone.ERROR, "无法写入剪贴板，请重试"))
+            }
+            return
+        }
+        val autoMark = c.credentialStore.preferences.value.copyAutoMarksRead
+        c.handleOtpCopied(otp.id)
+
+        copyFeedbackJob?.cancel()
+        _uiState.update {
+            it.copy(
+                copiedOtpFeedbackId = otp.id,
+                notice = if (autoMark) {
+                    InlineNotice(BannerTone.SUCCESS, "已复制验证码并标记已读")
+                } else {
+                    it.notice
+                },
+            )
+        }
+        copyFeedbackJob = viewModelScope.launch {
+            delay(1_600L)
+            _uiState.update { prev ->
+                if (prev.copiedOtpFeedbackId == otp.id) prev.copy(copiedOtpFeedbackId = null) else prev
+            }
+        }
+    }
+
+    fun markActiveOtpRead(otpId: String) {
+        container?.handleOtpMarkedRead(otpId)
+    }
+
     fun setMonitoringEnabled(enabled: Boolean, onNeedSmsPermission: () -> Unit) {
         val c = container ?: return
         refreshPermissions()
@@ -317,12 +553,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
             c.credentialStore.updatePreferences { it.copy(monitoringEnabled = true) }
-            Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = true)
+            Fy1OtpApp.syncMonitoringRuntime(appContext)
             c.reportDevicePresence("online")
             verifyCurrentServerSilently()
         } else {
             c.credentialStore.updatePreferences { it.copy(monitoringEnabled = false) }
-            Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = false)
+            Fy1OtpApp.syncMonitoringRuntime(appContext)
             c.reportDevicePresence("paused")
             viewModelScope.launch {
                 c.relayEngine.cancelAndPurgeQueue()
@@ -336,7 +572,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (granted) {
             if (c.credentialStore.credentials.value != null) {
                 c.credentialStore.updatePreferences { it.copy(monitoringEnabled = true) }
-                Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = true)
+                Fy1OtpApp.syncMonitoringRuntime(appContext)
                 c.reportDevicePresence("online")
                 _uiState.update {
                     it.copy(notice = InlineNotice(BannerTone.SUCCESS, "短信接收权限已就绪, 已开启实时监听"))
@@ -401,12 +637,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val captureReady = Fy1OtpApp.hasAnyActiveCapturePermission(appContext, curPrefs)
                         if (captureReady) {
                             c.credentialStore.updatePreferences { it.copy(monitoringEnabled = true) }
-                            Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = true)
                             c.reportDevicePresence("online", explicitCredentials = outcome.credentials)
                         } else {
-                            c.relayEngine.refreshBaselineState()
                             c.reportDevicePresence("paused", explicitCredentials = outcome.credentials)
                         }
+                        // Sync runtimes regardless of SMS permission so reverse WS push starts immediately!
+                        Fy1OtpApp.syncMonitoringRuntime(appContext)
 
                         _uiState.update {
                             it.copy(
@@ -416,9 +652,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 notice = InlineNotice(
                                     BannerTone.SUCCESS,
                                     if (captureReady) {
-                                        "配对成功 (${outcome.credentials.origin}, ${outcome.latencyMs}ms), 短信实时转发已开启"
+                                        "配对成功 (${outcome.credentials.origin}, ${outcome.latencyMs}ms), 短信转发与双向同步已开启"
                                     } else {
-                                        "已成功配对 ${outcome.credentials.origin}, 请继续授予短信接收权限以启动监听"
+                                        "已成功配对 ${outcome.credentials.origin}，已自动开启电脑端验证码推送；如需转发本机短信请授予短信权限"
                                     }
                                 ),
                             )
@@ -637,12 +873,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val curPrefs = c.credentialStore.preferences.value
                 val monitoringActive = Fy1OtpApp.hasAnyActiveCapturePermission(appContext, curPrefs) && curPrefs.monitoringEnabled
                 if (monitoringActive) {
-                    Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = true)
                     c.reportDevicePresence("online", explicitCredentials = newCred)
                 } else {
-                    c.relayEngine.refreshBaselineState()
                     c.reportDevicePresence("paused", explicitCredentials = newCred)
                 }
+                Fy1OtpApp.syncMonitoringRuntime(appContext)
 
                 _uiState.update {
                     it.copy(
@@ -681,6 +916,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onSuccess = { ttl ->
                     c.credentialStore.updateServerOtpTtl(endpoint.origin, ttl)
                     c.relayEngine.refreshBaselineState()
+                    if (RuntimeLifecyclePolicy.shouldRunReverseWs(c.credentialStore.preferences.value, true) &&
+                        c.serverSyncClient.connectionState.value != ServerSyncConnectionState.CONNECTED
+                    ) {
+                        c.serverSyncClient.reconnectNow("manual_test")
+                    }
                     _uiState.update {
                         it.copy(
                             testConnectionBusy = false,
@@ -790,17 +1030,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             connectionCommitMutex.withLock {
                 val previousCred = c.credentialStore.credentials.value
                 c.credentialStore.updatePreferences { it.copy(monitoringEnabled = false) }
-                Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = false)
                 c.relayEngine.cancelAndPurgeQueue()
                 c.credentialStore.clearPairedServer()
+                c.serverSyncClient.syncDesiredState()
+                c.incomingOtpHub.clearServerOtps()
+                Fy1OtpApp.syncMonitoringRuntime(appContext)
                 c.relayEngine.refreshBaselineState()
                 if (previousCred != null) {
                     c.reportDevicePresence("unpaired", explicitCredentials = previousCred)
                 }
+                val standaloneImapActive = c.hasEnabledLocalImapAccounts() &&
+                    c.credentialStore.preferences.value.localImapCoexistenceMode != LocalImapCoexistenceMode.SERVER_ONLY
                 _uiState.update {
                     it.copy(
                         draft = DraftConnectionState(),
-                        notice = InlineNotice(BannerTone.INFO, "已解除服务端绑定并清空内存队列与本地加密凭据"),
+                        notice = InlineNotice(
+                            BannerTone.INFO,
+                            if (standaloneImapActive) {
+                                "已解除服务端绑定并清空加密凭据；本机直连邮箱已切换为独立模式继续运行"
+                            } else {
+                                "已解除服务端绑定并清空内存队列与本地加密凭据"
+                            },
+                        ),
                     )
                 }
             }
@@ -809,6 +1060,240 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearRecentActivity() {
         container?.relayEngine?.clearActivityHistory()
+    }
+
+    fun setReversePushEnabled(enabled: Boolean) {
+        val c = container ?: return
+        c.credentialStore.updatePreferences { it.copy(reversePushEnabled = enabled) }
+        Fy1OtpApp.syncMonitoringRuntime(appContext)
+    }
+
+    fun setCopyAutoMarksRead(enabled: Boolean) {
+        container?.credentialStore?.updatePreferences { it.copy(copyAutoMarksRead = enabled) }
+    }
+
+    fun setLockScreenMaskCode(enabled: Boolean) {
+        container?.credentialStore?.updatePreferences { it.copy(lockScreenMaskCode = enabled) }
+    }
+
+    fun setNativeLiveUpdatesEnabled(enabled: Boolean) {
+        container?.credentialStore?.updatePreferences { it.copy(nativeLiveUpdatesEnabled = enabled) }
+    }
+
+    fun setFloatingIslandEnabled(enabled: Boolean) {
+        val c = container ?: return
+        c.credentialStore.updatePreferences { it.copy(floatingIslandEnabled = enabled) }
+        val overlayGranted = LiveUpdateCapability.canDrawOverlay(appContext)
+        _uiState.update { prev ->
+            prev.copy(
+                canDrawOverlay = overlayGranted,
+                notice = if (enabled && !overlayGranted) {
+                    InlineNotice(BannerTone.INFO, "请点击「授权悬浮窗」开启显示在其他应用上层权限后生效")
+                } else {
+                    prev.notice
+                },
+            )
+        }
+    }
+
+    fun setFloatingIslandOffsetDp(offsetDp: Int) {
+        val clamped = offsetDp.coerceIn(0, 48)
+        container?.credentialStore?.updatePreferences { it.copy(floatingIslandOffsetDp = clamped) }
+    }
+
+    fun previewOtpAlert() {
+        val c = container ?: return
+        val prefs = c.credentialStore.preferences.value
+        val settings = OtpAlertSettings.fromPreferences(prefs)
+        val result = c.alertDispatcher.showPreviewAlert(settings)
+        val msg = when {
+            result.overlayShown -> "已弹出悬浮胶囊与状态栏预览提醒（点击胶囊可测试复制，不会标记已读）"
+            prefs.floatingIslandEnabled && !LiveUpdateCapability.canDrawOverlay(appContext) ->
+                "已发送状态栏预览提醒；如需同时预览顶部悬浮胶囊，请先点击「授权悬浮窗」"
+            else -> "已发送预览验证码提醒，请在状态栏或通知栏查看效果"
+        }
+        _uiState.update {
+            it.copy(notice = InlineNotice(BannerTone.INFO, msg))
+        }
+    }
+
+    fun setExcludeFromRecents(enabled: Boolean) {
+        container?.credentialStore?.updatePreferences { it.copy(excludeFromRecents = enabled) }
+    }
+
+    fun openFgsChannelSettings() {
+        RelayForegroundService.ensureNotificationChannel(appContext)
+        if (!RomGuide.openNotificationChannelSettings(appContext, RelayForegroundService.CHANNEL_ID)) {
+            _uiState.update {
+                it.copy(notice = InlineNotice(BannerTone.INFO, "请在系统应用通知设置中找到「验证码实时转发常驻状态」通道并关闭"))
+            }
+        }
+    }
+
+    fun setLocalImapCoexistenceMode(mode: LocalImapCoexistenceMode) {
+        val c = container ?: return
+        c.credentialStore.updatePreferences { it.copy(localImapCoexistenceMode = mode) }
+        Fy1OtpApp.syncMonitoringRuntime(appContext)
+    }
+
+    fun openAddLocalImapDialog() {
+        _uiState.update { it.copy(localImapEditor = LocalImapEditorState()) }
+    }
+
+    fun openEditLocalImapDialog(account: LocalImapAccountConfig) {
+        _uiState.update { it.copy(localImapEditor = LocalImapEditorState.fromExisting(account)) }
+    }
+
+    fun dismissLocalImapDialog() {
+        _uiState.update { it.copy(localImapEditor = null) }
+    }
+
+    fun selectImapProviderPreset(presetId: String) {
+        _uiState.update { prev ->
+            val ed = prev.localImapEditor ?: return@update prev
+            prev.copy(localImapEditor = ed.withProviderPreset(presetId))
+        }
+    }
+
+    fun updateLocalImapEditor(transform: (LocalImapEditorState) -> LocalImapEditorState) {
+        _uiState.update { prev ->
+            val ed = prev.localImapEditor ?: return@update prev
+            prev.copy(localImapEditor = transform(ed))
+        }
+    }
+
+    fun testLocalImapDraftConnection() {
+        val c = container ?: return
+        val editor = _uiState.value.localImapEditor ?: return
+        if (editor.testing || editor.saving) return
+
+        val existingPwd = editor.editingAccountId?.let { c.localImapStore.getAccount(it)?.password }.orEmpty()
+        val cfg = editor.toConfigOrError(existingPassword = existingPwd).getOrElse { err ->
+            _uiState.update { prev ->
+                prev.copy(
+                    localImapEditor = prev.localImapEditor?.copy(
+                        inlineStatus = InlineNotice(BannerTone.ERROR, err.message ?: "请检查输入项")
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update { prev ->
+            prev.copy(
+                localImapEditor = prev.localImapEditor?.copy(
+                    testing = true,
+                    inlineStatus = InlineNotice(BannerTone.INFO, "正在连接 IMAP 服务器进行只读检测…"),
+                )
+            )
+        }
+
+        viewModelScope.launch {
+            val res = c.localImapManager.testConnection(cfg)
+            val feedback = res.fold(
+                onSuccess = { msg -> InlineNotice(BannerTone.SUCCESS, msg) },
+                onFailure = { err -> InlineNotice(BannerTone.ERROR, err.message ?: "连接测试失败") },
+            )
+            _uiState.update { prev ->
+                val curEd = prev.localImapEditor ?: return@update prev
+                prev.copy(localImapEditor = curEd.copy(testing = false, inlineStatus = feedback))
+            }
+        }
+    }
+
+    fun saveLocalImapDraft() {
+        val c = container ?: return
+        val editor = _uiState.value.localImapEditor ?: return
+        if (editor.saving) return
+
+        val existingPwd = editor.editingAccountId?.let { c.localImapStore.getAccount(it)?.password }.orEmpty()
+        val cfg = editor.toConfigOrError(existingPassword = existingPwd).getOrElse { err ->
+            _uiState.update { prev ->
+                prev.copy(
+                    localImapEditor = prev.localImapEditor?.copy(
+                        inlineStatus = InlineNotice(BannerTone.ERROR, err.message ?: "请检查输入项")
+                    )
+                )
+            }
+            return
+        }
+
+        val saved = c.localImapStore.upsertAccount(cfg)
+        saved.fold(
+            onSuccess = { acc ->
+                Fy1OtpApp.syncMonitoringRuntime(appContext)
+                _uiState.update { prev ->
+                    prev.copy(
+                        localImapEditor = null,
+                        notice = InlineNotice(
+                            BannerTone.SUCCESS,
+                            "已保存本机邮箱 ${acc.email}（凭据已存入硬件加密库）",
+                        ),
+                    )
+                }
+            },
+            onFailure = { err ->
+                _uiState.update { prev ->
+                    prev.copy(
+                        localImapEditor = prev.localImapEditor?.copy(
+                            saving = false,
+                            inlineStatus = InlineNotice(BannerTone.ERROR, err.message ?: "保存失败"),
+                        )
+                    )
+                }
+            }
+        )
+    }
+
+    fun toggleLocalImapAccountEnabled(accountId: String, enabled: Boolean) {
+        val c = container ?: return
+        val res = c.localImapStore.updateAccount(accountId) { it.copy(enabled = enabled) }
+        if (res.isFailure) {
+            _uiState.update {
+                it.copy(notice = InlineNotice(BannerTone.ERROR, res.exceptionOrNull()?.message ?: "更新邮箱状态失败"))
+            }
+            return
+        }
+        Fy1OtpApp.syncMonitoringRuntime(appContext)
+    }
+
+    fun testExistingLocalImapAccount(account: LocalImapAccountConfig) {
+        val c = container ?: return
+        if (_uiState.value.testingImapAccountId != null) return
+        _uiState.update { it.copy(testingImapAccountId = account.id, notice = null) }
+        viewModelScope.launch {
+            val res = c.localImapManager.testConnection(account)
+            val feedback = res.fold(
+                onSuccess = { msg -> InlineNotice(BannerTone.SUCCESS, "${account.email}: $msg") },
+                onFailure = { err -> InlineNotice(BannerTone.ERROR, "${account.email}: ${err.message ?: "连接失败"}") },
+            )
+            _uiState.update { it.copy(testingImapAccountId = null, notice = feedback) }
+        }
+    }
+
+    fun retryLocalImapAccount(accountId: String) {
+        container?.localImapManager?.checkNow(accountId)
+    }
+
+    fun requestDeleteLocalImapAccount(account: LocalImapAccountConfig?) {
+        _uiState.update { it.copy(deleteLocalImapConfirm = account) }
+    }
+
+    fun confirmDeleteLocalImapAccount() {
+        val c = container ?: return
+        val target = _uiState.value.deleteLocalImapConfirm ?: return
+        _uiState.update { it.copy(deleteLocalImapConfirm = null) }
+        val res = c.localImapStore.deleteAccount(target.id)
+        if (res.isSuccess) {
+            Fy1OtpApp.syncMonitoringRuntime(appContext)
+            _uiState.update {
+                it.copy(notice = InlineNotice(BannerTone.INFO, "已删除本机邮箱 ${target.email}"))
+            }
+        } else {
+            _uiState.update {
+                it.copy(notice = InlineNotice(BannerTone.ERROR, res.exceptionOrNull()?.message ?: "删除失败"))
+            }
+        }
     }
 
     fun setRedactedMode(enabled: Boolean) {
@@ -834,14 +1319,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             c.relayEngine.clearNotificationRedactionAlert()
             if (next.monitoringEnabled && !Fy1OtpApp.hasReceiveSmsPermission(appContext)) {
                 c.credentialStore.updatePreferences { it.copy(monitoringEnabled = false) }
-                Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = false)
+                Fy1OtpApp.syncMonitoringRuntime(appContext)
             }
             return
         }
         if (hasAccess) {
             SmsNotificationListenerService.requestRebindSafely(appContext)
             if (c.credentialStore.credentials.value != null && next.monitoringEnabled) {
-                Fy1OtpApp.syncMonitoringRuntime(appContext, wantActive = true)
+                Fy1OtpApp.syncMonitoringRuntime(appContext)
             }
             _uiState.update {
                 it.copy(

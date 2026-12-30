@@ -28,6 +28,14 @@ data class AppPreferences(
     val oemAutostartConfirmed: Boolean = false,
     val oemPowerUnrestrictedConfirmed: Boolean = false,
     val recentsLockConfirmed: Boolean = false,
+    val reversePushEnabled: Boolean = true,
+    val nativeLiveUpdatesEnabled: Boolean = true,
+    val floatingIslandEnabled: Boolean = false,
+    val floatingIslandOffsetDp: Int = 6,
+    val copyAutoMarksRead: Boolean = true,
+    val lockScreenMaskCode: Boolean = true,
+    val excludeFromRecents: Boolean = false,
+    val localImapCoexistenceMode: LocalImapCoexistenceMode = LocalImapCoexistenceMode.AUTO_PAUSE_WHEN_SERVER_CONNECTED,
 ) {
     companion object {
         fun defaultDeviceName(): String {
@@ -136,6 +144,9 @@ class AndroidFileStorageBackend(context: Context) : CredentialStorageBackend {
         }
         val rawName = prefs.getString("device_name", null)?.trim().orEmpty()
         val deviceName = rawName.ifEmpty { AppPreferences.defaultDeviceName() }
+        val rawCoex = prefs.getString("local_imap_coexistence_mode", null).orEmpty()
+        val coexistenceMode = LocalImapCoexistenceMode.entries.firstOrNull { it.name == rawCoex }
+            ?: LocalImapCoexistenceMode.AUTO_PAUSE_WHEN_SERVER_CONNECTED
         return AppPreferences(
             monitoringEnabled = prefs.getBoolean("monitoring_enabled", false),
             notificationFallbackEnabled = prefs.getBoolean("notification_fallback_enabled", false),
@@ -146,6 +157,14 @@ class AndroidFileStorageBackend(context: Context) : CredentialStorageBackend {
             oemAutostartConfirmed = prefs.getBoolean("oem_autostart_confirmed", false),
             oemPowerUnrestrictedConfirmed = prefs.getBoolean("oem_power_confirmed", false),
             recentsLockConfirmed = prefs.getBoolean("recents_lock_confirmed", false),
+            reversePushEnabled = prefs.getBoolean("reverse_push_enabled", true),
+            nativeLiveUpdatesEnabled = prefs.getBoolean("native_live_updates_enabled", true),
+            floatingIslandEnabled = prefs.getBoolean("floating_island_enabled", false),
+            floatingIslandOffsetDp = prefs.getInt("floating_island_offset_dp", 6).coerceIn(0, 48),
+            copyAutoMarksRead = prefs.getBoolean("copy_auto_marks_read", true),
+            lockScreenMaskCode = prefs.getBoolean("lock_screen_mask_code", true),
+            excludeFromRecents = prefs.getBoolean("exclude_from_recents", false),
+            localImapCoexistenceMode = coexistenceMode,
         )
     }
 
@@ -160,6 +179,14 @@ class AndroidFileStorageBackend(context: Context) : CredentialStorageBackend {
             .putBoolean("oem_autostart_confirmed", prefs.oemAutostartConfirmed)
             .putBoolean("oem_power_confirmed", prefs.oemPowerUnrestrictedConfirmed)
             .putBoolean("recents_lock_confirmed", prefs.recentsLockConfirmed)
+            .putBoolean("reverse_push_enabled", prefs.reversePushEnabled)
+            .putBoolean("native_live_updates_enabled", prefs.nativeLiveUpdatesEnabled)
+            .putBoolean("floating_island_enabled", prefs.floatingIslandEnabled)
+            .putInt("floating_island_offset_dp", prefs.floatingIslandOffsetDp.coerceIn(0, 48))
+            .putBoolean("copy_auto_marks_read", prefs.copyAutoMarksRead)
+            .putBoolean("lock_screen_mask_code", prefs.lockScreenMaskCode)
+            .putBoolean("exclude_from_recents", prefs.excludeFromRecents)
+            .putString("local_imap_coexistence_mode", prefs.localImapCoexistenceMode.name)
             .apply()
     }
 

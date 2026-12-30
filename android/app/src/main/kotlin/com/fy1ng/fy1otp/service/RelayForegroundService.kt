@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -16,6 +17,7 @@ import com.fy1ng.fy1otp.MainActivity
 import com.fy1ng.fy1otp.R
 import com.fy1ng.fy1otp.core.ConnectionHealthState
 import com.fy1ng.fy1otp.core.RelayRuntimeState
+import com.fy1ng.fy1otp.core.RuntimeLifecyclePolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -86,8 +88,12 @@ internal fun formatForegroundNotificationContent(
 
 /**
  * Low-noise foreground keepalive service using Android 14/15/16 `remoteMessaging` type.
- * Calls startForeground() synchronously on the first lines of onStartCommand() (zero blocking I/O)
- * and never places OTP codes or SMS text inside system notifications.
+ * - Calls `startForeground()` synchronously on the first lines of `onStartCommand()` (zero blocking I/O).
+ * - Stays alive whenever ANY enabled pillar needs keep-alive (SMS forwarding, reverse WS push,
+ *   or standalone/active local direct IMAP) via [RuntimeLifecyclePolicy.shouldKeepForegroundServiceAlive].
+ * - Deliberately does NOT stop itself in `onTaskRemoved()` because ColorOS 16 fires `onTaskRemoved()`
+ *   when `setExcludeFromRecents(true)` hides the task card from Recents.
+ * - Never places OTP codes or SMS text inside system notifications.
  */
 class RelayForegroundService : Service() {
 
@@ -99,11 +105,11 @@ class RelayForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        ensureNotificationChannel()
+        ensureNotificationChannel(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureNotificationChannel()
+        ensureNotificationChannel(this)
 
         // Always fulfill Android's 5-second startForeground() contract immediately using live in-memory state
         // (minimalist quiet style: clean single-line title when healthy, never exposing LAN IP/port or OTPs).
@@ -133,22 +139,26 @@ class RelayForegroundService : Service() {
         }
 
         if (intent?.action == ACTION_PAUSE_MONITORING) {
-            container.credentialStore.updatePreferences { it.copy(monitoringEnabled = false) }
-            Fy1OtpApp.syncReceiverComponentState(this, enabled = false)
-            container.reportDevicePresence("paused")
-            container.appScope.launch {
-                container.relayEngine.cancelAndPurgeQueue()
-            }
+            container.pauseAllMonitoringFromNotification()
             stopForegroundAndSelf()
             return START_NOT_STICKY
         }
 
         val prefs = container.credentialStore.preferences.value
-        val cred = container.credentialStore.credentials.value
-        if (!prefs.monitoringEnabled || cred == null || container.credentialStore.keystoreError.value != null) {
+        val hasValidServer = container.hasValidServerCredentials()
+        val hasEnabledLocalImap = container.hasEnabledLocalImapAccounts()
+        if (!RuntimeLifecyclePolicy.shouldKeepForegroundServiceAlive(
+                prefs = prefs,
+                hasValidServerCred = hasValidServer,
+                hasEnabledLocalImap = hasEnabledLocalImap,
+            )
+        ) {
             stopForegroundAndSelf()
             return START_NOT_STICKY
         }
+
+        // Idempotently start/reconcile reverse WS + local IMAP coexistence on boot or START_STICKY recovery.
+        container.syncBackgroundRuntimes(startFgsIfNeeded = false)
 
         if (stateCollectorJob == null) {
             stateCollectorJob = serviceScope.launch {
@@ -176,10 +186,8 @@ class RelayForegroundService : Service() {
                 while (isActive) {
                     val curPrefs = container.credentialStore.preferences.value
                     val curCred = container.credentialStore.credentials.value
-                    if (curPrefs.monitoringEnabled &&
-                        curCred != null &&
-                        container.credentialStore.keystoreError.value == null
-                    ) {
+                    val curValid = curCred != null && container.credentialStore.keystoreError.value == null
+                    if (RuntimeLifecyclePolicy.shouldSendSmsHeartbeat(curPrefs, curValid) && curCred != null) {
                         container.apiClient.sendDeviceHeartbeat(
                             credentials = curCred,
                             deviceId = curPrefs.deviceId,
@@ -218,24 +226,6 @@ class RelayForegroundService : Service() {
         } catch (_: Exception) {
         }
         stopSelf()
-    }
-
-    private fun ensureNotificationChannel() {
-        val nm = getSystemService(NotificationManager::class.java) ?: return
-        val existing = nm.getNotificationChannel(CHANNEL_ID)
-        if (existing != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "验证码实时转发常驻状态",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "保持 Fy1OTP 在后台实时捕获并推送短信验证码 (静音无打扰)"
-            setShowBadge(false)
-            enableVibration(false)
-            enableLights(false)
-            setSound(null, null)
-        }
-        nm.createNotificationChannel(channel)
     }
 
     private fun buildStatusNotification(content: ForegroundNotificationContent): Notification {
@@ -280,5 +270,23 @@ class RelayForegroundService : Service() {
         const val NOTIFICATION_ID = 18492
         const val ACTION_PAUSE_MONITORING = "com.fy1ng.fy1otp.action.PAUSE_MONITORING"
         const val HEARTBEAT_INTERVAL_MS = 45_000L
+
+        fun ensureNotificationChannel(context: Context) {
+            val nm = context.applicationContext.getSystemService(NotificationManager::class.java) ?: return
+            val existing = nm.getNotificationChannel(CHANNEL_ID)
+            if (existing != null) return
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "验证码实时转发常驻状态",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "保持 Fy1OTP 在后台实时运行 (静音无打扰)"
+                setShowBadge(false)
+                enableVibration(false)
+                enableLights(false)
+                setSound(null, null)
+            }
+            nm.createNotificationChannel(channel)
+        }
     }
 }

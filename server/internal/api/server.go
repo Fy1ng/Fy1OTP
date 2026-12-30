@@ -989,11 +989,17 @@ func (s *Server) processSMSIngest(w http.ResponseWriter, p smsIngestPayload, sim
 		sourceLabel = fmt.Sprintf("%s (SIM%d)", sourceLabel, p.SimSlot)
 	}
 
+	sourceDeviceID := ""
+	if deviceID != "webhook" {
+		sourceDeviceID = deviceID
+	}
+
 	res := s.ingestAndBroadcast(otp.IngestRequest{
 		DedupeKey:       dedupeKey,
 		Code:            code,
 		Channel:         "sms",
 		SourceLabel:     sourceLabel,
+		SourceDeviceID:  sourceDeviceID,
 		Issuer:          issuer,
 		DomainHints:     domainHints,
 		Sender:          p.Sender,

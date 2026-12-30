@@ -8,6 +8,15 @@ data class OtpExtractResult(
     val ttlSeconds: Int? = null,
 )
 
+data class EmailOtpExtractResult(
+    val found: Boolean,
+    val code: String = "",
+    val issuer: String = "",
+    val snippet: String = "",
+    val ttlSeconds: Int? = null,
+    val autoMarkEligible: Boolean = false,
+)
+
 /**
  * 1:1 Kotlin port of server/internal/otp/extract.go for SMS verification codes,
  * with widened multilingual/punctuation/spaced/alphanumeric detection and bank-payment OTP
@@ -58,6 +67,76 @@ object OtpExtractor {
     private val reTimeLike = Regex("""(?<![0-9])\d{1,2}:\d{2}(?::\d{2})?(?![0-9])""")
     private val rePhoneCn = Regex("""(?<![0-9])1[3-9]\d{9}(?![0-9])""")
     private val reZeroWidth = Regex("""[\u200B\u200C\u200D\u2060\uFEFF\u00AD\u034F]""")
+    private val reWhitespace = Regex("""[ \t\r\f\v]+""")
+    private val reMultiNewline = Regex("""\n{2,}""")
+    private val reOpacityCss = Regex("""(?i)(?:^|;)\s*opacity\s*:\s*([^;]+)""")
+    private val reDisplayCss = Regex("""(?i)(?:^|;)\s*display\s*:\s*none(?:\s|!|;|$)""")
+    private val reVisibilityCss = Regex("""(?i)(?:^|;)\s*visibility\s*:\s*hidden(?:\s|!|;|$)""")
+    private val reEmailAddr = Regex("""[a-zA-Z0-9._%+-]+@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})""")
+    private val reHtmlEntity = Regex("""&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[A-Za-z][A-Za-z0-9]{1,15});""")
+
+    private val relaySubdomains = setOf(
+        "mail", "email", "noreply", "no-reply", "notify",
+        "notification", "notifications", "account", "accounts",
+        "auth", "login", "id", "sso", "em", "e",
+        "m", "mg", "mailer", "msg", "news", "info",
+        "support", "service", "alert", "alerts", "security",
+        "send", "bounce", "post", "smtp", "transactional",
+    )
+
+    private val compoundTlds = setOf(
+        "edu.cn", "com.cn", "org.cn", "gov.cn", "net.cn",
+        "co.uk", "ac.uk", "co.jp", "ne.jp", "com.hk", "com.tw",
+    )
+
+    private val htmlSkipSubtreeTags = setOf(
+        "style", "script", "head", "noscript", "template", "title", "svg",
+    )
+
+    private val htmlRawTextSkipTags = setOf("style", "script")
+
+    private val htmlVoidTags = setOf(
+        "area", "base", "br", "col", "embed", "hr", "img",
+        "input", "link", "meta", "param", "source", "track", "wbr",
+    )
+
+    private val htmlBlockTags = setOf(
+        "br", "p", "div", "tr", "li",
+        "h1", "h2", "h3", "h4", "h5", "h6",
+        "table", "tbody", "thead", "tfoot",
+        "section", "article", "header", "footer", "blockquote", "hr",
+    )
+
+    private val htmlCellTags = setOf("td", "th")
+
+    private val htmlNamedEntities = mapOf(
+        "nbsp" to " ",
+        "amp" to "&",
+        "lt" to "<",
+        "gt" to ">",
+        "quot" to "\"",
+        "apos" to "'",
+        "ensp" to " ",
+        "emsp" to " ",
+        "thinsp" to " ",
+        "ndash" to "-",
+        "mdash" to "-",
+        "zwnj" to "\u200C",
+        "zwj" to "\u200D",
+        "shy" to "\u00AD",
+        "copy" to "©",
+        "reg" to "®",
+        "trade" to "™",
+        "hellip" to "...",
+        "bull" to "•",
+        "middot" to "·",
+        "lsquo" to "'",
+        "rsquo" to "'",
+        "ldquo" to "\"",
+        "rdquo" to "\"",
+        "laquo" to "«",
+        "raquo" to "»",
+    )
 
     private val contextKeywords = listOf(
         // Simplified Chinese
@@ -211,6 +290,523 @@ object OtpExtractor {
         }
 
         return OtpExtractResult(found = false, outboundEligible = false)
+    }
+
+    /**
+     * Converts HTML email markup to clean readable plain text without external HTML parser deps:
+     * - Drops `<style>`, `<script>`, `<head>`, `<noscript>`, `<template>`, `<title>`, `<svg>` subtrees.
+     * - Drops genuinely hidden inline elements (`display:none`, `visibility:hidden`, exact zero `opacity`,
+     *   `hidden`, `aria-hidden="true"`) while handling HTML5 void tags (`<img>`, `<input>`, `<br>`) cleanly
+     *   so tracking pixels never swallow subsequent visible content.
+     * - Decodes HTML entities, strips zero-width layout characters, preserves block/cell boundaries,
+     *   and collapses 4..8 stacked single-digit lines (`4\n8\n2\n9\n1\n0` -> `4 8 2 9 1 0`).
+     */
+    fun cleanHtml(raw: String): String {
+        if (raw.isEmpty()) return ""
+
+        val out = StringBuilder(minOf(raw.length, 16 * 1024))
+        val len = raw.length
+
+        fun writeSpaceIfNeeded() {
+            if (out.isEmpty()) return
+            val last = out[out.length - 1]
+            if (last != ' ' && last != '\n' && last != '\t') {
+                out.append(' ')
+            }
+        }
+
+        fun writeNewlineIfNeeded() {
+            if (out.isEmpty()) return
+            if (out[out.length - 1] != '\n') {
+                out.append('\n')
+            }
+        }
+
+        // Stack of open non-void tags: (tagName, isHiddenOrSkippedSubtree)
+        val openStack = ArrayList<Pair<String, Boolean>>(16)
+        var hiddenDepth = 0
+        var i = 0
+
+        while (i < len) {
+            val lt = raw.indexOf('<', i)
+            if (lt < 0) {
+                if (hiddenDepth == 0) {
+                    val decoded = cleanInvisibleChars(decodeHtmlEntities(raw.substring(i)))
+                    if (decoded.isNotBlank()) out.append(decoded)
+                }
+                break
+            }
+
+            if (lt > i && hiddenDepth == 0) {
+                val decoded = cleanInvisibleChars(decodeHtmlEntities(raw.substring(i, lt)))
+                if (decoded.isNotBlank()) out.append(decoded)
+            }
+
+            // HTML comment <!-- ... -->
+            if (raw.startsWith("<!--", lt)) {
+                val endComment = raw.indexOf("-->", lt + 4)
+                i = if (endComment < 0) len else endComment + 3
+                continue
+            }
+
+            // CDATA <![CDATA[ ... ]]>
+            if (raw.startsWith("<![CDATA[", lt)) {
+                val endCdata = raw.indexOf("]]>", lt + 9)
+                if (hiddenDepth == 0) {
+                    val chunk = if (endCdata < 0) raw.substring(lt + 9) else raw.substring(lt + 9, endCdata)
+                    val cleaned = cleanInvisibleChars(chunk)
+                    if (cleaned.isNotBlank()) out.append(cleaned)
+                }
+                i = if (endCdata < 0) len else endCdata + 3
+                continue
+            }
+
+            // Doctype or processing instruction <! ... > / <? ... >
+            if (lt + 1 < len && (raw[lt + 1] == '!' || raw[lt + 1] == '?')) {
+                val gt = raw.indexOf('>', lt + 2)
+                i = if (gt < 0) len else gt + 1
+                continue
+            }
+
+            val parsedTag = parseHtmlTag(raw, lt)
+            if (parsedTag == null) {
+                // Lone '<' in text (e.g. "a < b")
+                if (hiddenDepth == 0) out.append('<')
+                i = lt + 1
+                continue
+            }
+
+            i = parsedTag.nextIndex
+            val tag = parsedTag.name
+
+            if (parsedTag.isClosing) {
+                var matchIdx = -1
+                for (idx in openStack.lastIndex downTo 0) {
+                    if (openStack[idx].first == tag) {
+                        matchIdx = idx
+                        break
+                    }
+                }
+                if (matchIdx >= 0) {
+                    while (openStack.size > matchIdx) {
+                        val (_, wasHidden) = openStack.removeAt(openStack.lastIndex)
+                        if (wasHidden) hiddenDepth = (hiddenDepth - 1).coerceAtLeast(0)
+                    }
+                }
+                if (hiddenDepth == 0) {
+                    when {
+                        tag in htmlBlockTags -> writeNewlineIfNeeded()
+                        tag in htmlCellTags -> writeSpaceIfNeeded()
+                        else -> writeSpaceIfNeeded()
+                    }
+                }
+                continue
+            }
+
+            // Raw-text skip tags (<style>, <script>): scan directly for matching close tag
+            // so CSS/JS containing '<' or '>' cannot desync the tag walker.
+            if (tag in htmlRawTextSkipTags) {
+                if (!parsedTag.selfClosing) {
+                    i = skipRawTextElement(raw, i, tag)
+                }
+                continue
+            }
+
+            val isHiddenElement = (tag in htmlSkipSubtreeTags) || isHiddenHtmlAttrs(parsedTag.attrs)
+            val isVoidOrSelfClosing = parsedTag.selfClosing || (tag in htmlVoidTags)
+
+            if (hiddenDepth == 0 && !isHiddenElement) {
+                when {
+                    tag in htmlBlockTags -> writeNewlineIfNeeded()
+                    tag in htmlCellTags -> writeSpaceIfNeeded()
+                    else -> writeSpaceIfNeeded()
+                }
+            }
+
+            if (!isVoidOrSelfClosing) {
+                openStack.add(tag to isHiddenElement)
+                if (isHiddenElement) {
+                    hiddenDepth++
+                }
+            } else if (hiddenDepth == 0 && !isHiddenElement && tag in htmlBlockTags) {
+                writeNewlineIfNeeded()
+            }
+        }
+
+        var s = cleanInvisibleChars(out.toString())
+        s = reWhitespace.replace(s, " ")
+        s = s.split('\n').joinToString("\n") { it.trim() }
+        s = reMultiNewline.replace(s, "\n")
+        s = collapseSingleDigitLines(s)
+        return s.trim()
+    }
+
+    /**
+     * 1:1 Kotlin port of `server/internal/otp/extract.go` for Email OTP extraction:
+     * - Falls back from plain text to `cleanHtml(htmlBody)` when plain text yields no OTP.
+     * - Evaluates hard non-OTP disqualifiers across ALL representations (subject + plain + cleaned HTML).
+     * - Sets `autoMarkEligible = true` ONLY on unambiguous strong OTP match (or strong OTP keyword
+     *   within 160 UTF-8 bytes of the extracted code) with zero non-OTP disqualifiers.
+     */
+    fun extractEmail(
+        sender: String,
+        senderName: String = "",
+        subject: String = "",
+        textBody: String = "",
+        htmlBody: String = "",
+    ): EmailOtpExtractResult {
+        val plain = cleanInvisibleChars(textBody).trim()
+        val cleanSubject = cleanInvisibleChars(subject).trim()
+        val cleanedHtml = if (htmlBody.isNotBlank()) cleanHtml(htmlBody) else ""
+        val allRepresentations = listOf(cleanSubject, plain, cleanedHtml)
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+
+        val fromPlain = extractEmailFromBody(
+            sender = sender,
+            senderName = senderName,
+            subject = cleanSubject,
+            body = plain,
+            allRepresentations = allRepresentations,
+        )
+        if (fromPlain.found) return fromPlain
+
+        if (cleanedHtml.isNotEmpty() && cleanedHtml != plain) {
+            val fromHtml = extractEmailFromBody(
+                sender = sender,
+                senderName = senderName,
+                subject = cleanSubject,
+                body = cleanedHtml,
+                allRepresentations = allRepresentations,
+            )
+            if (fromHtml.found) return fromHtml
+        }
+        return EmailOtpExtractResult(found = false)
+    }
+
+    private fun extractEmailFromBody(
+        sender: String,
+        senderName: String,
+        subject: String,
+        body: String,
+        allRepresentations: String,
+    ): EmailOtpExtractResult {
+        val combined = listOf(subject, body).filter { it.isNotEmpty() }.joinToString("\n").trim()
+        if (combined.isEmpty()) return EmailOtpExtractResult(found = false)
+
+        fun resolveTtl(): Int? {
+            return extractTtlSeconds(combined)
+                ?: if (allRepresentations != combined) extractTtlSeconds(allRepresentations) else null
+        }
+
+        // 1. Check subject first if it contains a clear direct match.
+        if (subject.isNotEmpty()) {
+            matchDirect(subject)?.let { (code, strong) ->
+                if (validateClientCode(code)) {
+                    return EmailOtpExtractResult(
+                        found = true,
+                        code = code,
+                        issuer = extractEmailIssuer(sender, senderName, combined, code),
+                        snippet = makeSnippet(subject, body),
+                        ttlSeconds = resolveTtl(),
+                        autoMarkEligible = isAutoMarkEligible(allRepresentations, subject, code, strong),
+                    )
+                }
+            }
+        }
+
+        // 2. Check combined text with direct keyword-anchored patterns.
+        matchDirect(combined)?.let { (code, strong) ->
+            if (validateClientCode(code)) {
+                return EmailOtpExtractResult(
+                    found = true,
+                    code = code,
+                    issuer = extractEmailIssuer(sender, senderName, combined, code),
+                    snippet = makeSnippet(subject, body),
+                    ttlSeconds = resolveTtl(),
+                    autoMarkEligible = isAutoMarkEligible(allRepresentations, combined, code, strong),
+                )
+            }
+        }
+
+        // 3. Fallback: context-scored candidate search (requires OTP context cues).
+        if (!hasOtpContext(combined)) return EmailOtpExtractResult(found = false)
+        val candidate = scoreBestCandidate(combined)
+        if (candidate.isNotEmpty() && validateClientCode(candidate)) {
+            return EmailOtpExtractResult(
+                found = true,
+                code = candidate,
+                issuer = extractEmailIssuer(sender, senderName, combined, candidate),
+                snippet = makeSnippet(subject, body),
+                ttlSeconds = resolveTtl(),
+                autoMarkEligible = isAutoMarkEligible(allRepresentations, combined, candidate, strongDirectMatch = false),
+            )
+        }
+        return EmailOtpExtractResult(found = false)
+    }
+
+    private fun isAutoMarkEligible(
+        allRepresentations: String,
+        matchedText: String,
+        code: String,
+        strongDirectMatch: Boolean,
+    ): Boolean {
+        if (hasHardNonOtpDisqualifier(allRepresentations)) {
+            return false
+        }
+        if (strongDirectMatch) {
+            return true
+        }
+        return hasStrongOtpKeywordNearCode(matchedText, code, maxByteDist = 160)
+    }
+
+    private fun extractEmailIssuer(
+        sender: String,
+        senderName: String,
+        combined: String,
+        extractedCode: String,
+    ): String {
+        val cleanName = senderName.trim().trim('"', '\'', '<', '>').trim()
+
+        // 1. Bracketed brand tag in subject/body (e.g. 【Cloudflare】 or [GitHub]),
+        // guarded so bracketed OTP codes never leak as issuer.
+        reSmsBracketCn.find(combined)?.groupValues?.getOrNull(1)?.trim()
+            ?.takeIf { it.isNotEmpty() && isSafeBrandIssuer(it, extractedCode) }
+            ?.let { return it }
+        reSmsBracketENMatch(combined)
+            ?.takeIf { it.isNotEmpty() && isSafeBrandIssuer(it, extractedCode) }
+            ?.let { return it }
+
+        // 2. Clean email display name.
+        if (cleanName.isNotEmpty() && !containsCodeLeak(cleanName, extractedCode)) {
+            return cleanName
+        }
+
+        // 3. Sender email root domain (skipping relay subdomains like mail., notify., noreply.).
+        reEmailAddr.find(sender)?.groupValues?.getOrNull(1)?.let { host ->
+            val root = rootDomain(host)
+            if (root.isNotEmpty()) {
+                return root.substringBefore('.')
+            }
+        }
+
+        return sender.trim().takeIf { !containsCodeLeak(it, extractedCode) }.orEmpty()
+    }
+
+    private fun reSmsBracketENMatch(text: String): String? =
+        reSmsBracketEn.find(text)?.groupValues?.getOrNull(1)?.trim()
+
+    private fun containsCodeLeak(candidate: String, extractedCode: String): Boolean {
+        val cleanCode = extractedCode.trim()
+        if (cleanCode.isEmpty()) return false
+        if (candidate.contains(cleanCode, ignoreCase = true)) return true
+        val collapsedCode = cleanCode.filterNot { it.isWhitespace() || it == '-' }
+        if (collapsedCode.isEmpty()) return false
+        val collapsedCandidate = candidate.filterNot { it.isWhitespace() || it == '-' }
+        return collapsedCandidate.contains(collapsedCode, ignoreCase = true)
+    }
+
+    internal fun normalizeDomain(raw: String): String {
+        var s = raw.trim().lowercase()
+        s = s.removePrefix("https://").removePrefix("http://")
+        val slash = s.indexOf('/')
+        if (slash >= 0) s = s.substring(0, slash)
+        val colon = s.indexOf(':')
+        if (colon >= 0) s = s.substring(0, colon)
+        s = s.removePrefix("www.").trim('.')
+        return s
+    }
+
+    internal fun rootDomain(host: String): String {
+        val h = normalizeDomain(host)
+        if (h.isEmpty()) return ""
+        var parts = h.split('.').filter { it.isNotEmpty() }
+        if (parts.size <= 2) return parts.joinToString(".")
+        val last2 = "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+        val minLabels = if (last2 in compoundTlds) 3 else 2
+        while (parts.size > minLabels && parts.first() in relaySubdomains) {
+            parts = parts.drop(1)
+        }
+        if (parts.size > minLabels) {
+            parts = parts.takeLast(minLabels)
+        }
+        return parts.joinToString(".")
+    }
+
+    private fun makeSnippet(subject: String, plain: String): String {
+        val base = plain.trim().ifEmpty { subject.trim() }
+        val collapsed = reWhitespace.replace(base.replace('\n', ' '), " ").trim()
+        return if (collapsed.length > 160) collapsed.take(160) + "..." else collapsed
+    }
+
+    private data class ParsedHtmlTag(
+        val name: String,
+        val isClosing: Boolean,
+        val selfClosing: Boolean,
+        val attrs: Map<String, String>,
+        val nextIndex: Int,
+    )
+
+    private fun parseHtmlTag(html: String, ltIndex: Int): ParsedHtmlTag? {
+        val len = html.length
+        var p = ltIndex + 1
+        if (p >= len) return null
+        val isClosing = html[p] == '/'
+        if (isClosing) p++
+        while (p < len && html[p].isWhitespace()) p++
+        val nameStart = p
+        while (p < len && (html[p].isLetterOrDigit() || html[p] == '-' || html[p] == ':' || html[p] == '_')) {
+            p++
+        }
+        if (p == nameStart) return null
+        val name = html.substring(nameStart, p).lowercase()
+
+        val attrs = HashMap<String, String>(4)
+        var selfClosing = false
+        while (p < len) {
+            while (p < len && html[p].isWhitespace()) p++
+            if (p >= len) return null
+            if (html[p] == '>') {
+                return ParsedHtmlTag(name, isClosing, selfClosing, attrs, p + 1)
+            }
+            if (html[p] == '/' && p + 1 < len && html[p + 1] == '>') {
+                selfClosing = true
+                return ParsedHtmlTag(name, isClosing, selfClosing, attrs, p + 2)
+            }
+            if (html[p] == '/') {
+                p++
+                continue
+            }
+            val attrStart = p
+            while (p < len && !html[p].isWhitespace() && html[p] != '=' && html[p] != '>' && html[p] != '/') {
+                p++
+            }
+            if (p == attrStart) {
+                p++
+                continue
+            }
+            val attrName = html.substring(attrStart, p).lowercase()
+            while (p < len && html[p].isWhitespace()) p++
+            var attrVal = ""
+            if (p < len && html[p] == '=') {
+                p++
+                while (p < len && html[p].isWhitespace()) p++
+                if (p < len && (html[p] == '"' || html[p] == '\'')) {
+                    val quote = html[p++]
+                    val valStart = p
+                    val closeQuote = html.indexOf(quote, p)
+                    if (closeQuote < 0) {
+                        attrVal = html.substring(valStart)
+                        p = len
+                    } else {
+                        attrVal = html.substring(valStart, closeQuote)
+                        p = closeQuote + 1
+                    }
+                } else {
+                    val valStart = p
+                    while (p < len && !html[p].isWhitespace() && html[p] != '>') {
+                        p++
+                    }
+                    attrVal = html.substring(valStart, p)
+                }
+            }
+            if (!isClosing) {
+                attrs[attrName] = decodeHtmlEntities(attrVal)
+            }
+        }
+        return null
+    }
+
+    private fun skipRawTextElement(html: String, startIndex: Int, tagName: String): Int {
+        val len = html.length
+        val needle = "</$tagName"
+        var p = startIndex
+        while (p < len) {
+            val idx = html.indexOf(needle, p, ignoreCase = true)
+            if (idx < 0) return len
+            val after = idx + needle.length
+            if (after >= len) return len
+            val c = html[after]
+            if (c == '>' || c.isWhitespace() || c == '/') {
+                val gt = html.indexOf('>', after)
+                return if (gt < 0) len else gt + 1
+            }
+            p = after
+        }
+        return len
+    }
+
+    private fun isHiddenHtmlAttrs(attrs: Map<String, String>): Boolean {
+        if (attrs.isEmpty()) return false
+        if (attrs.containsKey("hidden")) return true
+        val ariaHidden = attrs["aria-hidden"]?.trim()
+        if (ariaHidden != null && ariaHidden.equals("true", ignoreCase = true)) return true
+        val style = attrs["style"]
+        if (!style.isNullOrBlank() && isHiddenInlineCss(style)) return true
+        return false
+    }
+
+    private fun isHiddenInlineCss(style: String): Boolean {
+        if (reDisplayCss.containsMatchIn(style) || reVisibilityCss.containsMatchIn(style)) {
+            return true
+        }
+        val m = reOpacityCss.find(style) ?: return false
+        val value = m.groupValues[1]
+            .trim()
+            .lowercase()
+            .removeSuffix("!important")
+            .trim()
+        return value == "0" || value == "0%" || value == "0.0" || value == "0.00" || value == ".0"
+    }
+
+    private fun decodeHtmlEntities(text: String): String {
+        if (!text.contains('&')) return text
+        return reHtmlEntity.replace(text) { match ->
+            val token = match.groupValues[1]
+            when {
+                token.startsWith("#x", ignoreCase = true) -> {
+                    val cp = token.substring(2).toIntOrNull(16)
+                    if (cp != null && cp in 1..0x10FFFF && Character.isValidCodePoint(cp)) {
+                        String(Character.toChars(cp))
+                    } else {
+                        match.value
+                    }
+                }
+                token.startsWith("#") -> {
+                    val cp = token.substring(1).toIntOrNull(10)
+                    if (cp != null && cp in 1..0x10FFFF && Character.isValidCodePoint(cp)) {
+                        String(Character.toChars(cp))
+                    } else {
+                        match.value
+                    }
+                }
+                else -> htmlNamedEntities[token.lowercase()] ?: match.value
+            }
+        }
+    }
+
+    private fun collapseSingleDigitLines(text: String): String {
+        val lines = text.split('\n')
+        if (lines.size < 4) return text
+        val out = ArrayList<String>(lines.size)
+        var i = 0
+        while (i < lines.size) {
+            if (lines[i].length == 1 && lines[i][0] in '0'..'9') {
+                var j = i
+                while (j < lines.size && lines[j].length == 1 && lines[j][0] in '0'..'9') {
+                    j++
+                }
+                val runLen = j - i
+                if (runLen in 4..8) {
+                    out.add(lines.subList(i, j).joinToString(" "))
+                    i = j
+                    continue
+                }
+            }
+            out.add(lines[i])
+            i++
+        }
+        return out.joinToString("\n")
     }
 
     /**
@@ -620,6 +1216,9 @@ object OtpExtractor {
                 token.contains('-') -> 28
                 else -> 18
             }
+            if (isStandaloneOnLine(sanitized, startChar, group.range.last + 1)) {
+                score += 18
+            }
             if (isLikelyYear(token)) {
                 score -= 80
             }
@@ -675,6 +1274,38 @@ object OtpExtractor {
             }
         }
         return true
+    }
+
+    private fun isStandaloneOnLine(text: String, start: Int, end: Int): Boolean {
+        var leftOk = start == 0
+        var i = start - 1
+        while (i >= 0) {
+            val c = text[i]
+            if (c == '\n') {
+                leftOk = true
+                break
+            }
+            if (c != ' ' && c != '\t' && c != '\r') {
+                break
+            }
+            if (i == 0) leftOk = true
+            i--
+        }
+        var rightOk = end >= text.length
+        var j = end
+        while (j < text.length) {
+            val c = text[j]
+            if (c == '\n') {
+                rightOk = true
+                break
+            }
+            if (c != ' ' && c != '\t' && c != '\r') {
+                break
+            }
+            if (j == text.length - 1) rightOk = true
+            j++
+        }
+        return leftOk && rightOk
     }
 
     private fun isLikelyYear(token: String): Boolean {

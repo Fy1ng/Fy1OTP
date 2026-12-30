@@ -1,5 +1,6 @@
 package com.fy1ng.fy1otp
 
+import android.app.NotificationManager
 import android.content.Intent
 import android.provider.Settings
 import com.fy1ng.fy1otp.core.LaunchIntentSpec
@@ -150,5 +151,30 @@ class RomGuideTest {
             throw SecurityException("denied")
         }
         assertFalse(allBlocked)
+    }
+
+    @Test
+    fun notificationChannelSettingsSpecsAndImportanceHiddenCheckFollowExactContract() {
+        val pkg = "com.fy1ng.fy1otp"
+        val channelId = "fy1otp_relay_fgs"
+
+        val specs = RomGuide.buildNotificationChannelIntentSpecs(pkg, channelId)
+        assertEquals(3, specs.size)
+
+        assertEquals(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS, specs[0].action)
+        assertEquals(pkg, specs[0].stringExtras[Settings.EXTRA_APP_PACKAGE])
+        assertEquals(channelId, specs[0].stringExtras[Settings.EXTRA_CHANNEL_ID])
+
+        assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, specs[1].action)
+        assertEquals(pkg, specs[1].stringExtras[Settings.EXTRA_APP_PACKAGE])
+
+        assertEquals(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, specs[2].action)
+        assertEquals("package:$pkg", specs[2].dataUri)
+
+        assertTrue(RomGuide.isChannelImportanceHidden(NotificationManager.IMPORTANCE_NONE))
+        assertFalse(RomGuide.isChannelImportanceHidden(null))
+        assertFalse(RomGuide.isChannelImportanceHidden(NotificationManager.IMPORTANCE_LOW))
+        assertFalse(RomGuide.isChannelImportanceHidden(NotificationManager.IMPORTANCE_DEFAULT))
+        assertFalse(RomGuide.isChannelImportanceHidden(NotificationManager.IMPORTANCE_HIGH))
     }
 }

@@ -140,6 +140,7 @@ class OtpRelayEngine(
     private val isUserUnlockedProvider: () -> Boolean = { true },
     private val externalScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val retryDelaysMs: LongArray = longArrayOf(1_000L, 2_500L, 6_000L, 15_000L, 30_000L),
+    private val onLocalSmsCodeCaptured: (String) -> Unit = {},
 ) {
     private val mutex = Mutex()
     private val epochCounter = AtomicLong(1L)
@@ -476,6 +477,7 @@ class OtpRelayEngine(
             pending
         }
 
+        runCatching { onLocalSmsCodeCaptured(claimedItem.code) }
         executeClaimedAttempt(claimedItem)
     }
 
