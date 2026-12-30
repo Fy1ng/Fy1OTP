@@ -1,3 +1,4 @@
+import { t } from '../shared/i18n';
 import {
   resolveExtensionIndicatorStatus,
   type ExtensionIndicatorStatus,
@@ -1084,7 +1085,7 @@ export class OTPOverlay {
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'toast-close';
-    closeBtn.setAttribute('aria-label', '关闭提示');
+    closeBtn.setAttribute('aria-label', t('overlayCloseToastAria'));
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', () => this.clearToast());
     toast.appendChild(closeBtn);
@@ -1149,8 +1150,6 @@ export class OTPOverlay {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'trigger-btn';
-      btn.setAttribute('aria-label', '打开 Fy1OTP 验证码下拉框');
-      btn.title = 'Fy1OTP 验证码';
       btn.addEventListener('mousedown', (e) => {
         // Prevent blurring the OTP input when clicking the trigger pill.
         e.preventDefault();
@@ -1170,15 +1169,16 @@ export class OTPOverlay {
       this.state.connectionState,
       this.state.candidates.length
     );
+    this.triggerBtn.setAttribute('aria-label', t('overlayTriggerAria'));
     this.triggerBtn.setAttribute('data-status', indicatorStatus);
     this.triggerBtn.title =
       indicatorStatus === 'unread'
-        ? `Fy1OTP 验证码（${this.state.candidates.length} 条待用）`
+        ? t('overlayTriggerUnreadTitle', [this.state.candidates.length])
         : indicatorStatus === 'online'
-          ? 'Fy1OTP 验证码（实时连接正常）'
+          ? t('overlayTriggerOnlineTitle')
           : indicatorStatus === 'warning'
-            ? 'Fy1OTP 验证码（连接中或需授权）'
-            : 'Fy1OTP 验证码（未连接）';
+            ? t('overlayTriggerWarnTitle')
+            : t('overlayTriggerOfflineTitle');
     this.triggerBtn.replaceChildren(svgBrandMark(16, indicatorStatus));
 
     // 2. Dropdown Card
@@ -1205,7 +1205,6 @@ export class OTPOverlay {
       const dd = document.createElement('div');
       dd.className = 'dropdown';
       dd.setAttribute('role', 'listbox');
-      dd.setAttribute('aria-label', 'Fy1OTP 验证码候选列表');
       dd.addEventListener('mousedown', (e) => {
         // Keep focus on target input while interacting with dropdown.
         e.preventDefault();
@@ -1213,6 +1212,7 @@ export class OTPOverlay {
       shadow.appendChild(dd);
       this.dropdownEl = dd;
     }
+    this.dropdownEl.setAttribute('aria-label', t('overlayDropdownAria'));
 
     this.dropdownEl.replaceChildren();
 
@@ -1252,24 +1252,24 @@ export class OTPOverlay {
         if (cand.fromSpam) {
           const spamBadge = document.createElement('span');
           spamBadge.className = 'cand-badge spam';
-          spamBadge.textContent = '垃圾箱';
+          spamBadge.textContent = t('badgeSpam');
           top.appendChild(spamBadge);
         }
 
         if (cand.simulated) {
           const badge = document.createElement('span');
           badge.className = 'cand-badge sim';
-          badge.textContent = '模拟';
+          badge.textContent = t('badgeSimulated');
           top.appendChild(badge);
         } else if (cand.matchLevel === 'exact_domain' || cand.matchLevel === 'root_domain') {
           const badge = document.createElement('span');
           badge.className = 'cand-badge match';
-          badge.textContent = '当前网站';
+          badge.textContent = t('badgeThisSite');
           top.appendChild(badge);
         } else if (cand.matchLevel === 'brand_only') {
           const badge = document.createElement('span');
           badge.className = 'cand-badge brand';
-          badge.textContent = '品牌相近';
+          badge.textContent = t('badgeBrandSimilar');
           top.appendChild(badge);
         }
 
@@ -1283,7 +1283,7 @@ export class OTPOverlay {
 
         const src = document.createElement('span');
         src.className = 'cand-source';
-        src.textContent = cand.sourceLabel || (cand.channel === 'sms' ? '手机短信' : '邮箱');
+        src.textContent = cand.sourceLabel || (cand.channel === 'sms' ? t('channelSmsLong') : t('channelEmail'));
 
         const ttl = document.createElement('span');
         ttl.className = 'cand-ttl';
@@ -1303,8 +1303,8 @@ export class OTPOverlay {
         const readBtn = document.createElement('button');
         readBtn.type = 'button';
         readBtn.className = 'cand-read-btn';
-        readBtn.title = '标记已读';
-        readBtn.setAttribute('aria-label', `将 ${cand.issuer || '验证码'} 验证码标记已读`);
+        readBtn.title = t('commonMarkRead');
+        readBtn.setAttribute('aria-label', t('overlayMarkReadItemAria', [cand.issuer || t('defaultIssuerGeneric')]));
         readBtn.disabled = Boolean(this.state.markingRead);
         readBtn.appendChild(svgCheck());
         readBtn.addEventListener('click', (e) => {
@@ -1336,23 +1336,23 @@ export class OTPOverlay {
       sub.className = 'empty-sub';
 
       if (this.state.connectionState === 'auth_required') {
-        title.textContent = '需要输入会话访问密钥';
-        sub.textContent = '服务端已开启密钥保护, 请点击右下角设置图标或在扩展弹窗中输入密钥.';
+        title.textContent = t('overlayEmptyAuthTitle');
+        sub.textContent = t('overlayEmptyAuthSub');
       } else if (this.state.connectionState === 'permission_required') {
-        title.textContent = '尚未授权远程服务地址';
-        sub.textContent = '请点击右下角设置图标授予网络访问权限.';
+        title.textContent = t('overlayEmptyPermTitle');
+        sub.textContent = t('overlayEmptyPermSub');
       } else if (this.state.connectionState !== 'connected') {
-        title.textContent = '未连接到 Fy1OTP 服务';
-        sub.textContent = '请确认桌面端或后台服务已启动 (默认 127.0.0.1:18492).';
+        title.textContent = t('overlayEmptyOfflineTitle');
+        sub.textContent = t('overlayEmptyOfflineSub');
       } else {
-        title.textContent = '暂无新验证码';
-        sub.textContent = '收到短信或邮箱验证码后会实时出现在此处, 点击即可填入.';
+        title.textContent = t('overlayEmptyConnectedTitle');
+        sub.textContent = t('overlayEmptyConnectedSub');
       }
       empty.append(title, sub);
       this.dropdownEl.appendChild(empty);
     }
 
-    // Bottom footer bar (matching 1Password's clean gear control)
+    // Bottom footer bar
     const footer = document.createElement('div');
     footer.className = 'dropdown-footer';
 
@@ -1368,12 +1368,12 @@ export class OTPOverlay {
     const sText = document.createElement('span');
     sText.textContent =
       this.state.connectionState === 'connected'
-        ? 'Fy1OTP · 实时连接正常'
+        ? t('overlayFooterConnected')
         : this.state.connectionState === 'connecting'
-          ? 'Fy1OTP · 正在连接…'
+          ? t('overlayFooterConnecting')
           : this.state.connectionState === 'auth_required'
-            ? 'Fy1OTP · 需要访问密钥'
-            : 'Fy1OTP · 未连接';
+            ? t('overlayFooterAuth')
+            : t('overlayFooterOffline');
     status.append(sDot, sText);
 
     const footerActions = document.createElement('div');
@@ -1384,10 +1384,10 @@ export class OTPOverlay {
       readAllBtn.type = 'button';
       readAllBtn.className = 'footer-read-all-btn';
       readAllBtn.disabled = Boolean(this.state.markingRead);
-      readAllBtn.title = '将当前列表全部验证码标记为已读';
+      readAllBtn.title = t('overlayMarkAllReadTitle');
       readAllBtn.appendChild(svgCheckCheck());
       const readAllLabel = document.createElement('span');
-      readAllLabel.textContent = this.state.markingRead ? '处理中…' : '一键已读';
+      readAllLabel.textContent = this.state.markingRead ? t('commonWorking') : t('commonMarkAllRead');
       readAllBtn.appendChild(readAllLabel);
       readAllBtn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -1404,8 +1404,8 @@ export class OTPOverlay {
     const gearBtn = document.createElement('button');
     gearBtn.type = 'button';
     gearBtn.className = 'gear-btn';
-    gearBtn.setAttribute('aria-label', '打开 Fy1OTP 扩展设置');
-    gearBtn.title = '打开设置';
+    gearBtn.setAttribute('aria-label', t('overlayOpenSettingsAria'));
+    gearBtn.title = t('overlayOpenSettingsTitle');
     gearBtn.appendChild(svgSliders());
     gearBtn.addEventListener('click', (e) => {
       e.preventDefault();

@@ -1,4 +1,11 @@
 import { parseAndValidateServerUrl } from '../shared/domain';
+import {
+  applyStaticI18n,
+  normalizeLanguagePref,
+  setActiveLanguage,
+  t,
+  type ExtensionLanguage,
+} from '../shared/i18n';
 import { loadSessionSecret } from '../shared/storage';
 import {
   DEFAULT_SETTINGS,
@@ -14,6 +21,7 @@ import type { DiscoveredServer } from './lan-scanner';
 import { wireSpamAutofillConfirmation } from './spam-confirm';
 
 const form = document.getElementById('settings-form') as HTMLFormElement;
+const languageSelect = document.getElementById('language-select') as HTMLSelectElement;
 const serverUrlInput = document.getElementById('server-url') as HTMLInputElement;
 const btnScanLan = document.getElementById('btn-scan-lan') as HTMLButtonElement;
 const lanDiscoveryBox = document.getElementById('lan-discovery-box') as HTMLDivElement;
@@ -44,9 +52,19 @@ const trustedOriginsText = document.getElementById('trusted-origins') as HTMLTex
 const formBanner = document.getElementById('form-banner') as HTMLDivElement;
 
 let initialized = false;
+let currentHasSecret = false;
 let lastSavedSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
+let lastLanCandidates: DiscoveredServer[] = [];
+let lastLanOnSelect: ((item: DiscoveredServer) => void) | null = null;
 let saveChain: Promise<void> = Promise.resolve();
 let textDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+function getSelectedLanguage(): ExtensionLanguage {
+  return normalizeLanguagePref(languageSelect.value);
+}
+
+applyStaticI18n(document);
+document.title = t('optPageTitle');
 
 function getSelectedMode(): AutofillMode {
   const checked = form.querySelector<HTMLInputElement>('input[name="autofillMode"]:checked');
@@ -62,10 +80,18 @@ function getSelectedTriggerPosition(): TriggerPosition {
 function updateModeVisibility(): void {
   const mode = getSelectedMode();
   autoSubOptions.hidden = mode !== 'auto';
-  spamAutofillHint.textContent =
-    mode === 'auto'
-      ? '开启后, 在「零确认自动填入」模式下, 命中当前网站域名的垃圾邮件验证码也会自动填入; 关闭时仅在下拉列表和扩展弹窗中标出「垃圾箱」供手动选用.'
-      : '当前为「下拉确认填入」模式, 该开关在切换为「零确认自动填入」后生效; 下拉列表中始终可手动选用标有「垃圾箱」的验证码.';
+  spamAutofillHint.textContent = mode === 'auto' ? t('optSpamHintAuto') : t('optSpamHintDropdown');
+}
+
+function refreshLocalizedDynamicUI(): void {
+  applyStaticI18n(document);
+  document.title = t('optPageTitle');
+  updateModeVisibility();
+  updateSecretHint(currentHasSecret);
+  btnScanLan.textContent = lanController.isBusy ? t('optStopScan') : t('optScanLan');
+  if (lastLanCandidates.length > 0 && lastLanOnSelect) {
+    renderLanCandidates(lastLanCandidates, lastLanOnSelect);
+  }
 }
 
 function hideBanner(): void {
@@ -103,11 +129,11 @@ function validateTrustedOrigins(lines: string[]): { ok: true; origins: string[] 
     try {
       const u = new URL(line);
       if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-        return { ok: false, error: `无效的站点源 "${line}": 必须以 http:// 或 https:// 开头` };
+        return { ok: false, error: t('optErrOriginScheme', [line]) };
       }
       out.push(u.origin);
     } catch {
-      return { ok: false, error: `无效的站点源 "${line}": 请填写完整源 (例如 https://sso.whpu.edu.cn)` };
+      return { ok: false, error: t('optErrOriginFormat', [line]) };
     }
   }
   return { ok: true, origins: out };
@@ -128,14 +154,14 @@ async function hasHostPermission(
       ok: false,
       needsGrant: true,
       origin: parsed.origin,
-      error: `连接远程地址 ${parsed.origin} 需要授予网络访问权限`,
+      error: t('optErrRemoteNeedGrant', [parsed.origin]),
     };
   } catch {
     return {
       ok: false,
       needsGrant: true,
       origin: parsed.origin,
-      error: `无法检查 ${parsed.origin} 的网络权限, 请点击按钮重试授权`,
+      error: t('optErrRemoteCheckFailed', [parsed.origin]),
     };
   }
 }
@@ -151,11 +177,11 @@ async function requestHostPermission(rawUrl: string): Promise<{ ok: true } | { o
     }
     const granted = await chrome.permissions.request({ origins: [pattern] });
     if (!granted) {
-      return { ok: false, error: `未获得访问 ${parsed.origin} 的网络权限, 无法连接该远程服务` };
+      return { ok: false, error: t('optErrRemoteDenied', [parsed.origin]) };
     }
     return { ok: true };
   } catch {
-    return { ok: false, error: `连接远程地址 ${parsed.origin} 需要点击按钮授予网络访问权限` };
+    return { ok: false, error: t('optErrRemoteClickToGrant', [parsed.origin]) };
   }
 }
 
@@ -192,12 +218,13 @@ async function sendToSW<T>(msg: TrustedUIToSWMessage): Promise<T> {
 }
 
 function updateSecretHint(hasSecret: boolean): void {
+  currentHasSecret = hasSecret;
   if (hasSecret) {
-    secretInput.placeholder = '当前浏览器会话已保存密钥 (留空保持不变)';
-    secretStatus.textContent = '当前会话已载入访问密钥 (仅内存保存, 更换服务地址时自动清空).';
+    secretInput.placeholder = t('optSecretPlaceholderSaved');
+    secretStatus.textContent = t('optSecretHintSaved');
   } else {
-    secretInput.placeholder = '未开启保护请留空';
-    secretStatus.textContent = '仅保存在当前浏览器会话内存中, 不落盘; 更换服务地址时自动清空旧密钥.';
+    secretInput.placeholder = t('optSecretPlaceholderEmpty');
+    secretStatus.textContent = t('optSecretHintEmpty');
   }
 }
 
@@ -247,7 +274,7 @@ async function performAutoSave(opts: AutoSaveOptions): Promise<boolean> {
           bannerError = {
             msg: granted.error,
             action: {
-              label: '授予权限并连接',
+              label: t('commonGrantAndConnect'),
               onClick: () => {
                 void queueAutoSave({ strictUrl: true, allowPermissionPrompt: true, includeSecret: false });
               },
@@ -258,7 +285,7 @@ async function performAutoSave(opts: AutoSaveOptions): Promise<boolean> {
         bannerError = {
           msg: permCheck.error,
           action: {
-            label: '授予权限并连接',
+            label: t('commonGrantAndConnect'),
             onClick: () => {
               void queueAutoSave({ strictUrl: true, allowPermissionPrompt: true, includeSecret: false });
             },
@@ -286,6 +313,7 @@ async function performAutoSave(opts: AutoSaveOptions): Promise<boolean> {
 
   const nextSettings: ExtensionSettings = {
     serverUrl: effectiveServerUrl,
+    language: getSelectedLanguage(),
     autofillMode: getSelectedMode(),
     autoSubmit: autoSubmitCheck.checked,
     triggerPosition: getSelectedTriggerPosition(),
@@ -307,7 +335,7 @@ async function performAutoSave(opts: AutoSaveOptions): Promise<boolean> {
     });
   } catch {
     if (!opts.isStillValid || opts.isStillValid()) {
-      showErrorBanner('与扩展后台通信失败, 请重试');
+      showErrorBanner(t('optErrSwComm'));
     }
     return false;
   }
@@ -318,7 +346,7 @@ async function performAutoSave(opts: AutoSaveOptions): Promise<boolean> {
       return false;
     }
     if (!opts.isStillValid || opts.isStillValid()) {
-      showErrorBanner(res.error || '自动保存失败');
+      showErrorBanner(res.error || t('optErrAutoSave'));
     }
     return false;
   }
@@ -369,6 +397,8 @@ function flushTextareaSave(): void {
 }
 
 function renderLanCandidates(items: DiscoveredServer[], onSelect: (item: DiscoveredServer) => void): void {
+  lastLanCandidates = items;
+  lastLanOnSelect = onSelect;
   lanCandidatesEl.replaceChildren();
   if (items.length === 0) {
     lanCandidatesEl.hidden = true;
@@ -390,12 +420,12 @@ function renderLanCandidates(items: DiscoveredServer[], onSelect: (item: Discove
 
     const srcPill = document.createElement('span');
     srcPill.className = item.source === 'loopback' ? 'lan-pill local' : 'lan-pill';
-    srcPill.textContent = item.source === 'loopback' ? '本机' : '局域网';
+    srcPill.textContent = item.source === 'loopback' ? t('lanPillLocal') : t('lanPillLan');
     meta.appendChild(srcPill);
 
     const authPill = document.createElement('span');
     authPill.className = item.authRequired ? 'lan-pill auth' : 'lan-pill';
-    authPill.textContent = item.authRequired ? '需密钥' : '免鉴权';
+    authPill.textContent = item.authRequired ? t('lanPillAuth') : t('lanPillNoAuth');
     meta.appendChild(authPill);
 
     btn.append(urlSpan, meta);
@@ -416,7 +446,7 @@ const lanController = new LanDiscoveryController({
   getLastSavedUrl: () => lastSavedSettings.serverUrl,
   getCustomPrefixInput: () => lanCustomPrefixInput.value,
   setBusyUI: (busy) => {
-    btnScanLan.textContent = busy ? '停止扫描' : '扫描局域网';
+    btnScanLan.textContent = busy ? t('optStopScan') : t('optScanLan');
     btnScanSubnet.disabled = busy;
   },
   setBoxVisible: (visible) => {
@@ -446,8 +476,8 @@ const lanController = new LanDiscoveryController({
     btnScanLan.focus();
   },
   showGrantBanner: (origin, onGrantClick) => {
-    showErrorBanner(`连接局域网服务 ${origin} 需要授予单机网络访问权限`, {
-      label: '授予权限并连接',
+    showErrorBanner(t('optErrLanGrantBanner', [origin]), {
+      label: t('commonGrantAndConnect'),
       onClick: onGrantClick,
     });
   },
@@ -482,6 +512,9 @@ const lanController = new LanDiscoveryController({
 async function loadInitial(): Promise<void> {
   const st = await sendToSW<PopupStateResponse>({ type: 'UI_GET_STATE' });
   lastSavedSettings = { ...st.settings };
+  const lang = normalizeLanguagePref(st.settings.language);
+  languageSelect.value = lang;
+  setActiveLanguage(lang);
   serverUrlInput.value = st.settings.serverUrl;
   const radio = form.querySelector<HTMLInputElement>(
     `input[name="autofillMode"][value="${st.settings.autofillMode}"]`
@@ -497,13 +530,19 @@ async function loadInitial(): Promise<void> {
   disabledHostsText.value = st.settings.disabledHosts.join('\n');
   trustedOriginsText.value = st.settings.trustedAnyOtpOrigins.join('\n');
 
-  updateSecretHint(st.status.hasSessionSecret);
-  updateModeVisibility();
+  currentHasSecret = st.status.hasSessionSecret;
+  refreshLocalizedDynamicUI();
   initialized = true;
 
   // Silent zero-permission check ONLY when confirmed `disconnected` (never overrides auth_required / permission_required / connecting).
   void lanController.runSilentOnOpen(st.status.connectionState, st.settings.serverUrl);
 }
+
+languageSelect.addEventListener('change', () => {
+  setActiveLanguage(getSelectedLanguage());
+  refreshLocalizedDynamicUI();
+  void queueAutoSave();
+});
 
 // LAN scan controls & permission dialog wiring
 btnScanLan.addEventListener('click', () => {
@@ -632,14 +671,14 @@ btnClearSecret.addEventListener('click', () => {
         clearSecret: true,
       });
       if (!res.ok) {
-        showErrorBanner(res.error || '清除会话密钥失败');
+        showErrorBanner(res.error || t('optErrClearSecret'));
         return;
       }
       secretInput.value = '';
       updateSecretHint(false);
       hideBanner();
     } catch {
-      showErrorBanner('清除会话密钥失败, 请重试');
+      showErrorBanner(t('optErrClearSecretRetry'));
     }
   });
   saveChain = run.catch(() => undefined);
@@ -647,7 +686,7 @@ btnClearSecret.addEventListener('click', () => {
 
 btnTest.addEventListener('click', async () => {
   testResult.className = 'test-result';
-  testResult.textContent = '正在测试连接与实时通道…';
+  testResult.textContent = t('optTestingConn');
 
   const perm = await requestHostPermission(serverUrlInput.value);
   if (!perm.ok) {
@@ -668,7 +707,7 @@ btnTest.addEventListener('click', async () => {
     testResult.textContent = res.message;
   } catch {
     testResult.className = 'test-result err';
-    testResult.textContent = '测试连接失败, 请稍后重试';
+    testResult.textContent = t('optTestConnFailed');
   }
 });
 

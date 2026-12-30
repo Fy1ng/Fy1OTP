@@ -1,0 +1,632 @@
+{
+  "extName": {
+    "message": "Fy1OTP - Real-Time OTP Autofill"
+  },
+  "extDescription": {
+    "message": "Receives SMS and email verification codes from your local Fy1OTP app for one-click webpage autofill and copy."
+  },
+  "actionTitle": {
+    "message": "Fy1OTP Codes"
+  },
+  "cmdFillDesc": {
+    "message": "Open code dropdown or fill matching code into the focused input"
+  },
+  "commonCancel": {
+    "message": "Cancel"
+  },
+  "commonWorking": {
+    "message": "Working…"
+  },
+  "commonMarkAllRead": {
+    "message": "Mark all read"
+  },
+  "commonMarkRead": {
+    "message": "Mark read"
+  },
+  "commonCopy": {
+    "message": "Copy"
+  },
+  "commonGrantAndConnect": {
+    "message": "Grant access & connect"
+  },
+  "defaultIssuerGeneric": {
+    "message": "Verification code"
+  },
+  "defaultIssuerSms": {
+    "message": "SMS code"
+  },
+  "defaultIssuerEmail": {
+    "message": "Email code"
+  },
+  "channelSms": {
+    "message": "SMS"
+  },
+  "channelSmsLong": {
+    "message": "Phone SMS"
+  },
+  "channelEmail": {
+    "message": "Email"
+  },
+  "badgeSpam": {
+    "message": "Spam"
+  },
+  "badgeSimulated": {
+    "message": "Test"
+  },
+  "badgeSiteMatch": {
+    "message": "Matches site"
+  },
+  "badgeThisSite": {
+    "message": "This site"
+  },
+  "badgeBrandSimilar": {
+    "message": "Similar"
+  },
+  "connConnected": {
+    "message": "Live connection active"
+  },
+  "connConnecting": {
+    "message": "Connecting…"
+  },
+  "connAuthRequired": {
+    "message": "Access secret required"
+  },
+  "connPermissionRequired": {
+    "message": "Remote permission needed"
+  },
+  "connDisconnected": {
+    "message": "Not connected to local app"
+  },
+  "connDisconnectedShort": {
+    "message": "Disconnected"
+  },
+  "errUrlEmpty": {
+    "message": "Please enter a Fy1OTP server URL"
+  },
+  "errUrlInvalid": {
+    "message": "Invalid server URL, e.g. http://127.0.0.1:18492"
+  },
+  "errUrlProtocol": {
+    "message": "Only http:// and https:// URLs are supported"
+  },
+  "errUrlCredentials": {
+    "message": "Server URL must not include a username or password"
+  },
+  "errUrlQueryHash": {
+    "message": "Server URL must not contain query parameters or fragments"
+  },
+  "errUrlNoHost": {
+    "message": "Server URL is missing a valid hostname"
+  },
+  "errUrlHttpsRequired": {
+    "message": "Remote or public domains must use https:// (http:// is allowed only for localhost or private LAN IPs)"
+  },
+  "ctxFillLatest": {
+    "message": "Fill latest Fy1OTP code"
+  },
+  "wsErrPermissionRequired": {
+    "message": "Grant remote server access in extension settings"
+  },
+  "wsErrHealthFailed": {
+    "message": "Server health check failed (HTTP $1)"
+  },
+  "wsErrAuthRequired": {
+    "message": "Server access secret is enabled. Enter the session secret in the extension popup or settings."
+  },
+  "wsErrAuthInvalid": {
+    "message": "Invalid or rotated access secret. Please enter it again."
+  },
+  "wsErrTicketFailed": {
+    "message": "Failed to request WebSocket ticket (HTTP $1)"
+  },
+  "wsErrTicketMissing": {
+    "message": "Server did not return a valid WebSocket ticket"
+  },
+  "wsErrDisconnectedReconnecting": {
+    "message": "Live connection to Fy1OTP dropped. Reconnecting…"
+  },
+  "wsErrConnectFailed": {
+    "message": "Could not connect to server ($1)"
+  },
+  "wsErrGenericConnect": {
+    "message": "Unable to reach Fy1OTP server"
+  },
+  "bgErrNoActiveTab": {
+    "message": "Could not find the active tab"
+  },
+  "bgErrNoFieldInTab": {
+    "message": "No verification code input found on this page (or this page restricts extensions)"
+  },
+  "testConnNeedPermission": {
+    "message": "Network access for this remote URL is not granted yet. Click to grant and test again."
+  },
+  "testConnHttpFailed": {
+    "message": "Connection failed (HTTP $1)"
+  },
+  "testConnNeedSecret": {
+    "message": "Server is online, but access secret protection is enabled. Enter the secret and try again."
+  },
+  "testConnBadSecret": {
+    "message": "Incorrect access secret; authentication rejected"
+  },
+  "testConnTicketError": {
+    "message": "Ticket endpoint error (HTTP $1)"
+  },
+  "testConnWsFailed": {
+    "message": "HTTP succeeded, but the live WebSocket handshake failed. Check that your reverse proxy forwards Upgrade headers."
+  },
+  "testConnOkAuth": {
+    "message": "Connected (Fy1OTP $1 · Secret & live channel verified)"
+  },
+  "testConnOkOpen": {
+    "message": "Connected (Fy1OTP $1 · Live push active)"
+  },
+  "testConnNetworkErr": {
+    "message": "Cannot reach $1: $2"
+  },
+  "testConnGenericErr": {
+    "message": "Network error"
+  },
+  "popupReconnect": {
+    "message": "Reconnect"
+  },
+  "popupOpenDashboard": {
+    "message": "Open dashboard"
+  },
+  "popupOpenOptions": {
+    "message": "Extension settings"
+  },
+  "popupAuthTitle": {
+    "message": "Server access secret enabled"
+  },
+  "popupAuthPlaceholder": {
+    "message": "Enter session access secret"
+  },
+  "popupUnlock": {
+    "message": "Unlock"
+  },
+  "popupAuthHint": {
+    "message": "Stored in browser session memory only and cleared when the browser closes."
+  },
+  "popupModeAria": {
+    "message": "Autofill mode"
+  },
+  "popupModeDropdown": {
+    "message": "Dropdown"
+  },
+  "popupModeAuto": {
+    "message": "Auto-fill"
+  },
+  "popupPauseSite": {
+    "message": "Pause site"
+  },
+  "popupResumeSite": {
+    "message": "Resume site"
+  },
+  "popupActiveCount": {
+    "message": "Active codes ($1)"
+  },
+  "popupEmptyConnectedTitle": {
+    "message": "No active codes"
+  },
+  "popupEmptyConnectedDesc": {
+    "message": "SMS and email verification codes will appear here in real time"
+  },
+  "popupEmptyAuthTitle": {
+    "message": "Enter session secret to unlock"
+  },
+  "popupEmptyAuthDesc": {
+    "message": "Live push will resume automatically once unlocked"
+  },
+  "popupEmptyOfflineTitle": {
+    "message": "Waiting for Fy1OTP server"
+  },
+  "popupEmptyOfflineDesc": {
+    "message": "Server URL: $1"
+  },
+  "popupCopiedToast": {
+    "message": "Copied $1"
+  },
+  "popupFillPage": {
+    "message": "Fill page"
+  },
+  "popupNoInputToast": {
+    "message": "No verification code input found on this page"
+  },
+  "popupNeedSecretToast": {
+    "message": "Access secret required — unlock first"
+  },
+  "popupMarkReadFailToast": {
+    "message": "Failed to mark as read. Check server connection."
+  },
+  "popupMarkAllDoneToast": {
+    "message": "Marked $1 code(s) as read"
+  },
+  "popupMarkAllPartialToast": {
+    "message": "Marked $1 code(s), $2 failed"
+  },
+  "popupMarkAllFailToast": {
+    "message": "Failed to mark all as read. Check server connection."
+  },
+  "popupEnterSecretToast": {
+    "message": "Please enter the access secret"
+  },
+  "popupConnectingSecretToast": {
+    "message": "Connecting with session secret…"
+  },
+  "popupReconnectingToast": {
+    "message": "Reconnecting…"
+  },
+  "overlayCloseToastAria": {
+    "message": "Dismiss notification"
+  },
+  "overlayTriggerAria": {
+    "message": "Open Fy1OTP code dropdown"
+  },
+  "overlayTriggerUnreadTitle": {
+    "message": "Fy1OTP Codes ($1 ready)"
+  },
+  "overlayTriggerOnlineTitle": {
+    "message": "Fy1OTP Codes (Connected)"
+  },
+  "overlayTriggerWarnTitle": {
+    "message": "Fy1OTP Codes (Connecting or action needed)"
+  },
+  "overlayTriggerOfflineTitle": {
+    "message": "Fy1OTP Codes (Disconnected)"
+  },
+  "overlayDropdownAria": {
+    "message": "Fy1OTP verification codes"
+  },
+  "overlayMarkReadItemAria": {
+    "message": "Mark $1 code as read"
+  },
+  "overlayEmptyAuthTitle": {
+    "message": "Session secret required"
+  },
+  "overlayEmptyAuthSub": {
+    "message": "Access secret protection is enabled. Click Settings below or open the extension popup to unlock."
+  },
+  "overlayEmptyPermTitle": {
+    "message": "Remote host not authorized"
+  },
+  "overlayEmptyPermSub": {
+    "message": "Click Settings below to grant network access for this server."
+  },
+  "overlayEmptyOfflineTitle": {
+    "message": "Not connected to Fy1OTP"
+  },
+  "overlayEmptyOfflineSub": {
+    "message": "Make sure the Fy1OTP desktop app or server is running (default 127.0.0.1:18492)."
+  },
+  "overlayEmptyConnectedTitle": {
+    "message": "No new codes"
+  },
+  "overlayEmptyConnectedSub": {
+    "message": "SMS and email verification codes will appear here in real time. Click any code to fill."
+  },
+  "overlayFooterConnected": {
+    "message": "Fy1OTP · Connected"
+  },
+  "overlayFooterConnecting": {
+    "message": "Fy1OTP · Connecting…"
+  },
+  "overlayFooterAuth": {
+    "message": "Fy1OTP · Secret required"
+  },
+  "overlayFooterOffline": {
+    "message": "Fy1OTP · Disconnected"
+  },
+  "overlayMarkAllReadTitle": {
+    "message": "Mark all visible codes as read"
+  },
+  "overlayOpenSettingsAria": {
+    "message": "Open Fy1OTP extension settings"
+  },
+  "overlayOpenSettingsTitle": {
+    "message": "Open settings"
+  },
+  "contentNeedSecretToast": {
+    "message": "Access secret required. Unlock in the extension popup."
+  },
+  "contentMarkReadFailToast": {
+    "message": "Failed to mark as read. Check connection to Fy1OTP."
+  },
+  "contentMarkAllFailToast": {
+    "message": "Failed to mark all as read. Check connection to Fy1OTP."
+  },
+  "contentAlreadyUsedToast": {
+    "message": "This code was already used on another page. You can still copy it from the extension popup."
+  },
+  "contentExpiredToast": {
+    "message": "This verification code has expired"
+  },
+  "contentClaimFailToast": {
+    "message": "Failed to claim code. Check connection to Fy1OTP."
+  },
+  "contentWriteRejectedToast": {
+    "message": "Claimed $1 code, but this input rejected automatic entry. Paste manually."
+  },
+  "contentInputChangedToast": {
+    "message": "Claimed $1 code, but the input changed. Paste manually."
+  },
+  "contentCopyCodeAction": {
+    "message": "Copy code"
+  },
+  "contentFilledToast": {
+    "message": "Filled $1 code"
+  },
+  "contentAutoFilledToast": {
+    "message": "Auto-filled $1 code"
+  },
+  "contentAutoFilledSubmittedToast": {
+    "message": "Auto-filled and submitted $1 code"
+  },
+  "contentNoTargetToast": {
+    "message": "No usable verification code input found on this page"
+  },
+  "contentLengthMismatchToast": {
+    "message": "Input length does not match code length. Copy it from the extension popup instead."
+  },
+  "contentFillIncompleteErr": {
+    "message": "Fill did not complete; see the page notice"
+  },
+  "contentNoActiveCodeToast": {
+    "message": "No new verification codes available right now"
+  },
+  "contentClickInputFirstToast": {
+    "message": "No verification code input found (click the input box first and try again)"
+  },
+  "optPageTitle": {
+    "message": "Fy1OTP Extension Settings"
+  },
+  "optHeaderTitle": {
+    "message": "Fy1OTP Extension Settings"
+  },
+  "optHeaderSubtitle": {
+    "message": "Connect to your local desktop app or LAN / Tailscale server and configure autofill rules. All changes save automatically."
+  },
+  "optLangAria": {
+    "message": "Display language"
+  },
+  "optLangAuto": {
+    "message": "Follow browser"
+  },
+  "optSectionConn": {
+    "message": "Server Connection"
+  },
+  "optServerUrlLabel": {
+    "message": "Fy1OTP Server URL"
+  },
+  "optScanLan": {
+    "message": "Scan LAN"
+  },
+  "optStopScan": {
+    "message": "Stop scan"
+  },
+  "optServerUrlHint": {
+    "message": "Defaults to your local desktop app (127.0.0.1:18492). Remote domains require https:// and network access permission."
+  },
+  "optLanPrefixPlaceholder": {
+    "message": "Optional: private subnet prefix (e.g. 192.168.10)"
+  },
+  "optScanSubnet": {
+    "message": "Scan subnet"
+  },
+  "optSecretLabel": {
+    "message": "Session Access Secret (only if enabled on the server)"
+  },
+  "optSecretPlaceholderEmpty": {
+    "message": "Leave blank if protection is off"
+  },
+  "optSecretPlaceholderSaved": {
+    "message": "Saved for this browser session (leave blank to keep)"
+  },
+  "optClearSecret": {
+    "message": "Clear secret"
+  },
+  "optSecretHintEmpty": {
+    "message": "Kept in browser session memory only and never written to disk; automatically cleared when switching server URL."
+  },
+  "optSecretHintSaved": {
+    "message": "Session secret is loaded in memory only and automatically cleared when switching server URL."
+  },
+  "optTestConn": {
+    "message": "Test connection"
+  },
+  "optTestingConn": {
+    "message": "Testing connection and live channel…"
+  },
+  "optTestConnFailed": {
+    "message": "Connection test failed. Please try again."
+  },
+  "optSectionFillMode": {
+    "message": "Autofill Behavior"
+  },
+  "optModeDropdownTitle": {
+    "message": "Dropdown confirm (Recommended)"
+  },
+  "optModeDropdownDesc": {
+    "message": "Shows a code list when focusing a verification input; click or press Enter to fill."
+  },
+  "optModeAutoTitle": {
+    "message": "Zero-confirm auto-fill"
+  },
+  "optModeAutoDesc": {
+    "message": "Auto-fills only on the active top-level page when a single trusted matching code exists; otherwise falls back to the dropdown."
+  },
+  "optSpamTitle": {
+    "message": "Allow spam-folder codes in auto-fill (Off by default · Confirmation required)"
+  },
+  "optSpamHintAuto": {
+    "message": "When enabled, spam-folder email codes matching the current site domain will also auto-fill in zero-confirm mode. When off, they are labeled \"Spam\" in the dropdown and popup for manual selection only."
+  },
+  "optSpamHintDropdown": {
+    "message": "Currently in Dropdown confirm mode; this option takes effect when switched to Zero-confirm auto-fill. Spam-labeled codes remain manually selectable in the dropdown."
+  },
+  "optAutoSubmitTitle": {
+    "message": "Try auto-submit after auto-fill (Off by default)"
+  },
+  "optAutoSubmitDesc": {
+    "message": "Clicks the submit button only on non-GET forms when other required fields are filled, a single clear confirm button exists, and the page has not already submitted."
+  },
+  "optSectionTriggerPos": {
+    "message": "Input Icon Position"
+  },
+  "optTriggerAutoTitle": {
+    "message": "Auto-avoid (Default)"
+  },
+  "optTriggerAutoDesc": {
+    "message": "Shifts left if another extension or site icon is already on the right side of the input, or docks outside if space is tight."
+  },
+  "optTriggerRightTitle": {
+    "message": "Always outside right"
+  },
+  "optTriggerRightDesc": {
+    "message": "Always docks just outside the right edge of the input without taking interior space."
+  },
+  "optTriggerLeftTitle": {
+    "message": "Always outside left"
+  },
+  "optTriggerLeftDesc": {
+    "message": "Always docks outside the left edge to avoid right-side buttons or other extensions completely."
+  },
+  "optAutoCopyTitle": {
+    "message": "Auto-copy new codes to clipboard (Off by default)"
+  },
+  "optAutoCopyDesc": {
+    "message": "Automatically copies real incoming verification codes to your clipboard so you can paste with Ctrl+V on custom inputs, or use the right-click menu (\"Fill latest Fy1OTP code\") or Alt+Shift+O."
+  },
+  "optSectionSiteRules": {
+    "message": "Site Exceptions"
+  },
+  "optDisabledHostsLabel": {
+    "message": "Paused sites (one domain per line)"
+  },
+  "optDisabledHostsPlaceholder": {
+    "message": "Example:\nbank.example.com"
+  },
+  "optDisabledHostsHint": {
+    "message": "Completely hides the inline icon and disables autofill on these domains and their subdomains."
+  },
+  "optTrustedOriginsLabel": {
+    "message": "Allow any new code to auto-fill (one origin per line)"
+  },
+  "optTrustedOriginsPlaceholder": {
+    "message": "Example:\nhttps://sso.example.edu"
+  },
+  "optTrustedOriginsHint": {
+    "message": "For sites whose SMS omits a website domain (such as campus SSO). Applies only when a single new code arrives within 60 seconds."
+  },
+  "optSpamDialogTitle": {
+    "message": "Enable auto-fill for spam-folder codes?"
+  },
+  "optSpamDialogBody": {
+    "message": "Messages in Spam have not passed inbox trust checks and may contain spoofed senders or misclassified mail. Once enabled, spam-folder codes matching the current site domain will auto-fill automatically in zero-confirm mode (including auto-submit if enabled)."
+  },
+  "optSpamDialogConfirm": {
+    "message": "Confirm & enable"
+  },
+  "optLanDialogTitle": {
+    "message": "Enable LAN subnet scan from extension?"
+  },
+  "optLanDialogBody": {
+    "message": "No local Fy1OTP app or previously authorized LAN host was found. Scanning private LAN subnets (e.g. 192.168.1.x) directly from the extension requires broad HTTP host permission; due to browser permission rules, this permission cannot be auto-revoked and must be managed in the extension details page. Fy1OTP only sends credential-free health checks to private LAN IPs."
+  },
+  "optLanDialogConfirm": {
+    "message": "Grant & scan subnet"
+  },
+  "optErrOriginScheme": {
+    "message": "Invalid site origin \"$1\": must start with http:// or https://"
+  },
+  "optErrOriginFormat": {
+    "message": "Invalid site origin \"$1\": enter a full origin (e.g. https://sso.example.edu)"
+  },
+  "optErrRemoteNeedGrant": {
+    "message": "Connecting to remote server $1 requires network access permission"
+  },
+  "optErrRemoteCheckFailed": {
+    "message": "Could not check network permission for $1. Click the button to retry."
+  },
+  "optErrRemoteDenied": {
+    "message": "Network access permission for $1 was not granted"
+  },
+  "optErrRemoteClickToGrant": {
+    "message": "Click the button to grant network access for $1"
+  },
+  "optErrSwComm": {
+    "message": "Failed to communicate with extension background. Please try again."
+  },
+  "optErrAutoSave": {
+    "message": "Auto-save failed"
+  },
+  "optErrClearSecret": {
+    "message": "Failed to clear session secret"
+  },
+  "optErrClearSecretRetry": {
+    "message": "Failed to clear session secret. Please try again."
+  },
+  "optErrLanGrantBanner": {
+    "message": "Connecting to LAN server $1 requires host network permission"
+  },
+  "lanPillLocal": {
+    "message": "Local"
+  },
+  "lanPillLan": {
+    "message": "LAN"
+  },
+  "lanPillAuth": {
+    "message": "Secret"
+  },
+  "lanPillNoAuth": {
+    "message": "Open"
+  },
+  "lanStatusCanceled": {
+    "message": "Scan stopped."
+  },
+  "lanStatusInvalidPrefix": {
+    "message": "Invalid subnet format. Only RFC1918 private prefixes are allowed (e.g. 192.168.10, 10.0.0, 172.16.1)."
+  },
+  "lanStatusBroadDenied": {
+    "message": "Broad HTTP permission was not granted; subnet scan canceled. You can still enter a LAN server URL manually for single-host access."
+  },
+  "lanStatusCheckingLocal": {
+    "message": "Checking local app and LAN discovery…"
+  },
+  "lanStatusFoundMultiple": {
+    "message": "Found $1 Fy1OTP servers. Click one to select:"
+  },
+  "lanStatusNoneLocal": {
+    "message": "No online server found locally or on authorized hosts. Grant subnet permission to scan LAN or enter a URL manually."
+  },
+  "lanStatusInvalidPrefixShort": {
+    "message": "Invalid subnet format. Only private LAN prefixes are supported (e.g. 192.168.1 or 10.0.0)."
+  },
+  "lanStatusScanningInit": {
+    "message": "Scanning LAN $1.x:$2…"
+  },
+  "lanStatusScanningProgress": {
+    "message": "Scanning $1.x:$2 ($3/$4)…"
+  },
+  "lanStatusScanningProgressFound": {
+    "message": "Scanning $1.x:$2 ($3/$4 · $5 found)…"
+  },
+  "lanStatusFoundMultipleLan": {
+    "message": "Found $1 LAN Fy1OTP servers. Click one to select:"
+  },
+  "lanStatusNotFound": {
+    "message": "Scanned $1 (port $2) and found no LAN-enabled Fy1OTP server. Enter another private subnet below or type the URL directly."
+  },
+  "lanStatusAutoSelected": {
+    "message": "Auto-selected $1 ($2)"
+  },
+  "lanStatusSelected": {
+    "message": "Selected $1 ($2)"
+  },
+  "lanStatusAutoFilledGrant": {
+    "message": "Auto-filled $1 ($2). Click the button below to grant host permission and connect."
+  },
+  "lanStatusFilledGrant": {
+    "message": "Filled $1 ($2). Click the button below to grant host permission and connect."
+  }
+}

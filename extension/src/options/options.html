@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Fy1OTP 扩展设置</title>
+    <title data-i18n="optPageTitle">Fy1OTP Extension Settings</title>
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
@@ -12,61 +12,68 @@
         <div class="header-main">
           <img src="icons/icon128.png" alt="" width="36" height="36" class="logo" />
           <div>
-            <h1>Fy1OTP 浏览器扩展设置</h1>
-            <p class="subtitle">连接本机桌面端或局域网 / Tailscale 私有化服务, 配置下拉与自动填入策略, 所有修改自动保存.</p>
+            <h1 data-i18n="optHeaderTitle">Fy1OTP Extension Settings</h1>
+            <p class="subtitle" data-i18n="optHeaderSubtitle">Connect to your local desktop app or LAN / Tailscale server and configure autofill rules. All changes save automatically.</p>
           </div>
+        </div>
+        <div class="lang-control">
+          <select id="language-select" class="lang-select" data-i18n-aria-label="optLangAria" aria-label="Display language">
+            <option value="auto" data-i18n="optLangAuto">Follow browser</option>
+            <option value="zh_CN" lang="zh-CN">简体中文</option>
+            <option value="en" lang="en">English</option>
+          </select>
         </div>
       </header>
 
       <form id="settings-form" class="card" novalidate>
-        <h2>服务连接</h2>
+        <h2 data-i18n="optSectionConn">Server Connection</h2>
         <div class="field">
-          <label for="server-url">Fy1OTP 服务地址</label>
+          <label for="server-url" data-i18n="optServerUrlLabel">Fy1OTP Server URL</label>
           <div class="url-row">
             <input id="server-url" type="url" placeholder="http://127.0.0.1:18492" translate="no" />
-            <button id="btn-scan-lan" type="button" class="btn">扫描局域网</button>
+            <button id="btn-scan-lan" type="button" class="btn" data-i18n="optScanLan">Scan LAN</button>
           </div>
-          <span class="hint">默认连接本机桌面端 (127.0.0.1:18492). 若填写远程域名, 必须使用 https:// 加密连接并授予访问权限.</span>
+          <span class="hint" data-i18n="optServerUrlHint">Defaults to your local desktop app (127.0.0.1:18492). Remote domains require https:// and network access permission.</span>
           <div id="lan-discovery-box" class="lan-box" hidden>
             <div id="lan-scan-status" class="lan-status" role="status" aria-live="polite"></div>
             <div id="lan-candidates" class="lan-candidates" hidden></div>
             <div id="lan-custom-row" class="lan-custom-row" hidden>
-              <input id="lan-custom-prefix" type="text" placeholder="可选: 指定私网段前缀 (如 192.168.10)" translate="no" />
-              <button id="btn-scan-subnet" type="button" class="btn">扫描网段</button>
+              <input id="lan-custom-prefix" type="text" data-i18n-placeholder="optLanPrefixPlaceholder" placeholder="Optional: private subnet prefix (e.g. 192.168.10)" translate="no" />
+              <button id="btn-scan-subnet" type="button" class="btn" data-i18n="optScanSubnet">Scan subnet</button>
             </div>
           </div>
         </div>
 
         <div class="field">
-          <label for="session-secret">会话访问密钥 (仅服务端开启密钥保护时需要)</label>
+          <label for="session-secret" data-i18n="optSecretLabel">Session Access Secret (only if enabled on the server)</label>
           <div class="secret-row">
-            <input id="session-secret" type="password" placeholder="未开启保护请留空" autocomplete="off" />
-            <button id="btn-clear-secret" type="button" class="btn">清除会话密钥</button>
+            <input id="session-secret" type="password" data-i18n-placeholder="optSecretPlaceholderEmpty" placeholder="Leave blank if protection is off" autocomplete="off" />
+            <button id="btn-clear-secret" type="button" class="btn" data-i18n="optClearSecret">Clear secret</button>
           </div>
-          <span id="secret-status" class="hint">仅保存在当前浏览器会话内存中, 不落盘; 更换服务地址时自动清空旧密钥.</span>
+          <span id="secret-status" class="hint" data-i18n="optSecretHintEmpty">Kept in browser session memory only and never written to disk; automatically cleared when switching server URL.</span>
         </div>
 
         <div class="action-row">
-          <button id="btn-test" type="button" class="btn">测试连接</button>
+          <button id="btn-test" type="button" class="btn" data-i18n="optTestConn">Test connection</button>
           <span id="test-result" class="test-result" role="status" aria-live="polite"></span>
         </div>
 
         <hr class="divider" />
 
-        <h2>验证码填入方式</h2>
-        <div class="mode-grid" role="radiogroup" aria-label="验证码填入方式">
+        <h2 data-i18n="optSectionFillMode">Autofill Behavior</h2>
+        <div class="mode-grid" role="radiogroup" data-i18n-aria-label="optSectionFillMode" aria-label="Autofill Behavior">
           <label class="mode-card">
             <input type="radio" name="autofillMode" value="dropdown" checked />
             <div class="mode-copy">
-              <strong>下拉确认填入 (推荐)</strong>
-              <span>聚焦验证码框时显示脱敏下拉列表, 点击或回车后再领取并填入.</span>
+              <strong data-i18n="optModeDropdownTitle">Dropdown confirm (Recommended)</strong>
+              <span data-i18n="optModeDropdownDesc">Shows a code list when focusing a verification input; click or press Enter to fill.</span>
             </div>
           </label>
           <label class="mode-card">
             <input type="radio" name="autofillMode" value="auto" />
             <div class="mode-copy">
-              <strong>零确认自动填入</strong>
-              <span>仅在顶层活动页且存在唯一高可信匹配码时自动填入; 其余场景自动降级为下拉选择.</span>
+              <strong data-i18n="optModeAutoTitle">Zero-confirm auto-fill</strong>
+              <span data-i18n="optModeAutoDesc">Auto-fills only on the active top-level page when a single trusted matching code exists; otherwise falls back to the dropdown.</span>
             </div>
           </label>
         </div>
@@ -75,8 +82,8 @@
           <label class="checkbox-row">
             <input id="allow-spam-autofill" type="checkbox" />
             <span>
-              <strong>允许垃圾箱验证码自动填入 (默认关闭 · 开启需二次确认)</strong>
-              <small id="spam-autofill-hint">开启后, 在「零确认自动填入」模式下, 命中当前网站域名的垃圾邮件验证码也会自动填入; 关闭时仅在下拉列表和扩展弹窗中标出「垃圾箱」供手动选用.</small>
+              <strong data-i18n="optSpamTitle">Allow spam-folder codes in auto-fill (Off by default · Confirmation required)</strong>
+              <small id="spam-autofill-hint" data-i18n="optSpamHintAuto">When enabled, spam-folder email codes matching the current site domain will also auto-fill in zero-confirm mode. When off, they are labeled "Spam" in the dropdown and popup for manual selection only.</small>
             </span>
           </label>
         </div>
@@ -85,35 +92,35 @@
           <label class="checkbox-row">
             <input id="auto-submit" type="checkbox" />
             <span>
-              <strong>自动填入后尝试自动提交 (默认关闭)</strong>
-              <small>仅在表单非 GET 提交、其他必填项已完成、存在唯一明确确认按钮且页面未自行提交时触发点击.</small>
+              <strong data-i18n="optAutoSubmitTitle">Try auto-submit after auto-fill (Off by default)</strong>
+              <small data-i18n="optAutoSubmitDesc">Clicks the submit button only on non-GET forms when other required fields are filled, a single clear confirm button exists, and the page has not already submitted.</small>
             </span>
           </label>
         </div>
 
         <hr class="divider" />
 
-        <h2>输入框图标位置</h2>
-        <div class="mode-grid three-col" role="radiogroup" aria-label="输入框图标位置">
+        <h2 data-i18n="optSectionTriggerPos">Input Icon Position</h2>
+        <div class="mode-grid three-col" role="radiogroup" data-i18n-aria-label="optSectionTriggerPos" aria-label="Input Icon Position">
           <label class="mode-card">
             <input type="radio" name="triggerPosition" value="auto" checked />
             <div class="mode-copy">
-              <strong>自动避让 (默认)</strong>
-              <span>如果输入框右侧已经有别的扩展或网站图标, 会自动往左让开; 实在放不下就停靠在输入框外侧.</span>
+              <strong data-i18n="optTriggerAutoTitle">Auto-avoid (Default)</strong>
+              <span data-i18n="optTriggerAutoDesc">Shifts left if another extension or site icon is already on the right side of the input, or docks outside if space is tight.</span>
             </div>
           </label>
           <label class="mode-card">
             <input type="radio" name="triggerPosition" value="outside_right" />
             <div class="mode-copy">
-              <strong>始终右外侧</strong>
-              <span>始终停靠在输入框外部右侧, 不占用输入框内部空间.</span>
+              <strong data-i18n="optTriggerRightTitle">Always outside right</strong>
+              <span data-i18n="optTriggerRightDesc">Always docks just outside the right edge of the input without taking interior space.</span>
             </div>
           </label>
           <label class="mode-card">
             <input type="radio" name="triggerPosition" value="outside_left" />
             <div class="mode-copy">
-              <strong>始终左外侧</strong>
-              <span>始终停靠在输入框外部左侧, 彻底避开右侧密码管理扩展与显隐按钮.</span>
+              <strong data-i18n="optTriggerLeftTitle">Always outside left</strong>
+              <span data-i18n="optTriggerLeftDesc">Always docks outside the left edge to avoid right-side buttons or other extensions completely.</span>
             </div>
           </label>
         </div>
@@ -122,25 +129,25 @@
           <label class="checkbox-row">
             <input id="auto-copy-new-otp" type="checkbox" />
             <span>
-              <strong>收到新验证码时自动复制到剪贴板 (默认关闭)</strong>
-              <small>后台收到新的真实验证码时自动写入系统剪贴板; 遇到特殊自绘输入框可直接 Ctrl+V 粘贴, 也可右键选择「填入最新 Fy1OTP 验证码」或按 Alt+Shift+O.</small>
+              <strong data-i18n="optAutoCopyTitle">Auto-copy new codes to clipboard (Off by default)</strong>
+              <small data-i18n="optAutoCopyDesc">Automatically copies real incoming verification codes to your clipboard so you can paste with Ctrl+V on custom inputs, or use the right-click menu ("Fill latest Fy1OTP code") or Alt+Shift+O.</small>
             </span>
           </label>
         </div>
 
         <hr class="divider" />
 
-        <h2>站点例外规则</h2>
+        <h2 data-i18n="optSectionSiteRules">Site Exceptions</h2>
         <div class="two-col">
           <div class="field">
-            <label for="disabled-hosts">暂停弹出的网站 (每行一个域名)</label>
-            <textarea id="disabled-hosts" rows="4" placeholder="例如:&#10;bank.example.com" translate="no"></textarea>
-            <span class="hint">命中该域名或其子域名时, 扩展完全隐藏下拉框且不会自动填入.</span>
+            <label for="disabled-hosts" data-i18n="optDisabledHostsLabel">Paused sites (one domain per line)</label>
+            <textarea id="disabled-hosts" rows="4" data-i18n-placeholder="optDisabledHostsPlaceholder" placeholder="Example:&#10;bank.example.com" translate="no"></textarea>
+            <span class="hint" data-i18n="optDisabledHostsHint">Completely hides the inline icon and disables autofill on these domains and their subdomains.</span>
           </div>
           <div class="field">
-            <label for="trusted-origins">允许任意新码自动填入 (每行一个源)</label>
-            <textarea id="trusted-origins" rows="4" placeholder="例如:&#10;https://sso.whpu.edu.cn" translate="no"></textarea>
-            <span class="hint">仅针对短信不含网站域名的特殊站点 (如高校统一认证), 且仅在 60 秒内只有唯一一条新验证码时生效.</span>
+            <label for="trusted-origins" data-i18n="optTrustedOriginsLabel">Allow any new code to auto-fill (one origin per line)</label>
+            <textarea id="trusted-origins" rows="4" data-i18n-placeholder="optTrustedOriginsPlaceholder" placeholder="Example:&#10;https://sso.example.edu" translate="no"></textarea>
+            <span class="hint" data-i18n="optTrustedOriginsHint">For sites whose SMS omits a website domain (such as campus SSO). Applies only when a single new code arrives within 60 seconds.</span>
           </div>
         </div>
 
@@ -155,13 +162,13 @@
       aria-describedby="spam-dialog-desc"
     >
       <div class="dialog-panel">
-        <h3 id="spam-dialog-title" class="dialog-title">确认开启垃圾箱验证码自动填入?</h3>
-        <p id="spam-dialog-desc" class="dialog-body">
-          垃圾邮件文件夹中的邮件未经收件箱信任过滤, 可能包含仿冒发件人或误判内容. 开启后, 在「零确认自动填入」模式下, 命中当前网站域名的垃圾箱验证码将直接自动填入输入框 (若同时开启自动提交也会一并生效).
+        <h3 id="spam-dialog-title" class="dialog-title" data-i18n="optSpamDialogTitle">Enable auto-fill for spam-folder codes?</h3>
+        <p id="spam-dialog-desc" class="dialog-body" data-i18n="optSpamDialogBody">
+          Messages in Spam have not passed inbox trust checks and may contain spoofed senders or misclassified mail. Once enabled, spam-folder codes matching the current site domain will auto-fill automatically in zero-confirm mode (including auto-submit if enabled).
         </p>
         <div class="dialog-actions">
-          <button id="btn-spam-cancel" type="button" class="btn">取消</button>
-          <button id="btn-spam-confirm" type="button" class="btn btn-warn">确认开启</button>
+          <button id="btn-spam-cancel" type="button" class="btn" data-i18n="commonCancel">Cancel</button>
+          <button id="btn-spam-confirm" type="button" class="btn btn-warn" data-i18n="optSpamDialogConfirm">Confirm &amp; enable</button>
         </div>
       </div>
     </dialog>
@@ -173,13 +180,13 @@
       aria-describedby="lan-dialog-desc"
     >
       <div class="dialog-panel">
-        <h3 id="lan-dialog-title" class="dialog-title">开启纯扩展局域网网段扫描?</h3>
-        <p id="lan-dialog-desc" class="dialog-body">
-          当前未检测到本机运行中的 Fy1OTP 服务或已授权局域网主机. 若要直接从扩展扫描局域网私网段 (如 192.168.1.x), 需向浏览器授予通用 HTTP 访问权限; 受 Chrome 机制限制, 该权限授予后无法由扩展自动回收 (仅可在扩展详情页手动调整). Fy1OTP 仅向私网地址发送无密钥健康检查.
+        <h3 id="lan-dialog-title" class="dialog-title" data-i18n="optLanDialogTitle">Enable LAN subnet scan from extension?</h3>
+        <p id="lan-dialog-desc" class="dialog-body" data-i18n="optLanDialogBody">
+          No local Fy1OTP app or previously authorized LAN host was found. Scanning private LAN subnets (e.g. 192.168.1.x) directly from the extension requires broad HTTP host permission; due to browser permission rules, this permission cannot be auto-revoked and must be managed in the extension details page. Fy1OTP only sends credential-free health checks to private LAN IPs.
         </p>
         <div class="dialog-actions">
-          <button id="btn-lan-cancel" type="button" class="btn">取消</button>
-          <button id="btn-lan-confirm" type="button" class="btn btn-warn">授权并扫描网段</button>
+          <button id="btn-lan-cancel" type="button" class="btn" data-i18n="commonCancel">Cancel</button>
+          <button id="btn-lan-confirm" type="button" class="btn btn-warn" data-i18n="optLanDialogConfirm">Grant &amp; scan subnet</button>
         </div>
       </div>
     </dialog>

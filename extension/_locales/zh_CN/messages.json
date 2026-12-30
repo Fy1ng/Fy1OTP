@@ -1,0 +1,632 @@
+{
+  "extName": {
+    "message": "Fy1OTP - 实时验证码填充"
+  },
+  "extDescription": {
+    "message": "自动接收 Fy1OTP 发来的短信和邮箱验证码, 点一下就能填入网页输入框或复制."
+  },
+  "actionTitle": {
+    "message": "Fy1OTP 验证码"
+  },
+  "cmdFillDesc": {
+    "message": "在当前聚焦的验证码框打开下拉或填入匹配验证码"
+  },
+  "commonCancel": {
+    "message": "取消"
+  },
+  "commonWorking": {
+    "message": "处理中…"
+  },
+  "commonMarkAllRead": {
+    "message": "一键已读"
+  },
+  "commonMarkRead": {
+    "message": "标记已读"
+  },
+  "commonCopy": {
+    "message": "复制"
+  },
+  "commonGrantAndConnect": {
+    "message": "授予权限并连接"
+  },
+  "defaultIssuerGeneric": {
+    "message": "验证码"
+  },
+  "defaultIssuerSms": {
+    "message": "短信验证码"
+  },
+  "defaultIssuerEmail": {
+    "message": "邮箱验证码"
+  },
+  "channelSms": {
+    "message": "短信"
+  },
+  "channelSmsLong": {
+    "message": "手机短信"
+  },
+  "channelEmail": {
+    "message": "邮箱"
+  },
+  "badgeSpam": {
+    "message": "垃圾箱"
+  },
+  "badgeSimulated": {
+    "message": "模拟"
+  },
+  "badgeSiteMatch": {
+    "message": "匹配当前网站"
+  },
+  "badgeThisSite": {
+    "message": "当前网站"
+  },
+  "badgeBrandSimilar": {
+    "message": "品牌相近"
+  },
+  "connConnected": {
+    "message": "实时连接正常"
+  },
+  "connConnecting": {
+    "message": "正在连接…"
+  },
+  "connAuthRequired": {
+    "message": "需要访问密钥"
+  },
+  "connPermissionRequired": {
+    "message": "需授权远程地址"
+  },
+  "connDisconnected": {
+    "message": "未连接本地服务"
+  },
+  "connDisconnectedShort": {
+    "message": "未连接"
+  },
+  "errUrlEmpty": {
+    "message": "请输入 Fy1OTP 服务地址"
+  },
+  "errUrlInvalid": {
+    "message": "服务地址格式无效, 例如 http://127.0.0.1:18492"
+  },
+  "errUrlProtocol": {
+    "message": "仅支持 http:// 或 https:// 协议"
+  },
+  "errUrlCredentials": {
+    "message": "服务地址中不得包含明文账号密码"
+  },
+  "errUrlQueryHash": {
+    "message": "服务地址不需要查询参数或锚点"
+  },
+  "errUrlNoHost": {
+    "message": "服务地址缺少有效主机名"
+  },
+  "errUrlHttpsRequired": {
+    "message": "公网或远程域名必须使用 https:// 加密连接 (仅本机回环或局域网私网 IP 允许 http://)"
+  },
+  "ctxFillLatest": {
+    "message": "填入最新 Fy1OTP 验证码"
+  },
+  "wsErrPermissionRequired": {
+    "message": "请在扩展设置中授权访问远程服务地址"
+  },
+  "wsErrHealthFailed": {
+    "message": "服务健康检查失败 (HTTP $1)"
+  },
+  "wsErrAuthRequired": {
+    "message": "服务端已开启访问密钥保护, 请在扩展弹窗或设置页输入本次会话密钥"
+  },
+  "wsErrAuthInvalid": {
+    "message": "访问密钥无效或已轮换, 请重新输入"
+  },
+  "wsErrTicketFailed": {
+    "message": "获取 WebSocket 票据失败 (HTTP $1)"
+  },
+  "wsErrTicketMissing": {
+    "message": "服务端未返回有效的 WebSocket 票据"
+  },
+  "wsErrDisconnectedReconnecting": {
+    "message": "与 Fy1OTP 服务的实时连接已断开, 正在重连…"
+  },
+  "wsErrConnectFailed": {
+    "message": "未连接到服务 ($1)"
+  },
+  "wsErrGenericConnect": {
+    "message": "无法连接到 Fy1OTP 服务"
+  },
+  "bgErrNoActiveTab": {
+    "message": "未找到当前活动标签页"
+  },
+  "bgErrNoFieldInTab": {
+    "message": "当前页面未检测到可填入的验证码框 (或不支持扩展注入)"
+  },
+  "testConnNeedPermission": {
+    "message": "尚未授予该远程地址的网络访问权限, 请点击授权后再测试"
+  },
+  "testConnHttpFailed": {
+    "message": "连接失败 (HTTP $1)"
+  },
+  "testConnNeedSecret": {
+    "message": "服务在线, 但已开启访问密钥保护, 请填写访问密钥后重试"
+  },
+  "testConnBadSecret": {
+    "message": "访问密钥不正确, 鉴权被拒绝"
+  },
+  "testConnTicketError": {
+    "message": "票据接口异常 (HTTP $1)"
+  },
+  "testConnWsFailed": {
+    "message": "HTTP 连通但 WebSocket 实时通道握手失败, 请检查反向代理是否转发 Upgrade 头"
+  },
+  "testConnOkAuth": {
+    "message": "连接成功 (Fy1OTP $1 · 已通过密钥与实时通道验证)"
+  },
+  "testConnOkOpen": {
+    "message": "连接成功 (Fy1OTP $1 · 实时推送正常)"
+  },
+  "testConnNetworkErr": {
+    "message": "无法连接到 $1: $2"
+  },
+  "testConnGenericErr": {
+    "message": "网络错误"
+  },
+  "popupReconnect": {
+    "message": "重新连接"
+  },
+  "popupOpenDashboard": {
+    "message": "打开管理面板"
+  },
+  "popupOpenOptions": {
+    "message": "扩展设置"
+  },
+  "popupAuthTitle": {
+    "message": "服务端已开启访问密钥保护"
+  },
+  "popupAuthPlaceholder": {
+    "message": "输入本次会话访问密钥"
+  },
+  "popupUnlock": {
+    "message": "解锁"
+  },
+  "popupAuthHint": {
+    "message": "仅存于本次浏览器会话内存, 关闭浏览器后自动清除."
+  },
+  "popupModeAria": {
+    "message": "填充模式"
+  },
+  "popupModeDropdown": {
+    "message": "下拉确认"
+  },
+  "popupModeAuto": {
+    "message": "零确认"
+  },
+  "popupPauseSite": {
+    "message": "暂停本站"
+  },
+  "popupResumeSite": {
+    "message": "恢复本站"
+  },
+  "popupActiveCount": {
+    "message": "待用验证码 ($1)"
+  },
+  "popupEmptyConnectedTitle": {
+    "message": "暂无待用验证码"
+  },
+  "popupEmptyConnectedDesc": {
+    "message": "收到短信或邮箱验证码后会实时出现在此处"
+  },
+  "popupEmptyAuthTitle": {
+    "message": "请先输入会话密钥解锁"
+  },
+  "popupEmptyAuthDesc": {
+    "message": "解锁后将自动恢复实时推送"
+  },
+  "popupEmptyOfflineTitle": {
+    "message": "等待连接到 Fy1OTP 服务"
+  },
+  "popupEmptyOfflineDesc": {
+    "message": "当前地址: $1"
+  },
+  "popupCopiedToast": {
+    "message": "已复制 $1"
+  },
+  "popupFillPage": {
+    "message": "填入当前页"
+  },
+  "popupNoInputToast": {
+    "message": "当前页未检测到验证码输入框"
+  },
+  "popupNeedSecretToast": {
+    "message": "需要访问密钥, 请先解锁"
+  },
+  "popupMarkReadFailToast": {
+    "message": "标记已读失败, 请检查服务连接"
+  },
+  "popupMarkAllDoneToast": {
+    "message": "已将 $1 条验证码标为已读"
+  },
+  "popupMarkAllPartialToast": {
+    "message": "已标记 $1 条, 有 $2 条失败"
+  },
+  "popupMarkAllFailToast": {
+    "message": "批量标记已读失败, 请检查服务连接"
+  },
+  "popupEnterSecretToast": {
+    "message": "请输入访问密钥"
+  },
+  "popupConnectingSecretToast": {
+    "message": "正在使用会话密钥连接…"
+  },
+  "popupReconnectingToast": {
+    "message": "正在重新连接…"
+  },
+  "overlayCloseToastAria": {
+    "message": "关闭提示"
+  },
+  "overlayTriggerAria": {
+    "message": "打开 Fy1OTP 验证码下拉框"
+  },
+  "overlayTriggerUnreadTitle": {
+    "message": "Fy1OTP 验证码（$1 条待用）"
+  },
+  "overlayTriggerOnlineTitle": {
+    "message": "Fy1OTP 验证码（实时连接正常）"
+  },
+  "overlayTriggerWarnTitle": {
+    "message": "Fy1OTP 验证码（连接中或需授权）"
+  },
+  "overlayTriggerOfflineTitle": {
+    "message": "Fy1OTP 验证码（未连接）"
+  },
+  "overlayDropdownAria": {
+    "message": "Fy1OTP 验证码候选列表"
+  },
+  "overlayMarkReadItemAria": {
+    "message": "将 $1 验证码标记已读"
+  },
+  "overlayEmptyAuthTitle": {
+    "message": "需要输入会话访问密钥"
+  },
+  "overlayEmptyAuthSub": {
+    "message": "服务端已开启密钥保护, 请点击右下角设置图标或在扩展弹窗中输入密钥."
+  },
+  "overlayEmptyPermTitle": {
+    "message": "尚未授权远程服务地址"
+  },
+  "overlayEmptyPermSub": {
+    "message": "请点击右下角设置图标授予网络访问权限."
+  },
+  "overlayEmptyOfflineTitle": {
+    "message": "未连接到 Fy1OTP 服务"
+  },
+  "overlayEmptyOfflineSub": {
+    "message": "请确认桌面端或后台服务已启动 (默认 127.0.0.1:18492)."
+  },
+  "overlayEmptyConnectedTitle": {
+    "message": "暂无新验证码"
+  },
+  "overlayEmptyConnectedSub": {
+    "message": "收到短信或邮箱验证码后会实时出现在此处, 点击即可填入."
+  },
+  "overlayFooterConnected": {
+    "message": "Fy1OTP · 实时连接正常"
+  },
+  "overlayFooterConnecting": {
+    "message": "Fy1OTP · 正在连接…"
+  },
+  "overlayFooterAuth": {
+    "message": "Fy1OTP · 需要访问密钥"
+  },
+  "overlayFooterOffline": {
+    "message": "Fy1OTP · 未连接"
+  },
+  "overlayMarkAllReadTitle": {
+    "message": "将当前列表全部验证码标记为已读"
+  },
+  "overlayOpenSettingsAria": {
+    "message": "打开 Fy1OTP 扩展设置"
+  },
+  "overlayOpenSettingsTitle": {
+    "message": "打开设置"
+  },
+  "contentNeedSecretToast": {
+    "message": "需要访问密钥, 请在扩展弹窗中解锁"
+  },
+  "contentMarkReadFailToast": {
+    "message": "标记已读失败, 请检查与 Fy1OTP 的连接"
+  },
+  "contentMarkAllFailToast": {
+    "message": "批量标记已读失败, 请检查与 Fy1OTP 的连接"
+  },
+  "contentAlreadyUsedToast": {
+    "message": "该验证码已在其他页面使用, 可从扩展弹窗复制"
+  },
+  "contentExpiredToast": {
+    "message": "该验证码已过期"
+  },
+  "contentClaimFailToast": {
+    "message": "领取验证码失败, 请检查与 Fy1OTP 的连接"
+  },
+  "contentWriteRejectedToast": {
+    "message": "已领取 $1 验证码, 但当前输入框拒绝写入, 请手动粘贴"
+  },
+  "contentInputChangedToast": {
+    "message": "已领取 $1 验证码, 但页面输入状态已变化, 请手动粘贴"
+  },
+  "contentCopyCodeAction": {
+    "message": "复制验证码"
+  },
+  "contentFilledToast": {
+    "message": "已填入 $1 验证码"
+  },
+  "contentAutoFilledToast": {
+    "message": "已自动填入 $1 验证码"
+  },
+  "contentAutoFilledSubmittedToast": {
+    "message": "已自动填入并提交 $1 验证码"
+  },
+  "contentNoTargetToast": {
+    "message": "当前页面未检测到可用的验证码输入框"
+  },
+  "contentLengthMismatchToast": {
+    "message": "当前输入框格数与验证码长度不匹配, 请从扩展弹窗复制"
+  },
+  "contentFillIncompleteErr": {
+    "message": "填入未完成, 请查看页面提示"
+  },
+  "contentNoActiveCodeToast": {
+    "message": "当前暂无可用的新验证码"
+  },
+  "contentClickInputFirstToast": {
+    "message": "当前页面未找到可填入的验证码框 (请先点击输入框再试)"
+  },
+  "optPageTitle": {
+    "message": "Fy1OTP 扩展设置"
+  },
+  "optHeaderTitle": {
+    "message": "Fy1OTP 浏览器扩展设置"
+  },
+  "optHeaderSubtitle": {
+    "message": "连接本机或局域网 / Tailscale 服务, 配置下拉与自动填入策略, 修改即时保存."
+  },
+  "optLangAria": {
+    "message": "界面语言"
+  },
+  "optLangAuto": {
+    "message": "跟随浏览器"
+  },
+  "optSectionConn": {
+    "message": "服务连接"
+  },
+  "optServerUrlLabel": {
+    "message": "Fy1OTP 服务地址"
+  },
+  "optScanLan": {
+    "message": "扫描局域网"
+  },
+  "optStopScan": {
+    "message": "停止扫描"
+  },
+  "optServerUrlHint": {
+    "message": "默认连接本机桌面端 (127.0.0.1:18492). 若填写远程域名, 必须使用 https:// 加密连接并授予访问权限."
+  },
+  "optLanPrefixPlaceholder": {
+    "message": "可选: 指定私网段前缀 (如 192.168.10)"
+  },
+  "optScanSubnet": {
+    "message": "扫描网段"
+  },
+  "optSecretLabel": {
+    "message": "会话访问密钥 (仅服务端开启密钥保护时需要)"
+  },
+  "optSecretPlaceholderEmpty": {
+    "message": "未开启保护请留空"
+  },
+  "optSecretPlaceholderSaved": {
+    "message": "当前浏览器会话已保存密钥 (留空保持不变)"
+  },
+  "optClearSecret": {
+    "message": "清除会话密钥"
+  },
+  "optSecretHintEmpty": {
+    "message": "仅保存在当前浏览器会话内存中, 不落盘; 更换服务地址时自动清空旧密钥."
+  },
+  "optSecretHintSaved": {
+    "message": "当前会话已载入访问密钥 (仅内存保存, 更换服务地址时自动清空)."
+  },
+  "optTestConn": {
+    "message": "测试连接"
+  },
+  "optTestingConn": {
+    "message": "正在测试连接与实时通道…"
+  },
+  "optTestConnFailed": {
+    "message": "测试连接失败, 请稍后重试"
+  },
+  "optSectionFillMode": {
+    "message": "验证码填入方式"
+  },
+  "optModeDropdownTitle": {
+    "message": "下拉确认填入 (推荐)"
+  },
+  "optModeDropdownDesc": {
+    "message": "聚焦验证码框时显示候选下拉列表, 点击或按回车填入."
+  },
+  "optModeAutoTitle": {
+    "message": "零确认自动填入"
+  },
+  "optModeAutoDesc": {
+    "message": "仅在顶层活动页且存在唯一高可信匹配码时自动填入; 其余场景自动降级为下拉选择."
+  },
+  "optSpamTitle": {
+    "message": "允许垃圾箱验证码自动填入 (默认关闭 · 开启需二次确认)"
+  },
+  "optSpamHintAuto": {
+    "message": "开启后, 在「零确认自动填入」模式下, 命中当前网站域名的垃圾邮件验证码也会自动填入; 关闭时仅在下拉列表和扩展弹窗中标出「垃圾箱」供手动选用."
+  },
+  "optSpamHintDropdown": {
+    "message": "当前为「下拉确认填入」模式, 该开关在切换为「零确认自动填入」后生效; 下拉列表中始终可手动选用标有「垃圾箱」的验证码."
+  },
+  "optAutoSubmitTitle": {
+    "message": "自动填入后尝试自动提交 (默认关闭)"
+  },
+  "optAutoSubmitDesc": {
+    "message": "仅在表单非 GET 提交、其他必填项已完成、存在唯一明确确认按钮且页面未自行提交时触发点击."
+  },
+  "optSectionTriggerPos": {
+    "message": "输入框图标位置"
+  },
+  "optTriggerAutoTitle": {
+    "message": "自动避让 (默认)"
+  },
+  "optTriggerAutoDesc": {
+    "message": "如果输入框右侧已经有别的扩展或网站图标, 会自动往左让开; 实在放不下就停靠在输入框外侧."
+  },
+  "optTriggerRightTitle": {
+    "message": "始终右外侧"
+  },
+  "optTriggerRightDesc": {
+    "message": "始终停靠在输入框外部右侧, 不占用输入框内部空间."
+  },
+  "optTriggerLeftTitle": {
+    "message": "始终左外侧"
+  },
+  "optTriggerLeftDesc": {
+    "message": "始终停靠在输入框外部左侧, 彻底避开右侧按钮与其他扩展图标."
+  },
+  "optAutoCopyTitle": {
+    "message": "收到新验证码时自动复制到剪贴板 (默认关闭)"
+  },
+  "optAutoCopyDesc": {
+    "message": "后台收到新的真实验证码时自动写入系统剪贴板; 遇到特殊自绘输入框可直接 Ctrl+V 粘贴, 也可右键选择「填入最新 Fy1OTP 验证码」或按 Alt+Shift+O."
+  },
+  "optSectionSiteRules": {
+    "message": "站点例外规则"
+  },
+  "optDisabledHostsLabel": {
+    "message": "暂停弹出的网站 (每行一个域名)"
+  },
+  "optDisabledHostsPlaceholder": {
+    "message": "例如:\nbank.example.com"
+  },
+  "optDisabledHostsHint": {
+    "message": "命中该域名或其子域名时, 扩展完全隐藏下拉框且不会自动填入."
+  },
+  "optTrustedOriginsLabel": {
+    "message": "允许任意新码自动填入 (每行一个源)"
+  },
+  "optTrustedOriginsPlaceholder": {
+    "message": "例如:\nhttps://sso.whpu.edu.cn"
+  },
+  "optTrustedOriginsHint": {
+    "message": "仅针对短信不含网站域名的特殊站点 (如高校统一认证), 且仅在 60 秒内只有唯一一条新验证码时生效."
+  },
+  "optSpamDialogTitle": {
+    "message": "确认开启垃圾箱验证码自动填入?"
+  },
+  "optSpamDialogBody": {
+    "message": "垃圾邮件文件夹中的邮件未经收件箱信任过滤, 可能包含仿冒发件人或误判内容. 开启后, 在「零确认自动填入」模式下, 命中当前网站域名的垃圾箱验证码将直接自动填入输入框 (若同时开启自动提交也会一并生效)."
+  },
+  "optSpamDialogConfirm": {
+    "message": "确认开启"
+  },
+  "optLanDialogTitle": {
+    "message": "开启纯扩展局域网网段扫描?"
+  },
+  "optLanDialogBody": {
+    "message": "当前未检测到本机运行中的 Fy1OTP 服务或已授权局域网主机. 若要直接从扩展扫描局域网私网段 (如 192.168.1.x), 需向浏览器授予通用 HTTP 访问权限; 受浏览器权限机制限制, 该权限授予后无法由扩展自动回收 (仅可在扩展详情页手动调整). Fy1OTP 仅向私网地址发送无密钥健康检查."
+  },
+  "optLanDialogConfirm": {
+    "message": "授权并扫描网段"
+  },
+  "optErrOriginScheme": {
+    "message": "无效的站点源 \"$1\": 必须以 http:// 或 https:// 开头"
+  },
+  "optErrOriginFormat": {
+    "message": "无效的站点源 \"$1\": 请填写完整源 (例如 https://sso.whpu.edu.cn)"
+  },
+  "optErrRemoteNeedGrant": {
+    "message": "连接远程地址 $1 需要授予网络访问权限"
+  },
+  "optErrRemoteCheckFailed": {
+    "message": "无法检查 $1 的网络权限, 请点击按钮重试授权"
+  },
+  "optErrRemoteDenied": {
+    "message": "未获得访问 $1 的网络权限, 无法连接该远程服务"
+  },
+  "optErrRemoteClickToGrant": {
+    "message": "连接远程地址 $1 需要点击按钮授予网络访问权限"
+  },
+  "optErrSwComm": {
+    "message": "与扩展后台通信失败, 请重试"
+  },
+  "optErrAutoSave": {
+    "message": "自动保存失败"
+  },
+  "optErrClearSecret": {
+    "message": "清除会话密钥失败"
+  },
+  "optErrClearSecretRetry": {
+    "message": "清除会话密钥失败, 请重试"
+  },
+  "optErrLanGrantBanner": {
+    "message": "连接局域网服务 $1 需要授予单机网络访问权限"
+  },
+  "lanPillLocal": {
+    "message": "本机"
+  },
+  "lanPillLan": {
+    "message": "局域网"
+  },
+  "lanPillAuth": {
+    "message": "需密钥"
+  },
+  "lanPillNoAuth": {
+    "message": "免鉴权"
+  },
+  "lanStatusCanceled": {
+    "message": "已停止扫描."
+  },
+  "lanStatusInvalidPrefix": {
+    "message": "网段格式无效, 仅允许 RFC1918 私网段前缀 (如 192.168.10、10.0.0、172.16.1)."
+  },
+  "lanStatusBroadDenied": {
+    "message": "未授予通用 HTTP 访问权限, 已取消网段扫描; 你仍可直接手动输入局域网服务地址进行单机授权."
+  },
+  "lanStatusCheckingLocal": {
+    "message": "正在检查本机服务与局域网发现通道…"
+  },
+  "lanStatusFoundMultiple": {
+    "message": "发现 $1 台可用 Fy1OTP 服务, 请点击选择:"
+  },
+  "lanStatusNoneLocal": {
+    "message": "本机与已授权地址均未检测到在线服务, 可授权后扫描局域网私网段或手动输入地址."
+  },
+  "lanStatusInvalidPrefixShort": {
+    "message": "网段格式无效, 仅支持局域网私网段前缀 (例如 192.168.1 或 10.0.0)."
+  },
+  "lanStatusScanningInit": {
+    "message": "正在扫描局域网 $1.x:$2…"
+  },
+  "lanStatusScanningProgress": {
+    "message": "正在扫描 $1.x:$2 ($3/$4)…"
+  },
+  "lanStatusScanningProgressFound": {
+    "message": "正在扫描 $1.x:$2 ($3/$4 · 已发现 $5 台)…"
+  },
+  "lanStatusFoundMultipleLan": {
+    "message": "发现 $1 台局域网 Fy1OTP 服务, 请点击选择:"
+  },
+  "lanStatusNotFound": {
+    "message": "已扫描 $1 (端口 $2), 未发现开启局域网接入的 Fy1OTP 服务. 可在下方指定其他私网段或直接手动输入地址."
+  },
+  "lanStatusAutoSelected": {
+    "message": "已自动选中 $1 ($2)"
+  },
+  "lanStatusSelected": {
+    "message": "已选中 $1 ($2)"
+  },
+  "lanStatusAutoFilledGrant": {
+    "message": "已自动填入 $1 ($2), 请点击下方按钮完成单机授权连接."
+  },
+  "lanStatusFilledGrant": {
+    "message": "已填入 $1 ($2), 请点击下方按钮完成单机授权连接."
+  }
+}

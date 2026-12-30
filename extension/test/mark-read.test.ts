@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { detectOTPTargetForElement } from '../src/content/detector';
 import { OTPOverlay } from '../src/content/overlay';
+import { setActiveLanguage } from '../src/shared/i18n';
 import { markOtpsReadBatch, normalizeMarkReadIds, type SingleMarkReadResult } from '../src/shared/mark-read';
 import { OTPSyncState } from '../src/shared/sync-state';
 import type { DesensitizedCandidate, OTPEntry } from '../src/shared/types';
@@ -140,6 +141,7 @@ describe('OTPOverlay per-item mark-read and footer mark-all-read interactions', 
   let overlay: OTPOverlay | null = null;
 
   beforeEach(() => {
+    setActiveLanguage('zh_CN');
     document.body.innerHTML = `<input id="otp-input" type="text" autocomplete="one-time-code" />`;
     document.querySelectorAll('[data-fy1otp-host]').forEach((n) => n.remove());
     capturedShadow = null;
@@ -169,6 +171,7 @@ describe('OTPOverlay per-item mark-read and footer mark-all-read interactions', 
   afterEach(() => {
     overlay?.destroy();
     overlay = null;
+    setActiveLanguage('auto');
     vi.restoreAllMocks();
   });
 

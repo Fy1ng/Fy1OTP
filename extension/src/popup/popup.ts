@@ -1,3 +1,4 @@
+import { applyStaticI18n, setActiveLanguage, t } from '../shared/i18n';
 import type {
   AutofillMode,
   MarkReadBatchResponse,
@@ -29,6 +30,8 @@ let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let refreshInFlight = false;
 let refreshQueued = false;
 let markAllBusy = false;
+
+applyStaticI18n(document);
 
 function showToast(msg: string): void {
   toastEl.textContent = msg;
@@ -76,6 +79,9 @@ async function refresh(): Promise<void> {
 }
 
 function render(st: PopupStateResponse): void {
+  setActiveLanguage(st.settings.language);
+  applyStaticI18n(document);
+
   // Connection pill
   connDot.className =
     st.status.connectionState === 'connected'
@@ -85,13 +91,13 @@ function render(st: PopupStateResponse): void {
         : 'dot err';
 
   const statusLabels: Record<string, string> = {
-    connected: '实时连接正常',
-    connecting: '正在连接…',
-    auth_required: '需要访问密钥',
-    permission_required: '需授权远程地址',
-    disconnected: '未连接本地服务',
+    connected: t('connConnected'),
+    connecting: t('connConnecting'),
+    auth_required: t('connAuthRequired'),
+    permission_required: t('connPermissionRequired'),
+    disconnected: t('connDisconnected'),
   };
-  connLabel.textContent = statusLabels[st.status.connectionState] || '未连接';
+  connLabel.textContent = statusLabels[st.status.connectionState] || t('connDisconnectedShort');
 
   // Auth box
   authBox.hidden = st.status.connectionState !== 'auth_required';
@@ -115,7 +121,7 @@ function render(st: PopupStateResponse): void {
   // Site pause button
   if (st.activeTabHost) {
     btnToggleSite.hidden = false;
-    btnToggleSite.textContent = st.activeTabDisabled ? '恢复本站' : '暂停本站';
+    btnToggleSite.textContent = st.activeTabDisabled ? t('popupResumeSite') : t('popupPauseSite');
     btnToggleSite.title = st.activeTabHost;
   } else {
     btnToggleSite.hidden = true;
@@ -123,9 +129,9 @@ function render(st: PopupStateResponse): void {
 
   // List header with count + one-click mark-all-read
   listHeader.hidden = st.otps.length === 0;
-  otpCountLabel.textContent = `待用验证码 (${st.otps.length})`;
+  otpCountLabel.textContent = t('popupActiveCount', [st.otps.length]);
   btnMarkAllRead.disabled = markAllBusy || st.otps.length === 0;
-  btnMarkAllReadLabel.textContent = markAllBusy ? '处理中…' : '一键已读';
+  btnMarkAllReadLabel.textContent = markAllBusy ? t('commonWorking') : t('commonMarkAllRead');
 
   // OTP list
   otpList.replaceChildren();
@@ -135,14 +141,14 @@ function render(st: PopupStateResponse): void {
     const title = document.createElement('strong');
     const desc = document.createElement('span');
     if (st.status.connectionState === 'connected') {
-      title.textContent = '暂无待用验证码';
-      desc.textContent = '收到短信或邮箱验证码后会实时出现在此处';
+      title.textContent = t('popupEmptyConnectedTitle');
+      desc.textContent = t('popupEmptyConnectedDesc');
     } else if (st.status.connectionState === 'auth_required') {
-      title.textContent = '请先输入会话密钥解锁';
-      desc.textContent = '解锁后将自动恢复实时推送';
+      title.textContent = t('popupEmptyAuthTitle');
+      desc.textContent = t('popupEmptyAuthDesc');
     } else {
-      title.textContent = '等待连接到 Fy1OTP 服务';
-      desc.textContent = `当前地址: ${st.status.serverUrl}`;
+      title.textContent = t('popupEmptyOfflineTitle');
+      desc.textContent = t('popupEmptyOfflineDesc', [st.status.serverUrl]);
     }
     empty.append(title, desc);
     otpList.appendChild(empty);
@@ -167,19 +173,19 @@ function render(st: PopupStateResponse): void {
     if (item.fromSpam) {
       const sp = document.createElement('span');
       sp.className = 'pill spam';
-      sp.textContent = '垃圾箱';
+      sp.textContent = t('badgeSpam');
       codeGroup.appendChild(sp);
     }
 
     if (item.simulated) {
       const p = document.createElement('span');
       p.className = 'pill sim';
-      p.textContent = '模拟';
+      p.textContent = t('badgeSimulated');
       codeGroup.appendChild(p);
     } else if (item.matchLevel === 'exact_domain' || item.matchLevel === 'root_domain') {
       const p = document.createElement('span');
       p.className = 'pill match';
-      p.textContent = '匹配当前网站';
+      p.textContent = t('badgeSiteMatch');
       codeGroup.appendChild(p);
     }
 
@@ -194,10 +200,10 @@ function render(st: PopupStateResponse): void {
     meta.className = 'otp-meta';
     const chPill = document.createElement('span');
     chPill.className = item.channel === 'sms' ? 'pill sms' : 'pill email';
-    chPill.textContent = item.channel === 'sms' ? '短信' : '邮箱';
+    chPill.textContent = item.channel === 'sms' ? t('channelSms') : t('channelEmail');
     const issuer = document.createElement('span');
     issuer.className = 'otp-issuer';
-    issuer.textContent = item.issuer || '验证码';
+    issuer.textContent = item.issuer || t('defaultIssuerGeneric');
     const src = document.createElement('span');
     src.className = 'otp-source';
     src.textContent = item.sourceLabel ? `· ${item.sourceLabel}` : '';
@@ -209,16 +215,16 @@ function render(st: PopupStateResponse): void {
     const btnCopy = document.createElement('button');
     btnCopy.type = 'button';
     btnCopy.className = 'btn btn-primary btn-sm';
-    btnCopy.textContent = '复制';
+    btnCopy.textContent = t('commonCopy');
     btnCopy.addEventListener('click', async () => {
       await navigator.clipboard.writeText(item.code);
-      showToast(`已复制 ${item.code}`);
+      showToast(t('popupCopiedToast', [item.code]));
     });
 
     const btnFill = document.createElement('button');
     btnFill.type = 'button';
     btnFill.className = 'btn btn-sm';
-    btnFill.textContent = '填入当前页';
+    btnFill.textContent = t('popupFillPage');
     btnFill.addEventListener('click', async () => {
       const res = await sendToSW<{ ok: boolean; error?: string }>({
         type: 'UI_FILL_ACTIVE_TAB',
@@ -227,26 +233,26 @@ function render(st: PopupStateResponse): void {
       if (res.ok) {
         window.close();
       } else {
-        showToast(res.error || '当前页未检测到验证码输入框');
+        showToast(res.error || t('popupNoInputToast'));
       }
     });
 
     const btnUsed = document.createElement('button');
     btnUsed.type = 'button';
     btnUsed.className = 'btn btn-sm';
-    btnUsed.textContent = '标记已读';
+    btnUsed.textContent = t('commonMarkRead');
     btnUsed.disabled = markAllBusy;
     btnUsed.addEventListener('click', async () => {
       if (markAllBusy) return;
       btnUsed.disabled = true;
-      btnUsed.textContent = '处理中…';
+      btnUsed.textContent = t('commonWorking');
       try {
         const res = await sendToSW<MarkReadBatchResponse>({ type: 'UI_MARK_USED', otpId: item.id });
         if (!res?.ok) {
-          showToast(res?.reason === 'auth_required' ? '需要访问密钥, 请先解锁' : '标记已读失败, 请检查服务连接');
+          showToast(res?.reason === 'auth_required' ? t('popupNeedSecretToast') : t('popupMarkReadFailToast'));
         }
       } catch {
-        showToast('标记已读失败, 请检查服务连接');
+        showToast(t('popupMarkReadFailToast'));
       } finally {
         await refresh();
       }
@@ -293,17 +299,17 @@ btnMarkAllRead.addEventListener('click', async () => {
     });
     if (res?.ok) {
       if (res.markedCount > 0) {
-        showToast(`已将 ${res.markedCount} 条验证码标为已读`);
+        showToast(t('popupMarkAllDoneToast', [res.markedCount]));
       }
     } else if (res?.reason === 'auth_required') {
-      showToast('需要访问密钥, 请先解锁');
+      showToast(t('popupNeedSecretToast'));
     } else if (res && res.markedCount > 0) {
-      showToast(`已标记 ${res.markedCount} 条, 有 ${res.failedCount} 条失败`);
+      showToast(t('popupMarkAllPartialToast', [res.markedCount, res.failedCount]));
     } else {
-      showToast('批量标记已读失败, 请检查服务连接');
+      showToast(t('popupMarkAllFailToast'));
     }
   } catch {
-    showToast('批量标记已读失败, 请检查服务连接');
+    showToast(t('popupMarkAllFailToast'));
   } finally {
     markAllBusy = false;
     await refresh();
@@ -314,7 +320,7 @@ btnSaveSecret.addEventListener('click', async () => {
   if (!currentState) return;
   const sec = secretInput.value.trim();
   if (!sec) {
-    showToast('请输入访问密钥');
+    showToast(t('popupEnterSecretToast'));
     secretInput.focus();
     return;
   }
@@ -324,7 +330,7 @@ btnSaveSecret.addEventListener('click', async () => {
     sessionSecret: sec,
   });
   secretInput.value = '';
-  showToast('正在使用会话密钥连接…');
+  showToast(t('popupConnectingSecretToast'));
   setTimeout(() => void refresh(), 500);
 });
 
@@ -334,7 +340,7 @@ secretInput.addEventListener('keydown', (e) => {
 
 btnReconnect.addEventListener('click', async () => {
   await sendToSW({ type: 'UI_RECONNECT' });
-  showToast('正在重新连接…');
+  showToast(t('popupReconnectingToast'));
   setTimeout(() => void refresh(), 400);
 });
 

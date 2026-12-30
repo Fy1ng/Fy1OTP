@@ -1,4 +1,5 @@
 import { parse as parseDomainPSL } from 'tldts';
+import { t } from './i18n';
 import type { DesensitizedCandidate, MatchLevel, OTPEntry } from './types';
 
 export function normalizeHostname(raw: string): string {
@@ -63,27 +64,27 @@ export function parseAndValidateServerUrl(raw: string): {
 } {
   const trimmed = (raw || '').trim();
   if (!trimmed) {
-    return { ok: false, error: '请输入 Fy1OTP 服务地址' };
+    return { ok: false, error: t('errUrlEmpty') };
   }
   let u: URL;
   try {
     u = new URL(trimmed);
   } catch {
-    return { ok: false, error: '服务地址格式无效, 例如 http://127.0.0.1:18492' };
+    return { ok: false, error: t('errUrlInvalid') };
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-    return { ok: false, error: '仅支持 http:// 或 https:// 协议' };
+    return { ok: false, error: t('errUrlProtocol') };
   }
   if (u.username || u.password) {
-    return { ok: false, error: '服务地址中不得包含明文账号密码' };
+    return { ok: false, error: t('errUrlCredentials') };
   }
   if (u.search || u.hash) {
-    return { ok: false, error: '服务地址不需要查询参数或锚点' };
+    return { ok: false, error: t('errUrlQueryHash') };
   }
 
   const host = normalizeHostname(u.hostname);
   if (!host) {
-    return { ok: false, error: '服务地址缺少有效主机名' };
+    return { ok: false, error: t('errUrlNoHost') };
   }
 
   const loopback = isLoopbackHost(host);
@@ -92,7 +93,7 @@ export function parseAndValidateServerUrl(raw: string): {
   if (u.protocol === 'http:' && !loopback && !privateLan) {
     return {
       ok: false,
-      error: '公网或远程域名必须使用 https:// 加密连接 (仅本机回环或局域网私网 IP 允许 http://)',
+      error: t('errUrlHttpsRequired'),
     };
   }
 
@@ -212,7 +213,7 @@ export function toDesensitizedCandidate(entry: OTPEntry, match: DomainMatchResul
   return {
     id: entry.id,
     channel: entry.channel,
-    issuer: entry.issuer || (entry.channel === 'sms' ? '短信验证码' : '邮箱验证码'),
+    issuer: entry.issuer || (entry.channel === 'sms' ? t('defaultIssuerSms') : t('defaultIssuerEmail')),
     sourceLabel: entry.sourceLabel || '',
     code: cleanCode,
     codeLength: cleanCode.length,

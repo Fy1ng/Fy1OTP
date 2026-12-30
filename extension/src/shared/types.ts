@@ -1,3 +1,5 @@
+import type { ExtensionLanguage } from './i18n';
+
 export type AutofillMode = 'dropdown' | 'auto';
 
 export type TriggerPosition = 'auto' | 'outside_right' | 'outside_left';
@@ -59,6 +61,7 @@ export interface DesensitizedCandidate {
  */
 export interface ExtensionSettings {
   serverUrl: string;
+  language: ExtensionLanguage;
   autofillMode: AutofillMode;
   autoSubmit: boolean;
   triggerPosition: TriggerPosition;
@@ -75,6 +78,7 @@ export interface ExtensionSettings {
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   serverUrl: 'http://127.0.0.1:18492',
+  language: 'auto',
   autofillMode: 'dropdown',
   autoSubmit: false,
   triggerPosition: 'auto',
@@ -106,6 +110,7 @@ export type ContentToSWMessage =
 export type SWToContentMessage =
   | {
       type: 'SW_STATE_UPDATE';
+      language: ExtensionLanguage;
       connectionState: ConnectionState;
       lastError: string;
       autofillMode: AutofillMode;
@@ -146,6 +151,7 @@ export type TrustedUIToSWMessage =
 
 export interface ContentStateResponse {
   ok: boolean;
+  language: ExtensionLanguage;
   connectionState: ConnectionState;
   lastError: string;
   autofillMode: AutofillMode;

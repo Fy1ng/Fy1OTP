@@ -1,4 +1,5 @@
 import { parseAndValidateServerUrl } from './domain';
+import { normalizeLanguagePref } from './i18n';
 import {
   DEFAULT_SETTINGS,
   type AutofillMode,
@@ -44,6 +45,7 @@ export async function loadSettings(): Promise<ExtensionSettings> {
   const urlCheck = parseAndValidateServerUrl(raw.serverUrl || DEFAULT_SETTINGS.serverUrl);
   return {
     serverUrl: urlCheck.ok ? urlCheck.normalizedUrl : DEFAULT_SETTINGS.serverUrl,
+    language: normalizeLanguagePref(raw.language),
     autofillMode: sanitizeAutofillMode(raw.autofillMode),
     autoSubmit: Boolean(raw.autoSubmit),
     triggerPosition: sanitizeTriggerPosition(raw.triggerPosition),
@@ -118,6 +120,7 @@ export async function saveSettingsWithSecretHygiene(
 
   const sanitized: ExtensionSettings = {
     serverUrl: nextParsed.normalizedUrl,
+    language: normalizeLanguagePref(next.language),
     autofillMode: sanitizeAutofillMode(next.autofillMode),
     autoSubmit: Boolean(next.autoSubmit),
     triggerPosition: sanitizeTriggerPosition(next.triggerPosition),
