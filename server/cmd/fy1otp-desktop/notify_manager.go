@@ -30,6 +30,7 @@ const (
 	nativeActionCopy = "copy"
 	nativeActionRead = "read"
 
+	toastWindowName   = "otp-toast"
 	toastWindowWidth  = 368
 	toastWindowHeight = 168
 	toastWindowMargin = 16
@@ -45,6 +46,8 @@ type activeToastState struct {
 	durationSec int
 	isTest      bool
 	hovered     bool
+	playSound   bool
+	soundPlayed bool
 }
 
 type nativeToastRef struct {
@@ -317,12 +320,15 @@ type notifyManager struct {
 	isMainFocused  func() bool
 	openMainWindow func()
 	setTrayTooltip func(string)
+	playSoundFn    func()
+	presentFn      func(tw *application.WebviewWindow, snapshot activeToastState)
 	bridgeOrigin   string
 
 	mu           sync.Mutex
 	toastWin     *application.WebviewWindow
 	toastHWND    uintptr
 	toastReady   bool
+	toastNavDone bool
 	toastVersion uint64
 	activeToast  *activeToastState
 	displayTimer *time.Timer
@@ -427,10 +433,7 @@ func (m *notifyManager) HandleRawMessage(win application.Window, message string,
 	if win == nil {
 		return
 	}
-	m.mu.Lock()
-	tw := m.toastWin
-	m.mu.Unlock()
-	if tw == nil || win.Name() != tw.Name() {
+	if win.Name() != toastWindowName {
 		return
 	}
 	if !isTrustedToastOrigin(originInfo, m.bridgeOrigin) {
@@ -440,16 +443,24 @@ func (m *notifyManager) HandleRawMessage(win application.Window, message string,
 	if message == "fy1otp:toast:ready" {
 		m.mu.Lock()
 		m.toastReady = true
+		tw := m.toastWin
 		var snapshot activeToastState
 		hasActive := false
-		if m.activeToast != nil && (m.activeToast.isTest || m.activeToast.entry.ExpiresAt.IsZero() || time.Now().UTC().Before(m.activeToast.entry.ExpiresAt)) {
+		if tw != nil && m.activeToast != nil && (m.activeToast.isTest || m.activeToast.entry.ExpiresAt.IsZero() || time.Now().UTC().Before(m.activeToast.entry.ExpiresAt)) {
 			snapshot = *m.activeToast
 			hasActive = true
 		}
 		m.mu.Unlock()
 		if hasActive {
-			m.presentCustomToastAsync(tw, snapshot)
+			m.dispatchPresentToast(tw, snapshot)
 		}
+		return
+	}
+
+	m.mu.Lock()
+	tw := m.toastWin
+	m.mu.Unlock()
+	if tw == nil || win.Name() != tw.Name() {
 		return
 	}
 
@@ -466,6 +477,43 @@ func (m *notifyManager) HandleRawMessage(win application.Window, message string,
 		return
 	}
 	m.handleToastAction(req.Action, req.Version, req.ID)
+}
+
+func (m *notifyManager) handleToastNavigationCompleted() {
+	m.mu.Lock()
+	if m.toastNavDone {
+		m.mu.Unlock()
+		return
+	}
+	m.toastNavDone = true
+	tw := m.toastWin
+	var snapshot activeToastState
+	hasActive := false
+	if tw != nil && m.toastReady && m.activeToast != nil &&
+		(m.activeToast.isTest || m.activeToast.entry.ExpiresAt.IsZero() || time.Now().UTC().Before(m.activeToast.entry.ExpiresAt)) {
+		snapshot = *m.activeToast
+		hasActive = true
+	}
+	m.mu.Unlock()
+	if hasActive {
+		m.dispatchPresentToast(tw, snapshot)
+	}
+}
+
+func (m *notifyManager) playSound() {
+	if m.playSoundFn != nil {
+		m.playSoundFn()
+		return
+	}
+	desktop.PlayNotificationSound()
+}
+
+func (m *notifyManager) dispatchPresentToast(tw *application.WebviewWindow, snapshot activeToastState) {
+	if m.presentFn != nil {
+		m.presentFn(tw, snapshot)
+		return
+	}
+	m.presentCustomToastAsync(tw, snapshot)
 }
 
 // HandleOTPEvent processes ordered OTP lifecycle events from Local Hub or Remote Observer.
@@ -599,14 +647,11 @@ func (m *notifyManager) dispatchOTPNotification(epoch uint64, entry otp.Entry, i
 			return err
 		}
 		if prefs.NotifySound {
-			desktop.PlayNotificationSound()
+			m.playSound()
 		}
 		return nil
 	default:
 		m.showCustomToast(epoch, entry, prefs, isTest)
-		if prefs.NotifySound {
-			desktop.PlayNotificationSound()
-		}
 		return nil
 	}
 }
@@ -635,7 +680,7 @@ func (m *notifyManager) ensureToastWindow() *application.WebviewWindow {
 		m.mu.Unlock()
 
 		w := app.Window.NewWithOptions(application.WebviewWindowOptions{
-			Name:             "otp-toast",
+			Name:             toastWindowName,
 			Title:            "Fy1OTP 验证码提醒",
 			Width:            toastWindowWidth,
 			Height:           toastWindowHeight,
@@ -675,6 +720,14 @@ func (m *notifyManager) ensureToastWindow() *application.WebviewWindow {
 			e.Cancel()
 			m.dismissActiveToast()
 		})
+		if runtime.GOOS == "windows" {
+			// On Windows cold start, ToastApp can post fy1otp:toast:ready slightly before Wails finishes
+			// its initial NavigationCompleted Hide/Show nudge. Re-present once (idempotently, without
+			// replaying sound) so the first floating toast is guaranteed visible and topmost.
+			w.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(e *application.WindowEvent) {
+				m.handleToastNavigationCompleted()
+			})
+		}
 
 		hwnd := uintptr(w.NativeWindow())
 		m.mu.Lock()
@@ -715,6 +768,7 @@ func (m *notifyManager) showCustomToast(epoch uint64, entry otp.Entry, prefs con
 		entry:       entry,
 		durationSec: durSec,
 		isTest:      isTest,
+		playSound:   prefs.NotifySound,
 	}
 	m.activeToast = st
 	ready := m.toastReady
@@ -740,8 +794,23 @@ func (m *notifyManager) showCustomToast(epoch uint64, entry otp.Entry, prefs con
 	m.mu.Unlock()
 
 	if ready {
-		m.presentCustomToastAsync(tw, snapshot)
+		m.dispatchPresentToast(tw, snapshot)
 	}
+}
+
+func (m *notifyManager) claimToastPresentation(tw *application.WebviewWindow, snapshot activeToastState) (current activeToastState, ok bool, shouldPlaySound bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur := m.activeToast
+	if cur == nil || m.toastWin != tw || cur.version != snapshot.version || cur.epoch != snapshot.epoch ||
+		(!cur.isTest && !cur.entry.ExpiresAt.IsZero() && !time.Now().UTC().Before(cur.entry.ExpiresAt)) {
+		return activeToastState{}, false, false
+	}
+	play := cur.playSound && !cur.soundPlayed
+	if play {
+		cur.soundPlayed = true
+	}
+	return *cur, true, play
 }
 
 func (m *notifyManager) presentCustomToastAsync(tw *application.WebviewWindow, snapshot activeToastState) {
@@ -750,23 +819,18 @@ func (m *notifyManager) presentCustomToastAsync(tw *application.WebviewWindow, s
 	}
 	application.InvokeAsync(func() {
 		// Re-check live version/epoch/expiry on UI thread so stale async tasks never pop a closed or expired toast.
-		m.mu.Lock()
-		cur := m.activeToast
-		app := m.app
-		curWin := m.toastWin
-		stale := cur == nil || curWin != tw || cur.version != snapshot.version || cur.epoch != snapshot.epoch ||
-			(!cur.isTest && !cur.entry.ExpiresAt.IsZero() && !time.Now().UTC().Before(cur.entry.ExpiresAt))
-		if !stale {
-			snapshot = *cur
-		}
-		m.mu.Unlock()
-		if stale {
+		live, ok, shouldPlaySound := m.claimToastPresentation(tw, snapshot)
+		if !ok {
 			return
 		}
-
-		m.pushToastPayload(tw, &snapshot)
+		m.mu.Lock()
+		app := m.app
+		m.mu.Unlock()
 
 		if runtime.GOOS == "windows" {
+			// Show and raise TOPMOST first (restoring WebView2 controller visibility and undoing Wails's
+			// ShowInactive HWND_BOTTOM Z-order push), then push the OTP payload so DirectComposition paints
+			// onto a live visible surface.
 			tw.Show()
 			hwnd := uintptr(tw.NativeWindow())
 			if hwnd != 0 {
@@ -775,10 +839,15 @@ func (m *notifyManager) presentCustomToastAsync(tw *application.WebviewWindow, s
 				m.mu.Unlock()
 				desktop.PositionAndRaiseTopMostNoActivate(hwnd, toastWindowMargin)
 			}
+			m.pushToastPayload(tw, &live)
+			if shouldPlaySound {
+				m.playSound()
+			}
 			return
 		}
 
 		// macOS: compute logical-point coordinates inside primary WorkArea and call SetPosition BEFORE Show().
+		m.pushToastPayload(tw, &live)
 		if app != nil && app.Screen != nil {
 			if primary := app.Screen.GetPrimary(); primary != nil {
 				wa := primary.WorkArea
@@ -787,6 +856,9 @@ func (m *notifyManager) presentCustomToastAsync(tw *application.WebviewWindow, s
 			}
 		}
 		tw.Show()
+		if shouldPlaySound {
+			m.playSound()
+		}
 	})
 }
 
