@@ -1542,7 +1542,7 @@ func (c *Controller) handleUpdatePrefs(w http.ResponseWriter, r *http.Request) {
 		if body.NotifyMode != nil {
 			m := strings.ToLower(strings.TrimSpace(*body.NotifyMode))
 			if m != config.NotifyModeCustom && m != config.NotifyModeNative && m != config.NotifyModeOff {
-				return errors.New("通知模式只能为 custom、native 或 off")
+				return errors.New("提醒方式无效，请重新选择")
 			}
 			p.NotifyMode = m
 		}
@@ -1555,8 +1555,8 @@ func (c *Controller) handleUpdatePrefs(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.NotifyDurationSec != nil {
 			sec := *body.NotifyDurationSec
-			if sec != 0 && sec != 8 && sec != 12 && sec != 20 {
-				return errors.New("停留时长仅支持 8、12、20 秒或 0 (手动关闭)")
+			if sec != 0 && (sec < config.MinNotifyDurationSec || sec > config.MaxNotifyDurationSec) {
+				return fmt.Errorf("停留时长需在 %d~%d 秒之间，或设为 0 (手动关闭)", config.MinNotifyDurationSec, config.MaxNotifyDurationSec)
 			}
 			p.NotifyDurationSec = sec
 		}

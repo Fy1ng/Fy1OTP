@@ -42,6 +42,18 @@ import { CustomScrollArea } from './components/CustomScrollArea';
 import { CustomSelect } from './components/CustomSelect';
 import { EmailAccountModal, type AccountFormPayload } from './components/EmailAccountModal';
 import { extractCustomWindowBadge, useNonClientRegions } from './components/nonClientRegions';
+import {
+  NOTIFY_DURATION_DEFAULT_SEC,
+  NOTIFY_DURATION_MAX_SEC,
+  NOTIFY_DURATION_MIN_SEC,
+  NOTIFY_MODE_OPTIONS,
+  clampNotifyDurationSec,
+  durationSliderPercent,
+  formatNotifyDurationLabel,
+  getNotifyModeIndex,
+  getNotifyModeOption,
+  nextNotifyModeByKey,
+} from './components/notifyPrefsUtils';
 import { ProviderLogo } from './components/ProviderLogos';
 import { WindowControls } from './components/WindowControls';
 import type {
@@ -211,12 +223,14 @@ export function App() {
   }>({
     notifyMode: 'custom',
     notifyTrigger: 'when_no_otp_input',
-    notifyDurationSec: 12,
+    notifyDurationSec: NOTIFY_DURATION_DEFAULT_SEC,
     notifySound: true,
     notifyHideCodeInNative: true,
   });
+  const [lastTimedDurationSec, setLastTimedDurationSec] = useState<number>(NOTIFY_DURATION_DEFAULT_SEC);
   const [notifySaveBusy, setNotifySaveBusy] = useState(false);
   const [notifyTestBusy, setNotifyTestBusy] = useState(false);
+  const notifyModeBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [lanScanBusy, setLanScanBusy] = useState(false);
   const [lanScanStatus, setLanScanStatus] = useState('');
   const [lanScanItems, setLanScanItems] = useState<DiscoveredLANServer[]>([]);
@@ -767,13 +781,19 @@ export function App() {
           startHidden: boot.prefs.startHidden,
           autoStart: boot.prefs.autoStart,
         });
+        const loadedDuration = clampNotifyDurationSec(
+          boot.prefs.notifyDurationSec ?? NOTIFY_DURATION_DEFAULT_SEC
+        );
         setNotifyForm({
           notifyMode: boot.prefs.notifyMode ?? 'custom',
           notifyTrigger: boot.prefs.notifyTrigger ?? 'when_no_otp_input',
-          notifyDurationSec: boot.prefs.notifyDurationSec ?? 12,
+          notifyDurationSec: loadedDuration,
           notifySound: boot.prefs.notifySound ?? true,
           notifyHideCodeInNative: boot.prefs.notifyHideCodeInNative ?? true,
         });
+        if (loadedDuration > 0) {
+          setLastTimedDurationSec(loadedDuration);
+        }
       }
 
       const [otpRes, accRes, setRes, infoRes, oauthRes, devRes] = await Promise.all([
@@ -1633,11 +1653,24 @@ export function App() {
       const boot = await api.updateDesktopPrefs({
         notifyMode: notifyForm.notifyMode,
         notifyTrigger: notifyForm.notifyTrigger,
-        notifyDurationSec: notifyForm.notifyDurationSec,
+        notifyDurationSec: clampNotifyDurationSec(notifyForm.notifyDurationSec),
         notifySound: notifyForm.notifySound,
         notifyHideCodeInNative: notifyForm.notifyHideCodeInNative,
       });
       setBootstrap(boot);
+      const savedDuration = clampNotifyDurationSec(
+        boot.prefs.notifyDurationSec ?? NOTIFY_DURATION_DEFAULT_SEC
+      );
+      setNotifyForm({
+        notifyMode: boot.prefs.notifyMode ?? 'custom',
+        notifyTrigger: boot.prefs.notifyTrigger ?? 'when_no_otp_input',
+        notifyDurationSec: savedDuration,
+        notifySound: boot.prefs.notifySound ?? true,
+        notifyHideCodeInNative: boot.prefs.notifyHideCodeInNative ?? true,
+      });
+      if (savedDuration > 0) {
+        setLastTimedDurationSec(savedDuration);
+      }
       flashNotice('success', '桌面通知设置已保存.');
     } catch (err) {
       flashNotice('error', err instanceof Error ? err.message : '保存桌面通知设置失败');
@@ -2639,38 +2672,74 @@ export function App() {
                 </form>
               )}
 
-              {bootstrap?.isDesktop && (
+              {bootstrap?.isDesktop && (() => {
+                const activeModeIdx = getNotifyModeIndex(notifyForm.notifyMode);
+                const activeModeMeta = getNotifyModeOption(notifyForm.notifyMode);
+                const isManualClose = notifyForm.notifyDurationSec === 0;
+                const sliderDurationSec = isManualClose
+                  ? lastTimedDurationSec
+                  : clampNotifyDurationSec(notifyForm.notifyDurationSec);
+                const sliderPct = durationSliderPercent(sliderDurationSec);
+                return (
                 <form className="card" onSubmit={handleSaveNotifyPrefs}>
                   <div className="card-header">
                     <h3 className="card-title">桌面通知与提醒 (仅保存在本机)</h3>
                     <span className={`pill ${notifyForm.notifyMode === 'off' ? '' : 'blue'}`}>
                       <Bell size={12} aria-hidden="true" />
-                      {notifyForm.notifyMode === 'custom'
-                        ? '自绘制悬浮通知'
-                        : notifyForm.notifyMode === 'native'
-                          ? 'Windows 原生通知'
-                          : '已关闭'}
+                      {activeModeMeta.badgeLabel}
                     </span>
                   </div>
                   <div className="form-grid">
-                    <div className="field">
-                      <label htmlFor="desk-notify-mode">提醒方式</label>
-                      <CustomSelect
-                        id="desk-notify-mode"
-                        ariaLabel="提醒方式"
-                        value={notifyForm.notifyMode}
-                        options={[
-                          { value: 'custom', label: '自绘制悬浮通知 (推荐 · 不抢焦点不落盘)' },
-                          { value: 'native', label: 'Windows 原生通知 (系统通知中心)' },
-                          { value: 'off', label: '关闭桌面通知' },
-                        ]}
-                        onChange={(val) =>
-                          setNotifyForm((prev) => ({ ...prev, notifyMode: val as DesktopNotifyMode }))
+                    <div className="field full">
+                      <span id="desk-notify-mode-label" className="field-label">
+                        提醒方式
+                      </span>
+                      <div
+                        className="seg-slider"
+                        role="radiogroup"
+                        aria-labelledby="desk-notify-mode-label"
+                        style={
+                          {
+                            '--seg-count': NOTIFY_MODE_OPTIONS.length,
+                            '--seg-index': activeModeIdx,
+                          } as React.CSSProperties
                         }
-                      />
+                      >
+                        <span className="seg-slider-thumb" aria-hidden="true" />
+                        {NOTIFY_MODE_OPTIONS.map((opt, idx) => {
+                          const selected = notifyForm.notifyMode === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              ref={(el) => {
+                                notifyModeBtnRefs.current[idx] = el;
+                              }}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              tabIndex={selected ? 0 : -1}
+                              className={`seg-slider-btn ${selected ? 'active' : ''}`}
+                              onClick={() =>
+                                setNotifyForm((prev) => ({ ...prev, notifyMode: opt.value }))
+                              }
+                              onKeyDown={(e) => {
+                                const nextMode = nextNotifyModeByKey(notifyForm.notifyMode, e.key);
+                                if (!nextMode) return;
+                                e.preventDefault();
+                                setNotifyForm((prev) => ({ ...prev, notifyMode: nextMode }));
+                                const nextIdx = getNotifyModeIndex(nextMode);
+                                notifyModeBtnRefs.current[nextIdx]?.focus();
+                              }}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <span className="field-hint">{activeModeMeta.hint}</span>
                     </div>
                     {notifyForm.notifyMode !== 'off' && (
-                      <div className="field">
+                      <div className={notifyForm.notifyMode === 'custom' ? 'field' : 'field full'}>
                         <label htmlFor="desk-notify-trigger">触发时机</label>
                         <CustomSelect
                           id="desk-notify-trigger"
@@ -2691,21 +2760,86 @@ export function App() {
                     )}
                     {notifyForm.notifyMode === 'custom' && (
                       <div className="field">
-                        <label htmlFor="desk-notify-dur">自动停留时长</label>
-                        <CustomSelect
-                          id="desk-notify-dur"
-                          ariaLabel="自动停留时长"
-                          value={String(notifyForm.notifyDurationSec)}
-                          options={[
-                            { value: '8', label: '8 秒 (悬停暂停)' },
-                            { value: '12', label: '12 秒 (推荐 · 悬停暂停)' },
-                            { value: '20', label: '20 秒 (悬停暂停)' },
-                            { value: '0', label: '手动关闭 (验证码过期时自动关闭)' },
-                          ]}
-                          onChange={(val) =>
-                            setNotifyForm((prev) => ({ ...prev, notifyDurationSec: Number(val) }))
-                          }
-                        />
+                        <div className="slider-field-head">
+                          <label htmlFor="desk-notify-dur">自动停留时长</label>
+                          <div className="slider-value-group">
+                            <span className="slider-value-text tabular">
+                              {formatNotifyDurationLabel(notifyForm.notifyDurationSec)}
+                            </span>
+                            <button
+                              type="button"
+                              className={`slider-manual-toggle ${isManualClose ? 'active' : ''}`}
+                              aria-pressed={isManualClose}
+                              onClick={() => {
+                                if (isManualClose) {
+                                  const restored = clampNotifyDurationSec(lastTimedDurationSec);
+                                  setNotifyForm((prev) => ({
+                                    ...prev,
+                                    notifyDurationSec: restored > 0 ? restored : NOTIFY_DURATION_DEFAULT_SEC,
+                                  }));
+                                } else {
+                                  if (notifyForm.notifyDurationSec > 0) {
+                                    setLastTimedDurationSec(clampNotifyDurationSec(notifyForm.notifyDurationSec));
+                                  }
+                                  setNotifyForm((prev) => ({ ...prev, notifyDurationSec: 0 }));
+                                }
+                              }}
+                            >
+                              手动关闭
+                            </button>
+                          </div>
+                        </div>
+                        <div className="range-slider-wrap">
+                          <input
+                            id="desk-notify-dur"
+                            type="range"
+                            className={`range-slider ${isManualClose ? 'is-manual' : ''}`}
+                            min={NOTIFY_DURATION_MIN_SEC}
+                            max={NOTIFY_DURATION_MAX_SEC}
+                            step={1}
+                            value={sliderDurationSec}
+                            aria-label="自动停留时长"
+                            aria-valuetext={formatNotifyDurationLabel(notifyForm.notifyDurationSec)}
+                            style={{ '--range-pct': `${sliderPct}%` } as React.CSSProperties}
+                            onPointerDown={() => {
+                              if (isManualClose) {
+                                const restored = clampNotifyDurationSec(lastTimedDurationSec);
+                                setNotifyForm((prev) => ({
+                                  ...prev,
+                                  notifyDurationSec: restored > 0 ? restored : NOTIFY_DURATION_DEFAULT_SEC,
+                                }));
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (
+                                isManualClose &&
+                                (e.key === 'ArrowLeft' ||
+                                  e.key === 'ArrowRight' ||
+                                  e.key === 'ArrowUp' ||
+                                  e.key === 'ArrowDown' ||
+                                  e.key === 'Home' ||
+                                  e.key === 'End')
+                              ) {
+                                const restored = clampNotifyDurationSec(lastTimedDurationSec);
+                                setNotifyForm((prev) => ({
+                                  ...prev,
+                                  notifyDurationSec: restored > 0 ? restored : NOTIFY_DURATION_DEFAULT_SEC,
+                                }));
+                              }
+                            }}
+                            onChange={(e) => {
+                              const nextSec = clampNotifyDurationSec(Number(e.target.value));
+                              const timedSec = nextSec > 0 ? nextSec : NOTIFY_DURATION_DEFAULT_SEC;
+                              setLastTimedDurationSec(timedSec);
+                              setNotifyForm((prev) => ({ ...prev, notifyDurationSec: timedSec }));
+                            }}
+                          />
+                          <div className="range-scale">
+                            <span className="tabular">{NOTIFY_DURATION_MIN_SEC} 秒</span>
+                            <span>{isManualClose ? '验证码过期时仍会自动关闭' : '鼠标悬停时暂停倒计时'}</span>
+                            <span className="tabular">{NOTIFY_DURATION_MAX_SEC} 秒</span>
+                          </div>
+                        </div>
                       </div>
                     )}
                     {notifyForm.notifyMode !== 'off' && (
@@ -2718,19 +2852,12 @@ export function App() {
                               setNotifyForm((prev) => ({ ...prev, notifySound: e.target.checked }))
                             }
                           />
-                          <span>弹出提醒时播放轻提示音 (Zulip · Chime)</span>
+                          <span>弹出提醒时播放轻提示音</span>
                         </label>
-                        {notifyForm.notifyMode === 'native' && (
-                          <>
-                            <div className="notify-status-note">
-                              为严格满足验证码零落盘，Windows 原生通知正文始终隐藏明文验证码，点击通知内「复制」即可直接从内存复制并标已读；如需在通知中直接查看明文验证码，请使用「自绘制悬浮通知」。
-                            </div>
-                            {bootstrap.nativeNotifyAvailable === false && (
-                              <div className="notify-status-note">
-                                {bootstrap.nativeNotifyError || '当前实例未启用 Windows 原生通知，建议改用「自绘制悬浮通知」。'}
-                              </div>
-                            )}
-                          </>
+                        {notifyForm.notifyMode === 'native' && bootstrap.nativeNotifyAvailable === false && (
+                          <div className="notify-status-note">
+                            {bootstrap.nativeNotifyError || '当前实例未启用 Windows 原生通知，建议改用「自绘制悬浮通知」。'}
+                          </div>
                         )}
                       </div>
                     )}
@@ -2751,7 +2878,8 @@ export function App() {
                     )}
                   </div>
                 </form>
-              )}
+                );
+              })()}
 
               <form className="card" onSubmit={handleSaveSettings}>
                 <div className="card-header">

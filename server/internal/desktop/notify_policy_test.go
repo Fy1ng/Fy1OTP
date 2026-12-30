@@ -499,3 +499,101 @@ func TestControllerRemoteObserverBaselineDedupeAndLiveEvents(t *testing.T) {
 		t.Fatalf("remote observer did not emit OTPEventUsed after MarkOTPUsed")
 	}
 }
+
+func TestNormalizeNotifyDurationSecContinuousRange(t *testing.T) {
+	cases := []struct {
+		in   int
+		want int
+	}{
+		{0, 0},
+		{-1, config.DefaultNotifyDurationSec},
+		{-100, config.DefaultNotifyDurationSec},
+		{1, config.MinNotifyDurationSec},
+		{2, config.MinNotifyDurationSec},
+		{3, 3},
+		{12, 12},
+		{17, 17},
+		{45, 45},
+		{60, 60},
+		{61, config.MaxNotifyDurationSec},
+		{500, config.MaxNotifyDurationSec},
+	}
+	for _, tc := range cases {
+		if got := config.NormalizeNotifyDurationSec(tc.in); got != tc.want {
+			t.Fatalf("NormalizeNotifyDurationSec(%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestControllerCustomNotifyDurationValidationAndPersistence(t *testing.T) {
+	dir := t.TempDir()
+	cfgStore, err := config.OpenStore(dir)
+	if err != nil {
+		t.Fatalf("open server store: %v", err)
+	}
+	if _, err := cfgStore.Update(func(c *config.ServerConfig) error {
+		c.ListenAddr = "127.0.0.1:0"
+		return nil
+	}); err != nil {
+		t.Fatalf("set ephemeral listen addr: %v", err)
+	}
+
+	ctrl, err := NewControllerWithOptions(dir, nil, nil, ControllerOptions{SkipFirewallPrompt: true})
+	if err != nil {
+		t.Fatalf("new controller: %v", err)
+	}
+	defer ctrl.Close()
+
+	epochBefore := ctrl.CurrentTargetEpoch()
+	for _, validSec := range []int{3, 17, 60, 0, 25} {
+		payload := bytes.NewBufferString(`{"notifyDurationSec":` + jsonInt(validSec) + `}`)
+		req, _ := http.NewRequest(http.MethodPut, ctrl.BridgeURL()+"/_desktop/prefs", payload)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("put valid duration %d: %v", validSec, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for valid duration %d, got %d", validSec, resp.StatusCode)
+		}
+		if got := ctrl.Prefs().NotifyDurationSec; got != validSec {
+			t.Fatalf("controller prefs duration = %d, want %d", got, validSec)
+		}
+	}
+	if ctrl.CurrentTargetEpoch() != epochBefore {
+		t.Fatalf("duration-only prefs updates unexpectedly bumped targetEpoch")
+	}
+
+	// Verify persistence on disk after reload (last valid value was 25).
+	reloaded, err := config.OpenDesktopPrefsStore(dir)
+	if err != nil {
+		t.Fatalf("reload desktop prefs store: %v", err)
+	}
+	if got := reloaded.Get().NotifyDurationSec; got != 25 {
+		t.Fatalf("reloaded duration = %d, want 25", got)
+	}
+
+	// Out-of-range durations must be rejected with HTTP 400 and leave saved 25 untouched.
+	for _, invalidSec := range []int{-5, -1, 1, 2, 61, 120} {
+		payload := bytes.NewBufferString(`{"notifyDurationSec":` + jsonInt(invalidSec) + `}`)
+		req, _ := http.NewRequest(http.MethodPut, ctrl.BridgeURL()+"/_desktop/prefs", payload)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("put invalid duration %d: %v", invalidSec, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid duration %d, got %d", invalidSec, resp.StatusCode)
+		}
+	}
+	if got := ctrl.Prefs().NotifyDurationSec; got != 25 {
+		t.Fatalf("saved duration changed after invalid updates: got %d, want 25", got)
+	}
+}
+
+func jsonInt(v int) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}

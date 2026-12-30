@@ -188,6 +188,8 @@ const (
 	NotifyTriggerWhenNoOTPInput = "when_no_otp_input"
 	NotifyTriggerAlways         = "always"
 
+	MinNotifyDurationSec     = 3
+	MaxNotifyDurationSec     = 60
 	DefaultNotifyDurationSec = 12
 )
 
@@ -213,14 +215,21 @@ func NormalizeNotifyTrigger(raw string) string {
 	}
 }
 
-// NormalizeNotifyDurationSec clamps desktop toast display duration to supported presets (0=manual, 8/12/20s).
+// NormalizeNotifyDurationSec normalizes desktop toast display duration (0=manual close, or clamped 3..60s).
 func NormalizeNotifyDurationSec(sec int) int {
-	switch sec {
-	case 0, 8, 12, 20:
-		return sec
-	default:
+	if sec == 0 {
+		return 0
+	}
+	if sec < 0 {
 		return DefaultNotifyDurationSec
 	}
+	if sec < MinNotifyDurationSec {
+		return MinNotifyDurationSec
+	}
+	if sec > MaxNotifyDurationSec {
+		return MaxNotifyDurationSec
+	}
+	return sec
 }
 
 // DesktopPrefs is persisted locally as <desktopDir>/desktop.json (never stored on server).
@@ -234,8 +243,8 @@ type DesktopPrefs struct {
 	AutoStart              bool   `json:"autoStart"`
 	NotifyMode             string `json:"notifyMode"`             // "custom" | "native" | "off"
 	NotifyTrigger          string `json:"notifyTrigger"`          // "when_no_otp_input" | "always"
-	NotifyDurationSec      int    `json:"notifyDurationSec"`      // 8 | 12 | 20 | 0 (manual close, still closes on expiry)
-	NotifySound            bool   `json:"notifySound"`            // play O3 chime on desktop notification
+	NotifyDurationSec      int    `json:"notifyDurationSec"`      // 3..60s or 0 (manual close, still closes on expiry)
+	NotifySound            bool   `json:"notifySound"`            // play desktop notification chime
 	NotifyHideCodeInNative bool   `json:"notifyHideCodeInNative"` // privacy shield for Windows Action Center
 }
 
