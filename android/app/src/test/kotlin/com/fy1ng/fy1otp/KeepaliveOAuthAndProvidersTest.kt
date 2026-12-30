@@ -652,11 +652,19 @@ class KeepaliveOAuthAndProvidersTest {
 
     @Test
     fun unifiedThirteenProvidersLegacyMigrationAndEditorStateWorkEndToEnd() {
-        // 1. Canonical 13 providers match PC IDs & exact order
+        // 1. Canonical 13 providers match PC IDs & exact primary/more split
+        assertEquals(
+            listOf("qq", "163", "gmail", "outlook", "icloud", "yahoo"),
+            ImapProviderPresets.primary.map { it.id },
+        )
+        assertEquals(
+            listOf("m365_edu", "aliyun", "exmail_qq", "feishu", "sina", "carrier", "custom"),
+            ImapProviderPresets.more.map { it.id },
+        )
         assertEquals(
             listOf(
-                "qq", "163", "gmail", "outlook", "m365_edu", "icloud",
-                "aliyun", "exmail_qq", "feishu", "sina", "carrier", "yahoo", "custom",
+                "qq", "163", "gmail", "outlook", "icloud", "yahoo",
+                "m365_edu", "aliyun", "exmail_qq", "feishu", "sina", "carrier", "custom",
             ),
             ImapProviderPresets.all.map { it.id },
         )
@@ -760,12 +768,14 @@ class KeepaliveOAuthAndProvidersTest {
         val wsServer = MockWebServer()
         val openCount = AtomicInteger(0)
         val pingCount = AtomicInteger(0)
+        val serverSockets = CopyOnWriteArrayList<WebSocket>()
 
         wsServer.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 if (request.path?.startsWith("/ws") == true) {
                     return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
+                            serverSockets.add(webSocket)
                             openCount.incrementAndGet()
                             webSocket.send("""{"type":"snapshot","seq":1,"data":{"otps":[]}}""")
                         }
@@ -831,6 +841,7 @@ class KeepaliveOAuthAndProvidersTest {
                 syncClient.stop()
             }
         } finally {
+            serverSockets.forEach { runCatching { it.cancel() } }
             hub.close()
             scope.cancel()
             wsServer.shutdown()
@@ -845,6 +856,7 @@ class KeepaliveOAuthAndProvidersTest {
         val openCount = AtomicInteger(0)
         val pingCount = AtomicInteger(0)
         val dropAllPingsOnFirstSocket = AtomicInteger(1) // 1 = drop pings on conn #1 (silent half-open NAT dead socket)
+        val serverSockets = CopyOnWriteArrayList<WebSocket>()
 
         wsServer.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -852,6 +864,7 @@ class KeepaliveOAuthAndProvidersTest {
                     val connNum = openCount.incrementAndGet()
                     return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
+                            serverSockets.add(webSocket)
                             webSocket.send("""{"type":"snapshot","seq":1,"data":{"otps":[]}}""")
                         }
 
@@ -929,6 +942,7 @@ class KeepaliveOAuthAndProvidersTest {
                 syncClient.stop()
             }
         } finally {
+            serverSockets.forEach { runCatching { it.cancel() } }
             hub.close()
             scope.cancel()
             wsServer.shutdown()

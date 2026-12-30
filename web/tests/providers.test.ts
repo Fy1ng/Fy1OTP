@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   EMAIL_PROVIDERS,
+  MORE_EMAIL_PROVIDERS,
+  PRIMARY_EMAIL_PROVIDERS,
   assembleEmail,
   getProviderById,
   resolveCanonicalProviderId,
@@ -14,6 +16,14 @@ test('unified 13-provider catalog stays synchronized with accountListUtils order
   assert.deepEqual(
     EMAIL_PROVIDERS.map((p) => p.id),
     [...PROVIDER_ORDER]
+  );
+  assert.deepEqual(
+    PRIMARY_EMAIL_PROVIDERS.map((p) => p.id),
+    ['qq', '163', 'gmail', 'outlook', 'icloud', 'yahoo']
+  );
+  assert.deepEqual(
+    MORE_EMAIL_PROVIDERS.map((p) => p.id),
+    ['m365_edu', 'aliyun', 'exmail_qq', 'feishu', 'sina', 'carrier', 'custom']
   );
 
   // Legacy & synonym alias resolution

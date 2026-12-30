@@ -161,6 +161,7 @@ import com.fy1ng.fy1otp.core.RomGuide
 import com.fy1ng.fy1otp.core.ServerSyncConnectionState
 import com.fy1ng.fy1otp.imap.CoexistenceDecision
 import com.fy1ng.fy1otp.imap.CoexistenceStatus
+import com.fy1ng.fy1otp.imap.ImapProviderPreset
 import com.fy1ng.fy1otp.imap.ImapProviderPresets
 import com.fy1ng.fy1otp.ui.scanner.QrScannerSheet
 import com.fy1ng.fy1otp.ui.theme.Fy1OtpBrandLogo
@@ -2818,6 +2819,60 @@ private fun LocalImapCard(
 }
 
 @Composable
+private fun ProviderPresetGrid(
+    presets: List<ImapProviderPreset>,
+    onSelectPreset: (String) -> Unit,
+) {
+    val p = LocalFy1OtpPalette.current
+    val rows = remember(presets) { presets.chunked(2) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (pair in rows) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (item in pair) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 60.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(p.surfaceSubtle)
+                            .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                            .clickable(role = Role.Button) { onSelectPreset(item.id) }
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        ProviderBrandIcon(providerId = item.id, size = 30.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.displayName,
+                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                                color = p.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(1.dp))
+                            Text(
+                                text = item.subtitle,
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp),
+                                color = p.inkFaint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (pair.size == 1) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun EmailAccountWizardDialog(
     editor: LocalImapEditorState,
     onDismiss: () -> Unit,
@@ -2838,6 +2893,7 @@ private fun EmailAccountWizardDialog(
     var domainMenuExpanded by remember { mutableStateOf(false) }
     var credLinkCopied by remember(editor.providerId, editor.domainIdx) { mutableStateOf(false) }
     var deviceCodeCopied by remember(editor.oauthFlow.userCode) { mutableStateOf(false) }
+    var moreProvidersOpen by remember { mutableStateOf(false) }
     var advancedServerOpen by remember(editor.providerId) {
         mutableStateOf(editor.providerId == ImapProviderPresets.CUSTOM.id)
     }
@@ -2935,92 +2991,102 @@ private fun EmailAccountWizardDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (editor.step == 1 && !isEdit) {
-                        // Step 1: PC-parity 2-column provider grid (12 named providers) + full-width bottom Custom card
-                        val namedProviders = remember {
-                            ImapProviderPresets.all.filterNot { it.id == ImapProviderPresets.CUSTOM.id }
+                        // Step 1: 6 primary providers on front page + collapsible "More & Custom" section matching PC 1:1
+                        val primaryProviders = remember { ImapProviderPresets.primary }
+                        val moreNamedProviders = remember {
+                            ImapProviderPresets.more.filterNot { it.id == ImapProviderPresets.CUSTOM.id }
                         }
-                        val rows = remember(namedProviders) { namedProviders.chunked(2) }
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (pair in rows) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    for (item in pair) {
-                                        Row(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .defaultMinSize(minHeight = 60.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(p.surfaceSubtle)
-                                                .border(1.dp, p.border, RoundedCornerShape(10.dp))
-                                                .clickable(role = Role.Button) { onSelectPreset(item.id) }
-                                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(9.dp),
-                                        ) {
-                                            ProviderBrandIcon(providerId = item.id, size = 30.dp)
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = item.displayName,
-                                                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
-                                                    color = p.ink,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                Spacer(Modifier.height(1.dp))
-                                                Text(
-                                                    text = item.subtitle,
-                                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp),
-                                                    color = p.inkFaint,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (pair.size == 1) {
-                                        Spacer(Modifier.weight(1f))
-                                    }
-                                }
-                            }
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ProviderPresetGrid(
+                                presets = primaryProviders,
+                                onSelectPreset = onSelectPreset,
+                            )
 
-                            // Full-width bottom card for Custom / University IMAP matching PC
-                            val custom = ImapProviderPresets.CUSTOM
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 60.dp)
+                                    .defaultMinSize(minHeight = 52.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(p.surfaceSubtle)
-                                    .border(1.dp, p.border, RoundedCornerShape(10.dp))
-                                    .clickable(role = Role.Button) { onSelectPreset(custom.id) }
+                                    .border(
+                                        1.dp,
+                                        if (moreProvidersOpen) p.accent.copy(alpha = 0.45f) else p.border,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable(role = Role.Button) { moreProvidersOpen = !moreProvidersOpen }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                ProviderBrandIcon(providerId = custom.id, size = 32.dp)
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = custom.displayName,
-                                        style = MaterialTheme.typography.titleSmall,
+                                        text = "更多邮箱与高校 / 自建",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
                                         color = p.ink,
                                         maxLines = 1,
                                     )
+                                    Spacer(Modifier.height(2.dp))
                                     Text(
-                                        text = custom.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
+                                        text = "Microsoft 365 教育版 · 阿里云 · 腾讯企业邮 · 飞书 · 新浪 · 139/189 · 高校自建",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
                                         color = p.inkFaint,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 Icon(
-                                    imageVector = Icons.Outlined.ChevronRight,
-                                    contentDescription = null,
+                                    imageVector = if (moreProvidersOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = if (moreProvidersOpen) "收起更多邮箱" else "展开更多邮箱",
                                     tint = p.inkFaint,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(20.dp),
                                 )
+                            }
+
+                            if (moreProvidersOpen) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ProviderPresetGrid(
+                                        presets = moreNamedProviders,
+                                        onSelectPreset = onSelectPreset,
+                                    )
+
+                                    // Full-width bottom card for Custom / University IMAP matching PC
+                                    val custom = ImapProviderPresets.CUSTOM
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 60.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(p.surfaceSubtle)
+                                            .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                                            .clickable(role = Role.Button) { onSelectPreset(custom.id) }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        ProviderBrandIcon(providerId = custom.id, size = 32.dp)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = custom.displayName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = p.ink,
+                                                maxLines = 1,
+                                            )
+                                            Text(
+                                                text = custom.subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = p.inkFaint,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Outlined.ChevronRight,
+                                            contentDescription = null,
+                                            tint = p.inkFaint,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
 

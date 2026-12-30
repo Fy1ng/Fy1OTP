@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, ShieldCheck, Upload } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink, ShieldCheck, Upload } from 'lucide-react';
 import {
-  EMAIL_PROVIDERS,
+  MORE_EMAIL_PROVIDERS,
+  PRIMARY_EMAIL_PROVIDERS,
   assembleEmail,
   getProviderById,
   splitEmailForProvider,
@@ -108,6 +109,7 @@ export function EmailAccountModal({
     editingAccount?.sendImapId ?? initialProvider?.sendImapId ?? false
   );
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [moreProvidersOpen, setMoreProvidersOpen] = useState(false);
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
   const [credLinkCopied, setCredLinkCopied] = useState(false);
@@ -535,11 +537,11 @@ export function EmailAccountModal({
         {step === 1 ? (
           <section className="wizard-body">
             <div className="provider-grid">
-              {EMAIL_PROVIDERS.map((p) => (
+              {PRIMARY_EMAIL_PROVIDERS.map((p) => (
                 <button
                   key={p.id}
                   type="button"
-                  className={`provider-card ${p.id === 'custom' ? 'provider-card-full' : ''}`}
+                  className="provider-card"
                   onClick={() => selectProvider(p)}
                 >
                   <div className="provider-logo-slot">
@@ -555,6 +557,50 @@ export function EmailAccountModal({
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              className="provider-more-toggle"
+              aria-expanded={moreProvidersOpen}
+              onClick={() => setMoreProvidersOpen((v) => !v)}
+            >
+              <span className="provider-more-copy">
+                <span className="provider-more-title">更多邮箱与高校 / 自建</span>
+                <span className="provider-more-sub">
+                  Microsoft 365 教育版 · 阿里云 · 腾讯企业邮 · 飞书 · 新浪 · 139/189 · 高校自建
+                </span>
+              </span>
+              <ChevronDown
+                size={16}
+                aria-hidden="true"
+                className={`provider-more-chev ${moreProvidersOpen ? 'open' : ''}`}
+              />
+            </button>
+
+            {moreProvidersOpen && (
+              <div className="provider-grid provider-grid-more">
+                {MORE_EMAIL_PROVIDERS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`provider-card ${p.id === 'custom' ? 'provider-card-full' : ''}`}
+                    onClick={() => selectProvider(p)}
+                  >
+                    <div className="provider-logo-slot">
+                      <ProviderLogo provider={p.id} size={34} />
+                    </div>
+                    <div className="provider-card-text">
+                      <div className="provider-card-name">{p.name}</div>
+                      <div className="provider-card-sub" translate="no">
+                        {p.subtitle}
+                      </div>
+                    </div>
+                    <ChevronRight size={16} className="provider-card-arrow" aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            )}
+
             <p className="wizard-footnote">
               默认采用只读方式监测新邮件; 如开启「自动标已读」, 仅会标记明确提取出验证码的邮件, 普通邮件保持未读.
             </p>

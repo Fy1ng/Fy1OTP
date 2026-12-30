@@ -275,21 +275,26 @@ object ImapProviderPresets {
         passwordHint = "支持任意标准 IMAP 邮箱（自动兼容 GBK/GB18030 中文编码与老旧高校服务器轮询降级）。",
     )
 
-    val all: List<ImapProviderPreset> = listOf(
+    val primary: List<ImapProviderPreset> = listOf(
         QQ,
         NETEASE_163,
         GMAIL,
         OUTLOOK,
-        M365_EDU,
         ICLOUD,
+        YAHOO,
+    )
+
+    val more: List<ImapProviderPreset> = listOf(
+        M365_EDU,
         ALIYUN,
         EXMAIL_QQ,
         FEISHU,
         SINA,
         CARRIER,
-        YAHOO,
         CUSTOM,
     )
+
+    val all: List<ImapProviderPreset> = primary + more
 
     private val providerIdAliases: Map<String, String> = mapOf(
         "126" to "163",

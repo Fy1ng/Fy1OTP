@@ -1,19 +1,23 @@
 import { useId } from 'react';
 import qqMailIcon from '../assets/providers/qqmail.png';
+import aliyunIcon from '../assets/providers/aliyun.png';
+import feishuIcon from '../assets/providers/feishu.png';
+import m139Icon from '../assets/providers/m139.png';
+import m189Icon from '../assets/providers/m189.png';
 
 export type ProviderId =
   | 'qq'
   | '163'
   | 'gmail'
   | 'outlook'
-  | 'm365_edu'
   | 'icloud'
+  | 'yahoo'
+  | 'm365_edu'
   | 'aliyun'
   | 'exmail_qq'
   | 'feishu'
   | 'sina'
   | 'carrier'
-  | 'yahoo'
   | 'custom';
 
 interface ProviderLogoProps {
@@ -26,20 +30,19 @@ export function ProviderLogo({ provider, size = 34 }: ProviderLogoProps) {
 
   switch (provider) {
     case 'qq': {
-      const radius = Math.max(5, Math.round(size * 0.265));
+      const qSize = Math.round(size * 0.94);
       return (
         <img
           src={qqMailIcon}
           alt=""
           aria-hidden="true"
-          width={size}
-          height={size}
+          width={qSize}
+          height={qSize}
           style={{
-            width: size,
-            height: size,
-            borderRadius: radius,
+            width: qSize,
+            height: qSize,
             display: 'block',
-            objectFit: 'cover',
+            objectFit: 'contain',
             flexShrink: 0,
           }}
         />
@@ -195,6 +198,58 @@ export function ProviderLogo({ provider, size = 34 }: ProviderLogoProps) {
         </svg>
       );
 
+    case 'icloud': {
+      const iSize = Math.round(size * 0.94);
+      return (
+        <svg
+          aria-hidden="true"
+          style={{ display: 'block', flexShrink: 0 }}
+          xmlns="http://www.w3.org/2000/svg"
+          width={iSize}
+          height={iSize}
+          viewBox="0 0 512 512"
+        >
+          <defs>
+            <linearGradient
+              id={`${uid}-ic`}
+              x1="8151.554"
+              x2="2841.913"
+              y1="-5021.914"
+              y2="-4948.677"
+              gradientTransform="matrix(.09676 0 0 -.09676 -274.31 -225.56)"
+              gradientUnits="userSpaceOnUse"
+            >
+              <stop offset="0" stopColor="#3e82f4" />
+              <stop offset="1" stopColor="#93dcf7" />
+            </linearGradient>
+          </defs>
+          <path
+            fill={`url(#${uid}-ic)`}
+            d="M293.6 91.5c-50.2.1-96.4 27.3-120.9 71.1c-10.4-5-21.7-7.7-33.3-7.7c-37.3.1-69 27.2-75 64C25.4 235.2 0 273.4 0 315.7c.1 57.9 47 104.8 105 104.8c4.4 0 8.8-.4 13.2-.9h291.7c1.5.1 3.1.2 4.6.2s2.9-.1 4.4-.2h7v-.6c49.2-5.8 86.2-47.7 86.2-97.4v-.2c-.1-47.1-33.5-87.4-79.5-96.2c-2.9-74.6-64.3-133.8-139-133.7"
+          />
+        </svg>
+      );
+    }
+
+    case 'yahoo': {
+      const ySize = Math.round(size * 0.88);
+      return (
+        <svg
+          aria-hidden="true"
+          style={{ display: 'block', flexShrink: 0 }}
+          xmlns="http://www.w3.org/2000/svg"
+          width={ySize}
+          height={ySize}
+          viewBox="0 0 512 512"
+        >
+          <path
+            fill="#7d2eff"
+            d="m0 140.9l106 249.5l-38.6 90h94.3l141.1-339.5h-93.7l-56.8 143.4l-56-143.4zM407.4 31.6l-93.2 223.8h105L512 31.6zm-65.6 245.3c-32.2 0-58.3 26.1-58.3 58.3s26.1 58.3 58.3 58.3s58.3-26.1 58.3-58.3s-26.1-58.3-58.3-58.3"
+          />
+        </svg>
+      );
+    }
+
     case 'm365_edu': {
       const mSize = Math.round(size * 0.88);
       return (
@@ -240,161 +295,164 @@ export function ProviderLogo({ provider, size = 34 }: ProviderLogoProps) {
       );
     }
 
-    case 'icloud':
+    case 'aliyun': {
+      const aSize = Math.round(size * 0.94);
+      return (
+        <img
+          src={aliyunIcon}
+          alt=""
+          aria-hidden="true"
+          width={aSize}
+          height={aSize}
+          style={{
+            width: aSize,
+            height: aSize,
+            display: 'block',
+            objectFit: 'contain',
+            flexShrink: 0,
+          }}
+        />
+      );
+    }
+
+    case 'exmail_qq': {
+      const eSize = Math.round(size * 0.96);
       return (
         <svg
           aria-hidden="true"
           style={{ display: 'block', flexShrink: 0 }}
           xmlns="http://www.w3.org/2000/svg"
-          width={size}
-          height={size}
-          viewBox="0 0 36 36"
+          width={eSize}
+          height={eSize}
+          viewBox="0 0 40 40"
           fill="none"
         >
-          <defs>
-            <linearGradient id={`${uid}-ic`} x1="18" y1="0" x2="18" y2="36" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#38BDF8" />
-              <stop offset="100%" stopColor="#0284C7" />
-            </linearGradient>
-          </defs>
-          <rect width="36" height="36" rx="9" fill={`url(#${uid}-ic)`} />
           <path
-            d="M11.6 25.2h13.1c2.7 0 4.8-2 4.8-4.5 0-2.2-1.6-4.1-3.8-4.4-.5-3.3-3.4-5.8-6.9-5.8-2.9 0-5.4 1.8-6.4 4.3-.4-.1-.8-.2-1.2-.2-2.7 0-4.7 2.1-4.7 4.8 0 3.2 2.2 5.8 5.1 5.8z"
-            fill="#FFFFFF"
+            d="M5.5 11.2C5.5 9.4 7.7 8.5 9 9.7L20 19.6L31 9.7C32.3 8.5 34.5 9.4 34.5 11.2V28.8C34.5 30.6 32.3 31.5 31 30.3L23.2 23.2"
+            stroke="#1E80F0"
+            strokeWidth="3.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M5.5 11.2V28.8C5.5 30.6 7.7 31.5 9 30.3L16.8 23.2"
+            stroke="#1E80F0"
+            strokeWidth="3.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M9.6 10.2L20 19.6L30.4 10.2"
+            stroke="#38A3FF"
+            strokeWidth="3.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           />
         </svg>
       );
+    }
 
-    case 'aliyun':
+    case 'feishu': {
+      const fSize = Math.round(size * 0.94);
+      return (
+        <img
+          src={feishuIcon}
+          alt=""
+          aria-hidden="true"
+          width={fSize}
+          height={fSize}
+          style={{
+            width: fSize,
+            height: fSize,
+            display: 'block',
+            objectFit: 'contain',
+            flexShrink: 0,
+          }}
+        />
+      );
+    }
+
+    case 'sina': {
+      const sSize = Math.round(size * 0.92);
       return (
         <svg
           aria-hidden="true"
           style={{ display: 'block', flexShrink: 0 }}
           xmlns="http://www.w3.org/2000/svg"
-          width={size}
-          height={size}
-          viewBox="0 0 36 36"
-          fill="none"
+          width={sSize}
+          height={sSize}
+          viewBox="0 0 24 24"
         >
-          <defs>
-            <linearGradient id={`${uid}-ali`} x1="4" y1="4" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#FF8A00" />
-              <stop offset="100%" stopColor="#FF5500" />
-            </linearGradient>
-          </defs>
-          <rect width="36" height="36" rx="9" fill={`url(#${uid}-ali)`} />
           <path
-            d="M12.4 11.5h-2.1c-2.2 0-3.8 1.6-3.8 3.8v5.4c0 2.2 1.6 3.8 3.8 3.8h2.1v-2.6h-1.8c-.9 0-1.5-.6-1.5-1.5v-4.8c0-.9.6-1.5 1.5-1.5h1.8v-2.6zm11.2 0v2.6h1.8c.9 0 1.5.6 1.5 1.5v4.8c0 .9-.6 1.5-1.5 1.5h-1.8v2.6h2.1c2.2 0 3.8-1.6 3.8-3.8v-5.4c0-2.2-1.6-3.8-3.8-3.8h-2.1zM13.6 16.7h8.8v2.6h-8.8v-2.6z"
-            fill="#FFFFFF"
+            fill="#e6162d"
+            d="M10.098 20.323c-3.977.391-7.414-1.406-7.672-4.02c-.259-2.609 2.759-5.047 6.74-5.441c3.979-.394 7.413 1.404 7.671 4.018c.259 2.6-2.759 5.049-6.737 5.439zM9.05 17.219c-.384.616-1.208.884-1.829.602c-.612-.279-.793-.991-.406-1.593c.379-.595 1.176-.861 1.793-.601c.622.263.82.972.442 1.592m1.27-1.627c-.141.237-.449.353-.689.253c-.236-.09-.313-.361-.177-.586c.138-.227.436-.346.672-.24c.239.09.315.36.18.601zm.176-2.719c-1.893-.493-4.033.45-4.857 2.118c-.836 1.704-.026 3.591 1.886 4.21c1.983.64 4.318-.341 5.132-2.179c.8-1.793-.201-3.642-2.161-4.149m7.563-1.224c-.346-.105-.57-.18-.405-.615c.375-.977.42-1.804 0-2.404c-.781-1.112-2.915-1.053-5.364-.03c0 0-.766.331-.571-.271c.376-1.217.315-2.224-.27-2.809c-1.338-1.337-4.869.045-7.888 3.08C1.309 10.87 0 13.273 0 15.348c0 3.981 5.099 6.395 10.086 6.395c6.536 0 10.888-3.801 10.888-6.82c0-1.822-1.547-2.854-2.915-3.284zm1.908-5.092a3.1 3.1 0 0 0-2.96-.962a.786.786 0 0 0-.616.932a.79.79 0 0 0 .932.602a1.51 1.51 0 0 1 1.442.465c.376.421.466.977.316 1.473a.786.786 0 0 0 .51.992a.813.813 0 0 0 .992-.512a3.11 3.11 0 0 0-.646-3.035zm2.418-2.195c-1.576-1.757-3.905-2.419-6.054-1.968a.91.91 0 0 0-.706 1.081a.91.91 0 0 0 1.082.707a4.5 4.5 0 0 1 4.296 1.383a4.53 4.53 0 0 1 .947 4.416a.91.91 0 0 0 .586 1.157c.479.165.991-.104 1.157-.586a6.39 6.39 0 0 0-1.338-6.235z"
           />
         </svg>
       );
+    }
 
-    case 'exmail_qq':
+    case 'carrier': {
+      const backSize = Math.round(size * 0.54);
+      const frontSize = Math.round(size * 0.70);
       return (
-        <svg
+        <span
           aria-hidden="true"
-          style={{ display: 'block', flexShrink: 0 }}
-          xmlns="http://www.w3.org/2000/svg"
-          width={size}
-          height={size}
-          viewBox="0 0 36 36"
-          fill="none"
+          style={{
+            position: 'relative',
+            display: 'block',
+            width: size,
+            height: size,
+            flexShrink: 0,
+          }}
         >
-          <defs>
-            <linearGradient id={`${uid}-ex`} x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#2563EB" />
-              <stop offset="100%" stopColor="#1D4ED8" />
-            </linearGradient>
-          </defs>
-          <rect width="36" height="36" rx="9" fill={`url(#${uid}-ex)`} />
-          <rect x="7" y="10.5" width="22" height="15" rx="2.8" fill="#FFFFFF" fillOpacity="0.96" />
-          <path d="M8.5 12.2L18 19.2l9.5-7" stroke="#1D4ED8" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-          <circle cx="27" cy="25" r="4.2" fill="#38BDF8" stroke="#1D4ED8" strokeWidth="1.4" />
-        </svg>
-      );
-
-    case 'feishu':
-      return (
-        <svg
-          aria-hidden="true"
-          style={{ display: 'block', flexShrink: 0 }}
-          xmlns="http://www.w3.org/2000/svg"
-          width={size}
-          height={size}
-          viewBox="0 0 36 36"
-          fill="none"
-        >
-          <rect width="36" height="36" rx="9" fill="#ECFEFF" />
-          <path d="M9.5 11.2L26.8 8.8l-7.2 9.4-10.1-7z" fill="#00D6B9" />
-          <path d="M9.5 11.2l10.1 7-4.8 8.8-5.3-15.8z" fill="#14B8A6" />
-          <path d="M19.6 18.2l7.2-9.4-3.1 14.7-8.9 3.5 4.8-8.8z" fill="#2563EB" />
-        </svg>
-      );
-
-    case 'sina':
-      return (
-        <svg
-          aria-hidden="true"
-          style={{ display: 'block', flexShrink: 0 }}
-          xmlns="http://www.w3.org/2000/svg"
-          width={size}
-          height={size}
-          viewBox="0 0 36 36"
-          fill="none"
-        >
-          <rect width="36" height="36" rx="9" fill="#E6162D" />
-          <ellipse cx="18" cy="19.5" rx="9.8" ry="6.8" fill="#FFFFFF" />
-          <circle cx="18" cy="19.5" r="3.6" fill="#0D1017" />
-          <circle cx="19.2" cy="18.3" r="1.1" fill="#FFFFFF" />
-          <path d="M23.2 10.6c2.2.5 3.9 2.2 4.3 4.4" stroke="#FDE047" strokeWidth="2.1" strokeLinecap="round" />
-          <path d="M24.2 7.8c3.3.7 5.8 3.2 6.4 6.5" stroke="#FDE047" strokeWidth="1.9" strokeLinecap="round" strokeOpacity="0.85" />
-        </svg>
-      );
-
-    case 'carrier':
-      return (
-        <svg
-          aria-hidden="true"
-          style={{ display: 'block', flexShrink: 0 }}
-          xmlns="http://www.w3.org/2000/svg"
-          width={size}
-          height={size}
-          viewBox="0 0 36 36"
-          fill="none"
-        >
-          <defs>
-            <linearGradient id={`${uid}-car`} x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#10B981" />
-              <stop offset="100%" stopColor="#0284C7" />
-            </linearGradient>
-          </defs>
-          <rect width="36" height="36" rx="9" fill={`url(#${uid}-car)`} />
-          <rect x="7" y="10.5" width="22" height="15" rx="2.8" fill="#FFFFFF" />
-          <path d="M8.8 12.4L18 19l9.2-6.6" stroke="#059669" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
-
-    case 'yahoo':
-      return (
-        <svg
-          aria-hidden="true"
-          style={{ display: 'block', flexShrink: 0 }}
-          xmlns="http://www.w3.org/2000/svg"
-          width={size}
-          height={size}
-          viewBox="0 0 36 36"
-          fill="none"
-        >
-          <rect width="36" height="36" rx="9" fill="#6001D2" />
-          <path
-            d="M10.2 11.2h3.7l3.2 6.5 3.1-6.5h3.6l-5 9.6v4.6h-3.5v-4.6l-5.1-9.6z"
-            fill="#FFFFFF"
+          <img
+            src={m189Icon}
+            alt=""
+            width={backSize}
+            height={backSize}
+            style={{
+              position: 'absolute',
+              right: 0,
+              top: 0,
+              width: backSize,
+              height: backSize,
+              borderRadius: Math.max(4, Math.round(backSize * 0.24)),
+              objectFit: 'cover',
+              display: 'block',
+              boxShadow: '0 1px 2px rgba(13, 16, 23, 0.14)',
+            }}
           />
-          <circle cx="25.8" cy="23.7" r="1.9" fill="#FFFFFF" />
-          <path d="M26.7 11.2h-2.9l.5 9.2h1.9l.5-9.2z" fill="#FFFFFF" />
-        </svg>
+          <span
+            style={{
+              position: 'absolute',
+              left: 0,
+              bottom: 0,
+              width: frontSize,
+              height: frontSize,
+              borderRadius: Math.max(5, Math.round(frontSize * 0.22)),
+              background: '#FFFFFF',
+              padding: 1.5,
+              boxSizing: 'border-box',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              boxShadow: '0 1px 3px rgba(13, 16, 23, 0.14)',
+            }}
+          >
+            <img
+              src={m139Icon}
+              alt=""
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'contain',
+                display: 'block',
+              }}
+            />
+          </span>
+        </span>
       );
+    }
 
     default: {
       const cSize = Math.round(size * 0.94);

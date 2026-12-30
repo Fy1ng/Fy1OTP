@@ -20,14 +20,14 @@ export const PROVIDER_ORDER: readonly string[] = [
   '163',
   'gmail',
   'outlook',
-  'm365_edu',
   'icloud',
+  'yahoo',
+  'm365_edu',
   'aliyun',
   'exmail_qq',
   'feishu',
   'sina',
   'carrier',
-  'yahoo',
   'custom',
 ];
 
@@ -36,14 +36,14 @@ export const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   '163': '网易邮箱',
   gmail: 'Gmail',
   outlook: 'Outlook 个人版',
-  m365_edu: 'Microsoft 365 教育版',
   icloud: 'iCloud 邮箱',
+  yahoo: 'Yahoo Mail',
+  m365_edu: 'Microsoft 365 教育版',
   aliyun: '阿里云邮箱',
   exmail_qq: '腾讯企业邮',
   feishu: '飞书邮箱',
   sina: '新浪邮箱',
   carrier: '139 / 189 邮箱',
-  yahoo: 'Yahoo Mail',
   custom: '高校 / 自建邮箱',
 };
 

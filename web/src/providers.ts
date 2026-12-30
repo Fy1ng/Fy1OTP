@@ -25,6 +25,8 @@ export interface EmailProviderDef {
   id: ProviderId;
   name: string;
   subtitle: string;
+  /** True for the 6 primary consumer providers shown directly on Step 1 front page. */
+  primary?: boolean;
   domains: ProviderDomain[];
   emailPlaceholder?: string;
   imapHost?: string;
@@ -42,6 +44,7 @@ export const EMAIL_PROVIDERS: EmailProviderDef[] = [
     id: 'qq',
     name: 'QQ 邮箱',
     subtitle: '@qq.com · @foxmail.com',
+    primary: true,
     domains: [
       { suffix: '@qq.com', imapHost: 'imap.qq.com' },
       { suffix: '@foxmail.com', imapHost: 'imap.qq.com' },
@@ -62,6 +65,7 @@ export const EMAIL_PROVIDERS: EmailProviderDef[] = [
     id: '163',
     name: '网易邮箱',
     subtitle: '163 · 126 · yeah.net',
+    primary: true,
     domains: [
       { suffix: '@163.com', imapHost: 'imap.163.com', credentialUrl: 'https://mail.163.com' },
       { suffix: '@126.com', imapHost: 'imap.126.com', credentialUrl: 'https://mail.126.com' },
@@ -82,6 +86,7 @@ export const EMAIL_PROVIDERS: EmailProviderDef[] = [
     id: 'gmail',
     name: 'Gmail',
     subtitle: '@gmail.com',
+    primary: true,
     domains: [{ suffix: '@gmail.com', imapHost: 'imap.gmail.com' }],
     authModes: [
       { id: 'password', label: '应用专用密码 (推荐)' },
@@ -101,6 +106,7 @@ export const EMAIL_PROVIDERS: EmailProviderDef[] = [
     id: 'outlook',
     name: 'Outlook 个人版',
     subtitle: 'outlook · hotmail · live',
+    primary: true,
     domains: [
       { suffix: '@outlook.com', imapHost: 'outlook.office365.com' },
       { suffix: '@hotmail.com', imapHost: 'outlook.office365.com' },
@@ -113,21 +119,10 @@ export const EMAIL_PROVIDERS: EmailProviderDef[] = [
     tip: '微软个人邮箱仅支持现代 OAuth2 登录, 已内置默认应用 ID, 填完前缀直接一键授权即可.',
   },
   {
-    id: 'm365_edu',
-    name: 'Microsoft 365 教育版',
-    subtitle: '高校 / 企业微软托管邮箱',
-    domains: [],
-    emailPlaceholder: '例如 student@university.edu.cn',
-    imapHost: 'outlook.office365.com',
-    authModes: [{ id: 'oauth_microsoft', label: '微软 OAuth2' }],
-    sendImapId: false,
-    showImapIdOption: false,
-    tip: '适用于学校或组织采用 Microsoft 365 托管的邮箱, 使用内置默认应用 ID 走设备码授权.',
-  },
-  {
     id: 'icloud',
     name: 'iCloud 邮箱',
     subtitle: 'icloud · me · mac.com',
+    primary: true,
     domains: [
       { suffix: '@icloud.com', imapHost: 'imap.mail.me.com' },
       { suffix: '@me.com', imapHost: 'imap.mail.me.com' },
@@ -143,6 +138,38 @@ export const EMAIL_PROVIDERS: EmailProviderDef[] = [
     sendImapId: false,
     showImapIdOption: false,
     tip: 'Apple ID 需先开启双重认证, 然后在 account.apple.com 生成 16 位 App 专用密码 (非 Apple ID 登录密码).',
+  },
+  {
+    id: 'yahoo',
+    name: 'Yahoo Mail',
+    subtitle: '@yahoo.com · @ymail.com',
+    primary: true,
+    domains: [
+      { suffix: '@yahoo.com', imapHost: 'imap.mail.yahoo.com' },
+      { suffix: '@ymail.com', imapHost: 'imap.mail.yahoo.com' },
+    ],
+    authModes: [{ id: 'password', label: '应用专用密码' }],
+    passwordLabel: 'Yahoo 应用专用密码',
+    passwordPlaceholder: '在 Yahoo 账号安全设置中生成应用专用密码',
+    credentialLink: {
+      label: '打开 Yahoo 账号安全页',
+      url: 'https://login.yahoo.com/account/security',
+    },
+    sendImapId: false,
+    showImapIdOption: false,
+    tip: 'Yahoo 强制要求使用应用专用密码登录 IMAP, 国内网络未填写独立代理时将自动优先感知系统代理.',
+  },
+  {
+    id: 'm365_edu',
+    name: 'Microsoft 365 教育版',
+    subtitle: '高校 / 企业微软托管邮箱',
+    domains: [],
+    emailPlaceholder: '例如 student@university.edu.cn',
+    imapHost: 'outlook.office365.com',
+    authModes: [{ id: 'oauth_microsoft', label: '微软 OAuth2' }],
+    sendImapId: false,
+    showImapIdOption: false,
+    tip: '适用于学校或组织采用 Microsoft 365 托管的邮箱, 使用内置默认应用 ID 走设备码授权.',
   },
   {
     id: 'aliyun',
@@ -249,25 +276,6 @@ export const EMAIL_PROVIDERS: EmailProviderDef[] = [
     tip: '切换 @139.com 与 @189.cn 会自动联动中国移动 / 中国电信官方 SSL IMAP 服务器.',
   },
   {
-    id: 'yahoo',
-    name: 'Yahoo Mail',
-    subtitle: '@yahoo.com · @ymail.com',
-    domains: [
-      { suffix: '@yahoo.com', imapHost: 'imap.mail.yahoo.com' },
-      { suffix: '@ymail.com', imapHost: 'imap.mail.yahoo.com' },
-    ],
-    authModes: [{ id: 'password', label: '应用专用密码' }],
-    passwordLabel: 'Yahoo 应用专用密码',
-    passwordPlaceholder: '在 Yahoo 账号安全设置中生成应用专用密码',
-    credentialLink: {
-      label: '打开 Yahoo 账号安全页',
-      url: 'https://login.yahoo.com/account/security',
-    },
-    sendImapId: false,
-    showImapIdOption: false,
-    tip: 'Yahoo 强制要求使用应用专用密码登录 IMAP, 国内网络未填写独立代理时将自动优先感知系统代理.',
-  },
-  {
     id: 'custom',
     name: '高校 / 自建邮箱',
     subtitle: '任意高校邮局或自定义域名 IMAP',
@@ -286,6 +294,9 @@ export const EMAIL_PROVIDERS: EmailProviderDef[] = [
     tip: '支持任意标准 IMAP 邮箱 (自动兼容 GBK/GB18030 中文编码与老旧高校服务器轮询降级).',
   },
 ];
+
+export const PRIMARY_EMAIL_PROVIDERS: EmailProviderDef[] = EMAIL_PROVIDERS.filter((p) => p.primary);
+export const MORE_EMAIL_PROVIDERS: EmailProviderDef[] = EMAIL_PROVIDERS.filter((p) => !p.primary);
 
 const PROVIDER_ID_ALIASES: Readonly<Record<string, ProviderId>> = {
   '126': '163',
