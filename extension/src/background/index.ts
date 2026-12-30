@@ -20,6 +20,7 @@ import {
   isWindowActivelyFocused,
 } from '../shared/presence';
 import { copyTextDirectlyInContext, isTrustedExtensionSender } from '../shared/runtime-compat';
+import { getActionIconPaths, resolveExtensionIndicatorStatus } from '../shared/status-indicator';
 import { OTPSyncState } from '../shared/sync-state';
 import type {
   ClaimOTPResponse,
@@ -514,6 +515,10 @@ chrome.commands.onCommand.addListener((command) => {
 async function refreshBadge(): Promise<void> {
   try {
     const active = syncState.getActiveUnused();
+    const indicatorStatus = resolveExtensionIndicatorStatus(wsClient.state, active.length);
+    if (typeof chrome.action?.setIcon === 'function') {
+      await chrome.action.setIcon({ path: getActionIconPaths(indicatorStatus) });
+    }
     if (wsClient.state === 'auth_required' || wsClient.state === 'permission_required') {
       await chrome.action.setBadgeText({ text: '!' });
       await chrome.action.setBadgeBackgroundColor({ color: '#b45309' });
@@ -521,12 +526,12 @@ async function refreshBadge(): Promise<void> {
     }
     if (active.length > 0) {
       await chrome.action.setBadgeText({ text: String(Math.min(active.length, 99)) });
-      await chrome.action.setBadgeBackgroundColor({ color: '#0284c7' });
+      await chrome.action.setBadgeBackgroundColor({ color: '#ea580c' });
     } else {
       await chrome.action.setBadgeText({ text: '' });
     }
   } catch {
-    // ignore action badge errors
+    // ignore action badge / icon errors
   }
 }
 

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   evaluateDomainMatch,
   getRegistrableDomain,
-  maskOTPCode,
   parseAndValidateServerUrl,
   selectZeroConfirmCandidate,
   toDesensitizedCandidate,
@@ -163,16 +162,19 @@ describe('selectZeroConfirmCandidate & candidate desensitization', () => {
     ).toBeNull();
   });
 
-  it('masks OTP code and never leaks raw code or snippet in DesensitizedCandidate', () => {
-    expect(maskOTPCode('482910')).toBe('••••10');
-    expect(maskOTPCode('1234')).toBe('••••');
-    const otp = makeOTP({ code: '482910', snippet: 'Secret body 482910' });
+  it('exposes plaintext OTP code for inline dropdown while omitting raw snippet and sender', () => {
+    const otp = makeOTP({
+      code: ' 482910 ',
+      sender: '10690012345',
+      snippet: 'Secret body 482910',
+    });
     const cand = toDesensitizedCandidate(otp, evaluateDomainMatch(otp, 'dash.cloudflare.com'));
     const serialized = JSON.stringify(cand);
-    expect(serialized).not.toContain('482910');
-    expect(serialized).not.toContain('Secret body');
-    expect(cand.maskedCode).toBe('••••10');
+    expect(cand.code).toBe('482910');
     expect(cand.codeLength).toBe(6);
+    expect(cand.compactLength).toBe(6);
+    expect(serialized).not.toContain('Secret body');
+    expect(serialized).not.toContain('10690012345');
     expect(cand.fromSpam).toBe(false);
   });
 

@@ -33,15 +33,16 @@ export interface OTPEntry {
 }
 
 /**
- * Desensitized candidate metadata safe to send to web page content scripts.
- * Never carries raw OTP code, raw snippet, or raw sender until the user explicitly selects a row.
+ * Candidate metadata sent to web page content scripts for inline dropdown display.
+ * Carries the plaintext OTP code for direct display inside the closed Shadow DOM dropdown,
+ * while omitting raw SMS/email body snippets and raw sender addresses.
  */
 export interface DesensitizedCandidate {
   id: string;
   channel: 'sms' | 'email' | string;
   issuer: string;
   sourceLabel: string;
-  maskedCode: string;
+  code: string;
   codeLength: number;
   compactLength: number;
   receivedAt: string;

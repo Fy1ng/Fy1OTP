@@ -206,15 +206,6 @@ export function evaluateDomainMatch(
   return { level: 'none', score: 0, autoFillTrusted: false };
 }
 
-export function maskOTPCode(code: string): string {
-  const clean = (code || '').trim();
-  if (!clean) return '••••';
-  if (clean.length >= 6) {
-    return `${'•'.repeat(Math.min(clean.length - 2, 6))}${clean.slice(-2)}`;
-  }
-  return '•'.repeat(Math.max(4, clean.length));
-}
-
 export function toDesensitizedCandidate(entry: OTPEntry, match: DomainMatchResult): DesensitizedCandidate {
   const cleanCode = (entry.code || '').trim();
   const compactCode = cleanCode.replace(/[\s-]+/g, '');
@@ -223,7 +214,7 @@ export function toDesensitizedCandidate(entry: OTPEntry, match: DomainMatchResul
     channel: entry.channel,
     issuer: entry.issuer || (entry.channel === 'sms' ? '短信验证码' : '邮箱验证码'),
     sourceLabel: entry.sourceLabel || '',
-    maskedCode: maskOTPCode(cleanCode),
+    code: cleanCode,
     codeLength: cleanCode.length,
     compactLength: compactCode.length,
     receivedAt: entry.receivedAt,

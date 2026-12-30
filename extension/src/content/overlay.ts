@@ -1,3 +1,7 @@
+import {
+  resolveExtensionIndicatorStatus,
+  type ExtensionIndicatorStatus,
+} from '../shared/status-indicator';
 import type { ConnectionState, DesensitizedCandidate, TriggerPosition } from '../shared/types';
 import { getTargetBoundingRect, type OTPTarget } from './detector';
 
@@ -72,10 +76,9 @@ const SHADOW_CSS = `
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  width: 26px;
   height: 24px;
-  min-width: 28px;
-  padding: 0 6px;
+  padding: 0;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
@@ -95,16 +98,12 @@ const SHADOW_CSS = `
 }
 .brand-dot {
   fill: var(--brand-dot);
+  transition: fill 120ms;
 }
-.trigger-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: #22c55e;
-  flex-shrink: 0;
-}
-.trigger-dot.warn { background: #f59e0b; }
-.trigger-dot.idle { background: #64748b; }
+.brand-dot.online { fill: #0284c7; }
+.brand-dot.unread { fill: #f97316; }
+.brand-dot.warning { fill: #d97706; }
+.brand-dot.disconnected { fill: #dc2626; }
 
 .dropdown {
   position: fixed;
@@ -269,8 +268,9 @@ const SHADOW_CSS = `
 .cand-mask {
   font-family: 'Cascadia Mono', 'JetBrains Mono', ui-monospace, Consolas, monospace;
   font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  color: var(--ink-muted);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--ink);
   flex-shrink: 0;
 }
 .cand-source {
@@ -450,7 +450,7 @@ const SHADOW_CSS = `
 .toast-close:hover { color: #ffffff; }
 `;
 
-function svgBrandMark(size: number): SVGSVGElement {
+function svgBrandMark(size: number, status: ExtensionIndicatorStatus = 'online'): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('width', String(size));
@@ -472,7 +472,7 @@ function svgBrandMark(size: number): SVGSVGElement {
   c.setAttribute('cx', '17.8');
   c.setAttribute('cy', '16.2');
   c.setAttribute('r', '2.8');
-  c.setAttribute('class', 'brand-dot');
+  c.setAttribute('class', `brand-dot ${status}`);
 
   svg.append(p1, p2, c);
   return svg;
@@ -1133,15 +1133,20 @@ export class OTPOverlay {
       this.triggerBtn = btn;
     }
 
-    this.triggerBtn.replaceChildren(svgBrandMark(14));
-    const dot = document.createElement('span');
-    dot.className =
-      this.state.candidates.length > 0
-        ? 'trigger-dot'
-        : this.state.connectionState === 'connected'
-          ? 'trigger-dot idle'
-          : 'trigger-dot warn';
-    this.triggerBtn.appendChild(dot);
+    const indicatorStatus = resolveExtensionIndicatorStatus(
+      this.state.connectionState,
+      this.state.candidates.length
+    );
+    this.triggerBtn.setAttribute('data-status', indicatorStatus);
+    this.triggerBtn.title =
+      indicatorStatus === 'unread'
+        ? `Fy1OTP 验证码（${this.state.candidates.length} 条待用）`
+        : indicatorStatus === 'online'
+          ? 'Fy1OTP 验证码（实时连接正常）'
+          : indicatorStatus === 'warning'
+            ? 'Fy1OTP 验证码（连接中或需授权）'
+            : 'Fy1OTP 验证码（未连接）';
+    this.triggerBtn.replaceChildren(svgBrandMark(16, indicatorStatus));
 
     // 2. Dropdown Card
     this.renderDropdown();
@@ -1241,7 +1246,7 @@ export class OTPOverlay {
         const mask = document.createElement('span');
         mask.className = 'cand-mask';
         mask.setAttribute('translate', 'no');
-        mask.textContent = `${cand.maskedCode} (${cand.codeLength}位)`;
+        mask.textContent = cand.code;
 
         const src = document.createElement('span');
         src.className = 'cand-source';

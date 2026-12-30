@@ -32,7 +32,7 @@ function makeCandidate(id: string, issuer: string): DesensitizedCandidate {
     channel: 'email',
     issuer,
     sourceLabel: 'Gmail',
-    maskedCode: '••••89',
+    code: '482989',
     codeLength: 6,
     compactLength: 6,
     receivedAt: new Date(now - 5_000).toISOString(),
@@ -201,6 +201,7 @@ describe('OTPOverlay per-item mark-read and footer mark-all-read interactions', 
 
     const rows = capturedShadow!.querySelectorAll<HTMLDivElement>('.cand-row');
     expect(rows.length).toBe(2);
+    expect(rows[0].querySelector('.cand-mask')?.textContent).toBe('482989');
 
     // Clicking per-row mark-read button on row 2 must NOT trigger onSelectCandidate
     const readBtns = capturedShadow!.querySelectorAll<HTMLButtonElement>('.cand-read-btn');
