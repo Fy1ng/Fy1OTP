@@ -34,6 +34,14 @@ type BrowserPresence struct {
 	UpdatedAt            time.Time
 }
 
+// ClientOptions configures per-connection metadata and callbacks on Hub registration.
+type ClientOptions struct {
+	IsLoopback        bool
+	IsExtensionOrigin bool
+	// OnPing is invoked outside Hub.mu whenever the client sends a JSON {"type":"ping"} frame.
+	OnPing func(smsMonitoring *bool)
+}
+
 // Client represents one connected WebSocket subscriber.
 type Client struct {
 	hub               *Hub
@@ -43,6 +51,7 @@ type Client struct {
 	snapshotAt        uint64
 	isLoopback        bool
 	isExtensionOrigin bool
+	onPing            func(smsMonitoring *bool)
 	presence          BrowserPresence
 	closeOnce         sync.Once
 }
@@ -128,13 +137,22 @@ func (h *Hub) RegisterAndSnapshotWithPeer(conn *websocket.Conn, isLoopback bool,
 // RegisterAndSnapshotWithMeta registers conn along with loopback peer & browser-extension origin verification.
 // Only loopback extension clients may report browser foreground OTP-field presence to suppress host desktop alerts.
 func (h *Hub) RegisterAndSnapshotWithMeta(conn *websocket.Conn, isLoopback bool, isExtensionOrigin bool, checkFn func() bool, snapshotFn func(seq uint64) any) (*Client, bool) {
+	return h.RegisterAndSnapshotWithOptions(conn, ClientOptions{
+		IsLoopback:        isLoopback,
+		IsExtensionOrigin: isExtensionOrigin,
+	}, checkFn, snapshotFn)
+}
+
+// RegisterAndSnapshotWithOptions registers conn with full metadata and optional lock-free ping callback.
+func (h *Hub) RegisterAndSnapshotWithOptions(conn *websocket.Conn, opts ClientOptions, checkFn func() bool, snapshotFn func(seq uint64) any) (*Client, bool) {
 	c := &Client{
 		hub:               h,
 		conn:              conn,
 		send:              make(chan []byte, sendBufferSize),
 		pongWait:          pongWait,
-		isLoopback:        isLoopback,
-		isExtensionOrigin: isExtensionOrigin,
+		isLoopback:        opts.IsLoopback,
+		isExtensionOrigin: opts.IsExtensionOrigin,
+		onPing:            opts.OnPing,
 	}
 
 	h.mu.Lock()
@@ -383,6 +401,7 @@ func (c *Client) readPump() {
 
 		var req struct {
 			Type                 string `json:"type"`
+			SMSMonitoring        *bool  `json:"smsMonitoring"`
 			ClientType           string `json:"clientType"`
 			BrowserFamily        string `json:"browserFamily"`
 			BrowserFocused       bool   `json:"browserFocused"`
@@ -443,6 +462,10 @@ func (c *Client) readPump() {
 				}
 			}
 			c.hub.mu.Unlock()
+			// Invoke OnPing strictly outside Hub.mu to guarantee unidirectional lock ordering.
+			if stillAlive && c.onPing != nil {
+				c.onPing(req.SMSMonitoring)
+			}
 		}
 	}
 }

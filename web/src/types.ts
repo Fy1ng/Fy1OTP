@@ -137,7 +137,7 @@ export interface PairingSession {
   authRequired: boolean;
 }
 
-export type DevicePresenceStatus = 'online' | 'paused' | 'offline';
+export type DevicePresenceStatus = 'online' | 'sleeping' | 'paused' | 'offline';
 
 export interface PairedDevice {
   id: string;

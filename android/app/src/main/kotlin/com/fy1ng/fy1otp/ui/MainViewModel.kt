@@ -22,6 +22,7 @@ import com.fy1ng.fy1otp.core.IngestOutcome
 import com.fy1ng.fy1otp.core.LanDiscoveryVia
 import com.fy1ng.fy1otp.core.LocalImapAccountConfig
 import com.fy1ng.fy1otp.core.LocalImapAccountStatus
+import com.fy1ng.fy1otp.core.LocalImapAuthType
 import com.fy1ng.fy1otp.core.LocalImapCoexistenceMode
 import com.fy1ng.fy1otp.core.OtpExtractor
 import com.fy1ng.fy1otp.core.PairedServerCredentials
@@ -33,6 +34,8 @@ import com.fy1ng.fy1otp.core.RuntimeLifecyclePolicy
 import com.fy1ng.fy1otp.core.ServerSyncConnectionState
 import com.fy1ng.fy1otp.core.SmsIngestRequest
 import com.fy1ng.fy1otp.imap.CoexistenceStatus
+import com.fy1ng.fy1otp.imap.DeviceCodePollOutcome
+import com.fy1ng.fy1otp.imap.ImapProviderPreset
 import com.fy1ng.fy1otp.imap.ImapProviderPresets
 import com.fy1ng.fy1otp.service.RelayForegroundService
 import com.fy1ng.fy1otp.service.SmsNotificationListenerService
@@ -53,6 +56,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 enum class NavTab(val label: String) {
     STATUS("监听状态"),
+    EMAIL("邮箱监听"),
     ACTIVITY("转发动态"),
     SETTINGS("偏好设置"),
 }
@@ -135,13 +139,42 @@ data class DraftConnectionState(
 }
 
 /**
- * Pure RAM-only form state for adding or editing a local direct IMAP account.
+ * Pure RAM-only Microsoft OAuth2 Device Code authorization state inside the email wizard.
+ */
+data class MicrosoftOAuthFlowUiState(
+    val requestingCode: Boolean = false,
+    val polling: Boolean = false,
+    val userCode: String = "",
+    val verificationUri: String = "",
+    val authorized: Boolean = false,
+    val accessToken: String = "",
+    val refreshToken: String = "",
+    val expiresAtWallMs: Long = 0L,
+    val statusMessage: String = "",
+    val errorMessage: String = "",
+) {
+    override fun toString(): String =
+        "MicrosoftOAuthFlowUiState(requestingCode=$requestingCode, polling=$polling, " +
+            "userCode=$userCode, verificationUri=$verificationUri, authorized=$authorized, " +
+            "accessToken=***, refreshToken=***, expiresAtWallMs=$expiresAtWallMs, " +
+            "statusMessage=$statusMessage, errorMessage=$errorMessage)"
+}
+
+/**
+ * Pure RAM-only 2-step PC-style wizard state for adding or editing a local direct IMAP account.
  */
 data class LocalImapEditorState(
+    val step: Int = 1,
     val editingAccountId: String? = null,
     val providerId: String = ImapProviderPresets.QQ.id,
     val name: String = "",
-    val email: String = "",
+    val localInput: String = "",
+    val domainIdx: Int = 0,
+    val freeEmailOverride: Boolean = false,
+    val authType: LocalImapAuthType = LocalImapAuthType.PASSWORD,
+    val oauthClientId: String = "",
+    val hasExistingOAuthToken: Boolean = false,
+    val oauthFlow: MicrosoftOAuthFlowUiState = MicrosoftOAuthFlowUiState(),
     val imapHost: String = ImapProviderPresets.QQ.imapHost,
     val imapPort: String = ImapProviderPresets.QQ.imapPort.toString(),
     val useTls: Boolean = true,
@@ -156,48 +189,155 @@ data class LocalImapEditorState(
     val saving: Boolean = false,
     val inlineStatus: InlineNotice? = null,
 ) {
+    val preset: ImapProviderPreset
+        get() = ImapProviderPresets.byId(providerId)
+
+    val assembledEmail: String
+        get() = ImapProviderPresets.assembleEmail(localInput, preset, domainIdx, freeEmailOverride)
+
+    val email: String
+        get() = assembledEmail
+
+    val isOAuthAuthorized: Boolean
+        get() = authType == LocalImapAuthType.OAUTH_MICROSOFT &&
+            (oauthFlow.authorized || hasExistingOAuthToken)
+
     fun withProviderPreset(presetId: String): LocalImapEditorState {
-        val preset = ImapProviderPresets.byId(presetId)
-        val nextHost = if (preset.id == ImapProviderPresets.CUSTOM.id) {
-            if (ImapProviderPresets.all.any { it.imapHost.equals(imapHost, ignoreCase = true) }) {
+        val nextPreset = ImapProviderPresets.byId(presetId)
+        val nextHost = if (nextPreset.id == ImapProviderPresets.CUSTOM.id) {
+            if (ImapProviderPresets.all.any { p ->
+                    p.imapHost.equals(imapHost, ignoreCase = true) ||
+                        p.domains.any { d -> d.imapHost.equals(imapHost, ignoreCase = true) }
+                }
+            ) {
                 ""
             } else {
                 imapHost
             }
         } else {
-            preset.imapHost
+            nextPreset.effectiveImapHost(0)
         }
         return copy(
-            providerId = preset.id,
+            step = 2,
+            providerId = nextPreset.id,
+            localInput = "",
+            domainIdx = 0,
+            freeEmailOverride = false,
+            authType = nextPreset.defaultAuthType,
+            oauthClientId = "",
+            hasExistingOAuthToken = false,
+            oauthFlow = MicrosoftOAuthFlowUiState(),
             imapHost = nextHost,
-            imapPort = preset.imapPort.toString(),
-            useTls = preset.useTls,
-            sendImapId = preset.sendImapId,
+            imapPort = nextPreset.imapPort.toString(),
+            useTls = nextPreset.useTls,
+            password = "",
+            hasExistingPassword = false,
+            sendImapId = nextPreset.sendImapId,
+            inlineStatus = null,
+        )
+    }
+
+    fun backToProviderSelection(): LocalImapEditorState {
+        if (editingAccountId != null) return this
+        return copy(
+            step = 1,
+            oauthFlow = MicrosoftOAuthFlowUiState(),
+            inlineStatus = null,
+        )
+    }
+
+    fun withDomainSelected(nextDomainIdx: Int): LocalImapEditorState {
+        val p = preset
+        val safeIdx = nextDomainIdx.coerceIn(0, (p.domains.size - 1).coerceAtLeast(0))
+        val targetDomain = p.domains.getOrNull(safeIdx)
+        val nextHost = targetDomain?.imapHost?.takeIf { it.isNotBlank() } ?: p.imapHost
+        var nextLocal = localInput
+        if (targetDomain != null && !targetDomain.freeEmail) {
+            val trimmed = localInput.trim()
+            if (trimmed.contains('@')) {
+                val beforeAt = trimmed.substringBefore('@').trim()
+                if (beforeAt.isNotEmpty()) {
+                    nextLocal = beforeAt
+                }
+            }
+        }
+        return copy(
+            domainIdx = safeIdx,
+            freeEmailOverride = false,
+            localInput = nextLocal,
+            imapHost = nextHost,
+            sendImapId = ImapProviderPresets.shouldSendImapId(nextHost, p.sendImapId),
+            inlineStatus = null,
+        )
+    }
+
+    fun withAuthType(nextAuthType: LocalImapAuthType): LocalImapEditorState {
+        if (nextAuthType == authType) return this
+        return copy(
+            authType = nextAuthType,
+            oauthFlow = MicrosoftOAuthFlowUiState(),
             inlineStatus = null,
         )
     }
 
     fun withEmailUpdated(newEmail: String): LocalImapEditorState {
-        val guessed = if (editingAccountId == null) {
-            ImapProviderPresets.guessForEmail(newEmail)
-        } else {
-            null
+        val currentPreset = preset
+        // 1. Auto-split when user pastes/types a full email matching a domain of the current provider
+        //    (including Aliyun Enterprise freeEmail custom domain fallback).
+        if (!freeEmailOverride && currentPreset.domains.isNotEmpty() && newEmail.contains('@')) {
+            val parsed = ImapProviderPresets.splitEmailForProvider(newEmail, currentPreset)
+            if (parsed.matched) {
+                val targetDomain = currentPreset.domains.getOrNull(parsed.domainIdx)
+                val nextHost = targetDomain?.imapHost?.takeIf { it.isNotBlank() } ?: currentPreset.imapHost
+                return copy(
+                    localInput = parsed.localPart,
+                    domainIdx = parsed.domainIdx,
+                    imapHost = nextHost,
+                    sendImapId = ImapProviderPresets.shouldSendImapId(nextHost, currentPreset.sendImapId),
+                    inlineStatus = null,
+                )
+            }
         }
-        return if (guessed != null && guessed.id != providerId) {
-            copy(email = newEmail, inlineStatus = null).withProviderPreset(guessed.id)
-        } else {
-            copy(email = newEmail, inlineStatus = null)
+
+        // 2. When adding a new account and user enters a full email belonging to another known provider,
+        //    switch preset + domain automatically (keeps backwards compatibility with domain auto-detection).
+        if (editingAccountId == null && newEmail.contains('@')) {
+            val matchedOther = ImapProviderPresets.matchEmailDomain(newEmail)
+            if (matchedOther != null && matchedOther.first.id != providerId) {
+                val (otherPreset, otherDomainIdx) = matchedOther
+                val split = ImapProviderPresets.splitEmailForProvider(newEmail, otherPreset)
+                val nextHost = otherPreset.effectiveImapHost(otherDomainIdx)
+                return copy(
+                    step = 2,
+                    providerId = otherPreset.id,
+                    localInput = split.localPart,
+                    domainIdx = otherDomainIdx,
+                    freeEmailOverride = false,
+                    authType = otherPreset.defaultAuthType,
+                    oauthFlow = MicrosoftOAuthFlowUiState(),
+                    imapHost = nextHost,
+                    imapPort = otherPreset.imapPort.toString(),
+                    useTls = otherPreset.useTls,
+                    sendImapId = ImapProviderPresets.shouldSendImapId(nextHost, otherPreset.sendImapId),
+                    inlineStatus = null,
+                )
+            }
         }
+
+        return copy(localInput = newEmail, inlineStatus = null)
     }
 
-    fun toConfigOrError(existingPassword: String = ""): Result<LocalImapAccountConfig> {
-        val cleanEmail = email.trim()
+    fun toConfigOrError(
+        existingPassword: String = "",
+        existingAccount: LocalImapAccountConfig? = null,
+    ): Result<LocalImapAccountConfig> {
+        val cleanEmail = assembledEmail.trim()
         val cleanHost = imapHost.trim()
         val parsedPort = imapPort.trim().toIntOrNull()
-        val effectivePassword = if (password.isNotEmpty()) password else existingPassword
+        val atPos = cleanEmail.indexOf('@')
 
-        if (cleanEmail.isEmpty() || !cleanEmail.contains('@')) {
-            return Result.failure(IllegalArgumentException("请输入有效的邮箱地址"))
+        if (cleanEmail.isEmpty() || atPos <= 0 || atPos >= cleanEmail.lastIndex) {
+            return Result.failure(IllegalArgumentException("请输入有效的邮箱地址或前缀"))
         }
         if (cleanHost.isEmpty()) {
             return Result.failure(IllegalArgumentException("请填写 IMAP 服务器地址"))
@@ -205,21 +345,78 @@ data class LocalImapEditorState(
         if (parsedPort == null || parsedPort !in 1..65535) {
             return Result.failure(IllegalArgumentException("IMAP 端口必须在 1-65535 之间"))
         }
-        if (effectivePassword.isEmpty()) {
-            return Result.failure(IllegalArgumentException("请填写邮箱授权码或应用专用密码"))
+
+        val currentPreset = preset
+        val displayName = name.trim().ifEmpty { cleanEmail }
+
+        if (authType == LocalImapAuthType.OAUTH_MICROSOFT) {
+            val cleanClientId = oauthClientId.trim()
+            val sameExistingOAuth = existingAccount != null &&
+                existingAccount.authType == LocalImapAuthType.OAUTH_MICROSOFT &&
+                existingAccount.email.equals(cleanEmail, ignoreCase = true) &&
+                existingAccount.oauthClientId.trim() == cleanClientId
+
+            val accessTok: String
+            val refreshTok: String
+            val expiresAt: Long
+            if (oauthFlow.authorized && oauthFlow.accessToken.isNotBlank()) {
+                accessTok = oauthFlow.accessToken
+                refreshTok = oauthFlow.refreshToken
+                expiresAt = oauthFlow.expiresAtWallMs
+            } else if (sameExistingOAuth && existingAccount!!.hasOAuthCredentials) {
+                accessTok = existingAccount.oauthAccessToken
+                refreshTok = existingAccount.oauthRefreshToken
+                expiresAt = existingAccount.oauthTokenExpiresAtMs
+            } else {
+                return Result.failure(IllegalArgumentException("请先点击「获取微软设备码授权」完成登录授权"))
+            }
+
+            return Result.success(
+                LocalImapAccountConfig(
+                    id = editingAccountId.orEmpty(),
+                    name = displayName,
+                    provider = currentPreset.id,
+                    email = cleanEmail,
+                    imapHost = cleanHost,
+                    imapPort = parsedPort,
+                    useTls = useTls,
+                    authType = LocalImapAuthType.OAUTH_MICROSOFT,
+                    password = "",
+                    oauthClientId = cleanClientId,
+                    oauthAccessToken = accessTok,
+                    oauthRefreshToken = refreshTok,
+                    oauthTokenExpiresAtMs = expiresAt,
+                    mailbox = mailbox.trim().ifEmpty { "INBOX" },
+                    monitorSpam = monitorSpam,
+                    sendImapId = ImapProviderPresets.shouldSendImapId(cleanHost, sendImapId),
+                    markReadOnCopy = markReadOnCopy,
+                    enabled = enabled,
+                )
+            )
         }
 
-        val preset = ImapProviderPresets.byId(providerId)
-        val displayName = name.trim().ifEmpty { preset.displayName }
+        val fallbackPassword = existingPassword.ifEmpty {
+            if (existingAccount?.authType == LocalImapAuthType.PASSWORD) existingAccount.password else ""
+        }
+        val effectivePassword = if (password.isNotEmpty()) {
+            ImapProviderPresets.cleanPasswordForProvider(currentPreset.id, password)
+        } else {
+            fallbackPassword
+        }
+        if (effectivePassword.isEmpty()) {
+            return Result.failure(IllegalArgumentException("请填写${currentPreset.passwordLabel}"))
+        }
+
         return Result.success(
             LocalImapAccountConfig(
                 id = editingAccountId.orEmpty(),
                 name = displayName,
-                provider = preset.id,
+                provider = currentPreset.id,
                 email = cleanEmail,
                 imapHost = cleanHost,
                 imapPort = parsedPort,
                 useTls = useTls,
+                authType = LocalImapAuthType.PASSWORD,
                 password = effectivePassword,
                 mailbox = mailbox.trim().ifEmpty { "INBOX" },
                 monitorSpam = monitorSpam,
@@ -232,16 +429,27 @@ data class LocalImapEditorState(
 
     companion object {
         fun fromExisting(account: LocalImapAccountConfig): LocalImapEditorState {
+            val preset = ImapProviderPresets.byId(account.provider)
+            val split = ImapProviderPresets.splitEmailForProvider(account.email, preset)
+            val freeOverride = preset.domains.isNotEmpty() && !split.matched
             return LocalImapEditorState(
+                step = 2,
                 editingAccountId = account.id,
-                providerId = ImapProviderPresets.byId(account.provider).id,
+                providerId = preset.id,
                 name = account.name,
-                email = account.email,
+                localInput = split.localPart,
+                domainIdx = split.domainIdx,
+                freeEmailOverride = freeOverride,
+                authType = account.authType,
+                oauthClientId = account.oauthClientId,
+                hasExistingOAuthToken = account.authType == LocalImapAuthType.OAUTH_MICROSOFT &&
+                    account.hasOAuthCredentials,
                 imapHost = account.imapHost,
                 imapPort = account.imapPort.toString(),
                 useTls = account.useTls,
                 password = "",
-                hasExistingPassword = account.password.isNotEmpty(),
+                hasExistingPassword = account.authType == LocalImapAuthType.PASSWORD &&
+                    account.password.isNotEmpty(),
                 mailbox = account.mailbox,
                 monitorSpam = account.monitorSpam,
                 sendImapId = account.sendImapId,
@@ -327,6 +535,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var deviceNameSyncJob: Job? = null
     private var copyFeedbackJob: Job? = null
     private var autoLanScannedOnce = false
+
+    // Monotonic sequence & job handle ensuring Microsoft OAuth2 device-code polling is always
+    // cancelled on dialog dismiss, step-back, provider/auth switch, or ViewModel teardown.
+    private val oauthFlowSeq = AtomicLong(0L)
+    private var oauthPollJob: Job? = null
 
     // Monotonic version & commit lock serializing QR pairing, manual save, and unpair
     // so an in-flight pairing response can NEVER resurrect credentials after unpair!
@@ -1068,10 +1281,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         Fy1OtpApp.syncMonitoringRuntime(appContext)
     }
 
-    fun setCopyAutoMarksRead(enabled: Boolean) {
-        container?.credentialStore?.updatePreferences { it.copy(copyAutoMarksRead = enabled) }
-    }
-
     fun setLockScreenMaskCode(enabled: Boolean) {
         container?.credentialStore?.updatePreferences { it.copy(lockScreenMaskCode = enabled) }
     }
@@ -1137,18 +1346,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openAddLocalImapDialog() {
-        _uiState.update { it.copy(localImapEditor = LocalImapEditorState()) }
+        cancelActiveOAuthFlow()
+        _uiState.update { it.copy(localImapEditor = LocalImapEditorState(step = 1)) }
     }
 
-    fun openEditLocalImapDialog(account: LocalImapAccountConfig) {
+    fun openEditLocalImapDialog(account: LocalImapAccountConfig, startOAuthImmediately: Boolean = false) {
+        cancelActiveOAuthFlow()
         _uiState.update { it.copy(localImapEditor = LocalImapEditorState.fromExisting(account)) }
+        if (startOAuthImmediately && account.authType == LocalImapAuthType.OAUTH_MICROSOFT) {
+            startMicrosoftOAuthDeviceCode()
+        }
     }
 
     fun dismissLocalImapDialog() {
+        cancelActiveOAuthFlow()
         _uiState.update { it.copy(localImapEditor = null) }
     }
 
+    fun backToEmailProviderSelection() {
+        cancelActiveOAuthFlow()
+        _uiState.update { prev ->
+            val ed = prev.localImapEditor ?: return@update prev
+            prev.copy(localImapEditor = ed.backToProviderSelection())
+        }
+    }
+
     fun selectImapProviderPreset(presetId: String) {
+        cancelActiveOAuthFlow()
         _uiState.update { prev ->
             val ed = prev.localImapEditor ?: return@update prev
             prev.copy(localImapEditor = ed.withProviderPreset(presetId))
@@ -1156,9 +1380,162 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateLocalImapEditor(transform: (LocalImapEditorState) -> LocalImapEditorState) {
+        var shouldCancelOAuth = false
         _uiState.update { prev ->
             val ed = prev.localImapEditor ?: return@update prev
-            prev.copy(localImapEditor = transform(ed))
+            val next = transform(ed)
+            if (next.authType != ed.authType ||
+                next.providerId != ed.providerId ||
+                next.oauthClientId != ed.oauthClientId
+            ) {
+                shouldCancelOAuth = true
+            }
+            prev.copy(localImapEditor = next)
+        }
+        if (shouldCancelOAuth) {
+            cancelActiveOAuthFlow()
+        }
+    }
+
+    private fun cancelActiveOAuthFlow() {
+        oauthFlowSeq.incrementAndGet()
+        oauthPollJob?.cancel()
+        oauthPollJob = null
+    }
+
+    fun startMicrosoftOAuthDeviceCode() {
+        val c = container ?: return
+        val editor = _uiState.value.localImapEditor ?: return
+        if (editor.authType != LocalImapAuthType.OAUTH_MICROSOFT) return
+
+        val assembled = editor.assembledEmail.trim()
+        val atIdx = assembled.indexOf('@')
+        if (assembled.isEmpty() || atIdx <= 0 || atIdx >= assembled.lastIndex) {
+            _uiState.update { prev ->
+                prev.copy(
+                    localImapEditor = prev.localImapEditor?.copy(
+                        inlineStatus = InlineNotice(BannerTone.ERROR, "请先填写完整的 Outlook / Microsoft 365 邮箱地址")
+                    )
+                )
+            }
+            return
+        }
+
+        val seq = oauthFlowSeq.incrementAndGet()
+        oauthPollJob?.cancel()
+        val clientId = editor.oauthClientId.trim()
+
+        _uiState.update { prev ->
+            val cur = prev.localImapEditor ?: return@update prev
+            prev.copy(
+                localImapEditor = cur.copy(
+                    inlineStatus = null,
+                    oauthFlow = MicrosoftOAuthFlowUiState(
+                        requestingCode = true,
+                        statusMessage = "正在向微软申请一次性设备码…",
+                    ),
+                )
+            )
+        }
+
+        oauthPollJob = viewModelScope.launch {
+            val dcRes = c.microsoftOAuthClient.startDeviceCode(clientId)
+            if (oauthFlowSeq.get() != seq) return@launch
+
+            val dc = dcRes.getOrElse { err ->
+                _uiState.update { prev ->
+                    val cur = prev.localImapEditor ?: return@update prev
+                    prev.copy(
+                        localImapEditor = cur.copy(
+                            oauthFlow = MicrosoftOAuthFlowUiState(
+                                errorMessage = err.message ?: "获取微软设备码失败，请检查网络后重试",
+                            )
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            _uiState.update { prev ->
+                val cur = prev.localImapEditor ?: return@update prev
+                prev.copy(
+                    localImapEditor = cur.copy(
+                        oauthFlow = MicrosoftOAuthFlowUiState(
+                            requestingCode = false,
+                            polling = true,
+                            userCode = dc.userCode,
+                            verificationUri = dc.verificationUri,
+                            statusMessage = "请复制上方代码并在系统浏览器中完成微软账号登录授权…",
+                        )
+                    )
+                )
+            }
+
+            var intervalSec = dc.intervalSec.coerceAtLeast(2)
+            while (oauthFlowSeq.get() == seq) {
+                val now = System.currentTimeMillis()
+                if (now >= dc.expiresAtWallMs) {
+                    _uiState.update { prev ->
+                        val cur = prev.localImapEditor ?: return@update prev
+                        prev.copy(
+                            localImapEditor = cur.copy(
+                                oauthFlow = cur.oauthFlow.copy(
+                                    polling = false,
+                                    statusMessage = "",
+                                    errorMessage = "设备码已超时，请重新点击获取授权码",
+                                )
+                            )
+                        )
+                    }
+                    return@launch
+                }
+
+                delay(intervalSec * 1_000L)
+                if (oauthFlowSeq.get() != seq) return@launch
+
+                when (val outcome = c.microsoftOAuthClient.pollDeviceCodeOnce(clientId, dc.deviceCode)) {
+                    DeviceCodePollOutcome.Pending -> Unit
+                    DeviceCodePollOutcome.SlowDown -> {
+                        intervalSec = (intervalSec + 3).coerceAtMost(20)
+                    }
+                    is DeviceCodePollOutcome.Failed -> {
+                        if (oauthFlowSeq.get() != seq) return@launch
+                        _uiState.update { prev ->
+                            val cur = prev.localImapEditor ?: return@update prev
+                            prev.copy(
+                                localImapEditor = cur.copy(
+                                    oauthFlow = cur.oauthFlow.copy(
+                                        polling = false,
+                                        statusMessage = "",
+                                        errorMessage = outcome.message,
+                                    )
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+                    is DeviceCodePollOutcome.Authorized -> {
+                        if (oauthFlowSeq.get() != seq) return@launch
+                        val tok = outcome.token
+                        _uiState.update { prev ->
+                            val cur = prev.localImapEditor ?: return@update prev
+                            prev.copy(
+                                localImapEditor = cur.copy(
+                                    inlineStatus = null,
+                                    oauthFlow = MicrosoftOAuthFlowUiState(
+                                        authorized = true,
+                                        accessToken = tok.accessToken,
+                                        refreshToken = tok.refreshToken,
+                                        expiresAtWallMs = tok.expiresAtWallMs,
+                                        statusMessage = "微软 OAuth2 授权已完成，点击下方「保存并启用」立即监听",
+                                    ),
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+                }
+            }
         }
     }
 
@@ -1167,8 +1544,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val editor = _uiState.value.localImapEditor ?: return
         if (editor.testing || editor.saving) return
 
-        val existingPwd = editor.editingAccountId?.let { c.localImapStore.getAccount(it)?.password }.orEmpty()
-        val cfg = editor.toConfigOrError(existingPassword = existingPwd).getOrElse { err ->
+        val existingAccount = editor.editingAccountId?.let { c.localImapStore.getAccount(it) }
+        val cfg = editor.toConfigOrError(
+            existingPassword = existingAccount?.password.orEmpty(),
+            existingAccount = existingAccount,
+        ).getOrElse { err ->
             _uiState.update { prev ->
                 prev.copy(
                     localImapEditor = prev.localImapEditor?.copy(
@@ -1206,8 +1586,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val editor = _uiState.value.localImapEditor ?: return
         if (editor.saving) return
 
-        val existingPwd = editor.editingAccountId?.let { c.localImapStore.getAccount(it)?.password }.orEmpty()
-        val cfg = editor.toConfigOrError(existingPassword = existingPwd).getOrElse { err ->
+        val existingAccount = editor.editingAccountId?.let { c.localImapStore.getAccount(it) }
+        val cfg = editor.toConfigOrError(
+            existingPassword = existingAccount?.password.orEmpty(),
+            existingAccount = existingAccount,
+        ).getOrElse { err ->
             _uiState.update { prev ->
                 prev.copy(
                     localImapEditor = prev.localImapEditor?.copy(
@@ -1221,6 +1604,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val saved = c.localImapStore.upsertAccount(cfg)
         saved.fold(
             onSuccess = { acc ->
+                cancelActiveOAuthFlow()
                 Fy1OtpApp.syncMonitoringRuntime(appContext)
                 _uiState.update { prev ->
                     prev.copy(
@@ -1306,8 +1690,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setAutoStartOnBoot(enabled: Boolean) {
-        container?.credentialStore?.updatePreferences { it.copy(autoStartOnBoot = enabled) }
+    fun setScreenOffKeepaliveEnabled(enabled: Boolean) {
+        val c = container ?: return
+        c.credentialStore.updatePreferences { it.copy(screenOffKeepaliveEnabled = enabled) }
+        Fy1OtpApp.syncMonitoringRuntime(appContext)
+    }
+
+    override fun onCleared() {
+        cancelActiveOAuthFlow()
+        super.onCleared()
     }
 
     fun setNotificationFallbackEnabled(enabled: Boolean) {

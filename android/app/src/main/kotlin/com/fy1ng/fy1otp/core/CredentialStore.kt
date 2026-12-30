@@ -35,6 +35,7 @@ data class AppPreferences(
     val copyAutoMarksRead: Boolean = true,
     val lockScreenMaskCode: Boolean = true,
     val excludeFromRecents: Boolean = false,
+    val screenOffKeepaliveEnabled: Boolean = false,
     val localImapCoexistenceMode: LocalImapCoexistenceMode = LocalImapCoexistenceMode.AUTO_PAUSE_WHEN_SERVER_CONNECTED,
 ) {
     companion object {
@@ -150,7 +151,8 @@ class AndroidFileStorageBackend(context: Context) : CredentialStorageBackend {
         return AppPreferences(
             monitoringEnabled = prefs.getBoolean("monitoring_enabled", false),
             notificationFallbackEnabled = prefs.getBoolean("notification_fallback_enabled", false),
-            autoStartOnBoot = prefs.getBoolean("auto_start_boot", true),
+            // Always enabled by product policy (toggle removed from UI; normalize legacy false values).
+            autoStartOnBoot = true,
             redactedMode = prefs.getBoolean("redacted_mode", false),
             deviceId = deviceId,
             deviceName = deviceName,
@@ -161,9 +163,11 @@ class AndroidFileStorageBackend(context: Context) : CredentialStorageBackend {
             nativeLiveUpdatesEnabled = prefs.getBoolean("native_live_updates_enabled", true),
             floatingIslandEnabled = prefs.getBoolean("floating_island_enabled", false),
             floatingIslandOffsetDp = prefs.getInt("floating_island_offset_dp", 6).coerceIn(0, 48),
-            copyAutoMarksRead = prefs.getBoolean("copy_auto_marks_read", true),
+            // Always enabled by product policy (toggle removed from UI; normalize legacy false values).
+            copyAutoMarksRead = true,
             lockScreenMaskCode = prefs.getBoolean("lock_screen_mask_code", true),
             excludeFromRecents = prefs.getBoolean("exclude_from_recents", false),
+            screenOffKeepaliveEnabled = prefs.getBoolean("screen_off_keepalive_enabled", false),
             localImapCoexistenceMode = coexistenceMode,
         )
     }
@@ -183,9 +187,10 @@ class AndroidFileStorageBackend(context: Context) : CredentialStorageBackend {
             .putBoolean("native_live_updates_enabled", prefs.nativeLiveUpdatesEnabled)
             .putBoolean("floating_island_enabled", prefs.floatingIslandEnabled)
             .putInt("floating_island_offset_dp", prefs.floatingIslandOffsetDp.coerceIn(0, 48))
-            .putBoolean("copy_auto_marks_read", prefs.copyAutoMarksRead)
+            .putBoolean("copy_auto_marks_read", true)
             .putBoolean("lock_screen_mask_code", prefs.lockScreenMaskCode)
             .putBoolean("exclude_from_recents", prefs.excludeFromRecents)
+            .putBoolean("screen_off_keepalive_enabled", prefs.screenOffKeepaliveEnabled)
             .putString("local_imap_coexistence_mode", prefs.localImapCoexistenceMode.name)
             .apply()
     }

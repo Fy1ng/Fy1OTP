@@ -12,12 +12,13 @@ import org.junit.Test
 class MainUiArchitectureTest {
 
     @Test
-    fun navTabsFollowStatusActivitySettingsOrder() {
+    fun navTabsFollowStatusEmailActivitySettingsOrder() {
         assertEquals(
-            listOf(NavTab.STATUS, NavTab.ACTIVITY, NavTab.SETTINGS),
+            listOf(NavTab.STATUS, NavTab.EMAIL, NavTab.ACTIVITY, NavTab.SETTINGS),
             NavTab.entries,
         )
         assertEquals("监听状态", NavTab.STATUS.label)
+        assertEquals("邮箱监听", NavTab.EMAIL.label)
         assertEquals("转发动态", NavTab.ACTIVITY.label)
         assertEquals("偏好设置", NavTab.SETTINGS.label)
     }

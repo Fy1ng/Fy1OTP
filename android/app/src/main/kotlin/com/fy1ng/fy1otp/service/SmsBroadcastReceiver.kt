@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.provider.Telephony
 import com.fy1ng.fy1otp.Fy1OtpApp
+import com.fy1ng.fy1otp.core.WakeLockHelper
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -68,15 +69,21 @@ class SmsBroadcastReceiver : BroadcastReceiver() {
         }
 
         val pendingResult = goAsync()
+        // Synchronously acquire per-message bounded partial wake locks on the broadcast callback thread
+        // so Doze cannot re-suspend CPU before the coroutine schedules or during 1s/2.5s/6s HTTP retries.
+        val messagesWithLeases = messages.map { sms ->
+            sms to WakeLockHelper.acquireBounded(context, "Fy1OTP:SmsBroadcastRelay", 15_000L)
+        }
         container.appScope.launch {
             try {
                 // Submit onto engine's own appScope first so broadcast timeout never cancels
-                // the engine's retry scheduling or TTL cleanup.
-                val deferreds = messages.map { sms ->
+                // the engine's retry scheduling or WakeLease ownership.
+                val deferreds = messagesWithLeases.map { (sms, lease) ->
                     container.relayEngine.submitIncomingSms(
                         sender = sms.sender,
                         body = sms.fullBody,
                         simSlot = simSlot,
+                        wakeLease = lease,
                     )
                 }
                 withTimeoutOrNull(5_500L) {

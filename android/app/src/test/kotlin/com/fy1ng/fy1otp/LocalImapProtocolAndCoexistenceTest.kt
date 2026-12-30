@@ -869,17 +869,18 @@ class LocalImapProtocolAndCoexistenceTest {
         assertEquals("591827", ext.code)
         assertTrue(ext.autoMarkEligible)
 
-        // Verify provider presets contract
+        // Verify unified multi-domain provider presets contract (126/yeah merged under 163; Aliyun personal + enterprise)
         assertEquals("imap.qq.com", ImapProviderPresets.QQ.imapHost)
         assertEquals(993, ImapProviderPresets.QQ.imapPort)
-        assertEquals("imap.163.com", ImapProviderPresets.NETEASE_163.imapHost)
+        assertEquals("imap.163.com", ImapProviderPresets.NETEASE_163.effectiveImapHost(0))
+        assertEquals("imap.126.com", ImapProviderPresets.NETEASE_163.effectiveImapHost(1))
+        assertEquals("imap.yeah.net", ImapProviderPresets.NETEASE_163.effectiveImapHost(2))
         assertTrue(ImapProviderPresets.NETEASE_163.sendImapId)
-        assertEquals("imap.126.com", ImapProviderPresets.NETEASE_126.imapHost)
-        assertTrue(ImapProviderPresets.NETEASE_126.sendImapId)
         assertEquals("imap.feishu.cn", ImapProviderPresets.FEISHU.imapHost)
-        assertEquals("imap.qiye.aliyun.com", ImapProviderPresets.ALIYUN.imapHost)
+        assertEquals("imap.aliyun.com", ImapProviderPresets.ALIYUN.effectiveImapHost(0))
+        assertEquals("imap.qiye.aliyun.com", ImapProviderPresets.ALIYUN.effectiveImapHost(1))
         assertEquals(ImapProviderPresets.QQ, ImapProviderPresets.guessForEmail("12345@foxmail.com"))
-        assertEquals(ImapProviderPresets.NETEASE_126, ImapProviderPresets.guessForEmail("u@yeah.net"))
+        assertEquals(ImapProviderPresets.NETEASE_163, ImapProviderPresets.guessForEmail("u@yeah.net"))
     }
 
     @Test

@@ -166,3 +166,16 @@ func TestBypassMatchingCrossPlatform(t *testing.T) {
 		t.Fatalf("gmail.googleapis.com must not match domestic/local bypass list")
 	}
 }
+
+func TestIsOverseasMailOrOAuthHost(t *testing.T) {
+	for _, h := range []string{"imap.gmail.com:993", "outlook.office365.com:993", "imap.mail.yahoo.com:993", "imap.ymail.com:993"} {
+		if !IsOverseasMailOrOAuthHost(h) {
+			t.Fatalf("expected %s to be classified as overseas mail/oauth host", h)
+		}
+	}
+	for _, h := range []string{"imap.qq.com:993", "imap.163.com:993", "imap.mail.me.com:993", "imap.aliyun.com:993"} {
+		if IsOverseasMailOrOAuthHost(h) {
+			t.Fatalf("expected %s to stay direct-first (not overseas-proxy-first)", h)
+		}
+	}
+}

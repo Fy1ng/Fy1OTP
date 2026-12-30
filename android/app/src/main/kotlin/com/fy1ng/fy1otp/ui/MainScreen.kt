@@ -1,6 +1,8 @@
 package com.fy1ng.fy1otp.ui
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,6 +29,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,6 +38,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -47,14 +52,18 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.DynamicFeed
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -74,11 +83,15 @@ import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -89,6 +102,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -118,9 +132,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -135,6 +152,7 @@ import com.fy1ng.fy1otp.core.IncomingOtp
 import com.fy1ng.fy1otp.core.IncomingOtpSource
 import com.fy1ng.fy1otp.core.LocalImapAccountConfig
 import com.fy1ng.fy1otp.core.LocalImapAccountStatus
+import com.fy1ng.fy1otp.core.LocalImapAuthType
 import com.fy1ng.fy1otp.core.LocalImapCoexistenceMode
 import com.fy1ng.fy1otp.core.NotificationRedactionKind
 import com.fy1ng.fy1otp.core.RelayActivityItem
@@ -195,8 +213,20 @@ fun MainScreen(
     }
 
     val statusScroll = rememberScrollState()
+    val emailScroll = rememberScrollState()
     val activityScroll = rememberScrollState()
     val settingsScroll = rememberScrollState()
+
+    val onOpenExternalUrl: (String) -> Unit = { url ->
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.onFailure {
+            viewModel.showInfoNotice("未能自动打开系统浏览器，请点击「复制链接」后手动访问")
+        }
+    }
 
     val onRequestSmsPermission = { smsPermLauncher.launch(Manifest.permission.RECEIVE_SMS) }
     val onRequestNotificationPermission = {
@@ -316,6 +346,7 @@ fun MainScreen(
             ) { targetTab ->
                 val scrollState = when (targetTab) {
                     NavTab.STATUS -> statusScroll
+                    NavTab.EMAIL -> emailScroll
                     NavTab.ACTIVITY -> activityScroll
                     NavTab.SETTINGS -> settingsScroll
                 }
@@ -362,8 +393,21 @@ fun MainScreen(
                             onCopiedNotice = { msg -> viewModel.showInfoNotice(msg) },
                             onOpenAppDetails = onOpenAppDetails,
                             onOpenQrScanner = { viewModel.openQrScanner(true) },
+                            onGoEmailTab = { viewModel.selectTab(NavTab.EMAIL) },
                             onGoSettingsTab = { viewModel.selectTab(NavTab.SETTINGS) },
                             onTestConnection = viewModel::testCurrentConnection,
+                        )
+
+                        NavTab.EMAIL -> EmailTabContent(
+                            state = state,
+                            onCoexistenceModeSelect = viewModel::setLocalImapCoexistenceMode,
+                            onAddLocalImap = viewModel::openAddLocalImapDialog,
+                            onEditLocalImap = { acc -> viewModel.openEditLocalImapDialog(acc, startOAuthImmediately = false) },
+                            onReauthorizeLocalImap = { acc -> viewModel.openEditLocalImapDialog(acc, startOAuthImmediately = true) },
+                            onToggleLocalImapEnabled = viewModel::toggleLocalImapAccountEnabled,
+                            onTestLocalImap = viewModel::testExistingLocalImapAccount,
+                            onRetryLocalImap = viewModel::retryLocalImapAccount,
+                            onRequestDeleteLocalImap = viewModel::requestDeleteLocalImapAccount,
                         )
 
                         NavTab.ACTIVITY -> ActivityTabContent(
@@ -383,7 +427,6 @@ fun MainScreen(
                             onDraftTokenChange = viewModel::updateDraftBearerToken,
                             onSaveManual = viewModel::saveManualConnection,
                             onReversePushToggle = viewModel::setReversePushEnabled,
-                            onCopyAutoMarksReadToggle = viewModel::setCopyAutoMarksRead,
                             onLockScreenMaskToggle = viewModel::setLockScreenMaskCode,
                             onNativeLiveUpdatesToggle = viewModel::setNativeLiveUpdatesEnabled,
                             onOpenPromotedSettings = onOpenPromotedNotificationSettings,
@@ -391,13 +434,6 @@ fun MainScreen(
                             onOpenOverlaySettings = onOpenOverlayPermissionSettings,
                             onFloatingIslandOffsetChange = viewModel::setFloatingIslandOffsetDp,
                             onPreviewOtpAlert = viewModel::previewOtpAlert,
-                            onCoexistenceModeSelect = viewModel::setLocalImapCoexistenceMode,
-                            onAddLocalImap = viewModel::openAddLocalImapDialog,
-                            onEditLocalImap = viewModel::openEditLocalImapDialog,
-                            onToggleLocalImapEnabled = viewModel::toggleLocalImapAccountEnabled,
-                            onTestLocalImap = viewModel::testExistingLocalImapAccount,
-                            onRetryLocalImap = viewModel::retryLocalImapAccount,
-                            onRequestDeleteLocalImap = viewModel::requestDeleteLocalImapAccount,
                             onRequestSmsPermission = onRequestSmsPermission,
                             onRequestNotificationPermission = onRequestNotificationPermission,
                             onRequestIgnoreBattery = onRequestIgnoreBattery,
@@ -408,7 +444,7 @@ fun MainScreen(
                             onToggleRecentsLockConfirmed = viewModel::setRecentsLockConfirmed,
                             onOpenAppDetails = onOpenAppDetails,
                             onRedactedToggle = viewModel::setRedactedMode,
-                            onBootAutoStartToggle = viewModel::setAutoStartOnBoot,
+                            onScreenOffKeepaliveToggle = viewModel::setScreenOffKeepaliveEnabled,
                             onExcludeFromRecentsToggle = viewModel::setExcludeFromRecents,
                             onOpenFgsChannelSettings = viewModel::openFgsChannelSettings,
                             onSaveDeviceName = viewModel::setDeviceName,
@@ -464,11 +500,15 @@ fun MainScreen(
     }
 
     state.localImapEditor?.let { editor ->
-        LocalImapAccountDialog(
+        EmailAccountWizardDialog(
             editor = editor,
             onDismiss = viewModel::dismissLocalImapDialog,
+            onBackToProviders = viewModel::backToEmailProviderSelection,
             onSelectPreset = viewModel::selectImapProviderPreset,
             onUpdate = viewModel::updateLocalImapEditor,
+            onStartMicrosoftOAuth = viewModel::startMicrosoftOAuthDeviceCode,
+            onOpenExternalUrl = onOpenExternalUrl,
+            onCopiedNotice = viewModel::showInfoNotice,
             onTestConnection = viewModel::testLocalImapDraftConnection,
             onSave = viewModel::saveLocalImapDraft,
         )
@@ -547,9 +587,10 @@ private fun BottomTabNavigation(
     val p = LocalFy1OtpPalette.current
     val items = remember {
         listOf(
-            BottomNavSpec(NavTab.STATUS, Icons.Filled.Shield, Icons.Outlined.Shield, "监听状态"),
-            BottomNavSpec(NavTab.ACTIVITY, Icons.Filled.DynamicFeed, Icons.Outlined.DynamicFeed, "转发动态"),
-            BottomNavSpec(NavTab.SETTINGS, Icons.Filled.Settings, Icons.Outlined.Settings, "偏好设置"),
+            BottomNavSpec(NavTab.STATUS, Icons.Filled.Shield, Icons.Outlined.Shield, NavTab.STATUS.label),
+            BottomNavSpec(NavTab.EMAIL, Icons.Filled.Email, Icons.Outlined.Email, NavTab.EMAIL.label),
+            BottomNavSpec(NavTab.ACTIVITY, Icons.Filled.DynamicFeed, Icons.Outlined.DynamicFeed, NavTab.ACTIVITY.label),
+            BottomNavSpec(NavTab.SETTINGS, Icons.Filled.Settings, Icons.Outlined.Settings, NavTab.SETTINGS.label),
         )
     }
     Column(modifier = Modifier.background(p.surface)) {
@@ -558,13 +599,14 @@ private fun BottomTabNavigation(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
         ) {
-            val gap = 6.dp
-            val slotWidth = ((maxWidth - gap * 2) / 3f).coerceAtLeast(0.dp)
+            val gap = 4.dp
+            val slotWidth = ((maxWidth - gap * (items.size - 1)) / items.size.toFloat()).coerceAtLeast(0.dp)
             val tabHeight = 54.dp
+            val activeIndex = items.indexOfFirst { it.tab == activeTab }.coerceAtLeast(0)
             val sliderOffsetX by animateDpAsState(
-                targetValue = (slotWidth + gap) * activeTab.ordinal,
+                targetValue = (slotWidth + gap) * activeIndex,
                 animationSpec = spring(
                     dampingRatio = 0.86f,
                     stiffness = Spring.StiffnessMedium,
@@ -612,7 +654,8 @@ private fun BottomTabNavigation(
                             .weight(1f)
                             .height(tabHeight)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable(role = Role.Tab) { onSelectTab(item.tab) },
+                            .clickable(role = Role.Tab) { onSelectTab(item.tab) }
+                            .padding(horizontal = 2.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -621,17 +664,20 @@ private fun BottomTabNavigation(
                             contentDescription = item.label,
                             tint = iconColor,
                             modifier = Modifier
-                                .size(23.dp)
+                                .size(22.dp)
                                 .scale(iconScale),
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = item.label,
                             style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 11.5.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                             ),
                             color = labelColor,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -938,6 +984,7 @@ private fun StatusTabContent(
     onCopiedNotice: (String) -> Unit,
     onOpenAppDetails: () -> Unit,
     onOpenQrScanner: () -> Unit,
+    onGoEmailTab: () -> Unit,
     onGoSettingsTab: () -> Unit,
     onTestConnection: () -> Unit,
 ) {
@@ -1066,7 +1113,11 @@ private fun StatusTabContent(
                         coexistenceStatus = state.coexistenceStatus,
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(role = Role.Button, onClick = onGoEmailTab)
+                            .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -2220,7 +2271,6 @@ private fun ServerConnectionSection(
 private fun OtpAlertsAndIslandCard(
     state: MainUiState,
     onReversePushToggle: (Boolean) -> Unit,
-    onCopyAutoMarksReadToggle: (Boolean) -> Unit,
     onLockScreenMaskToggle: (Boolean) -> Unit,
     onNativeLiveUpdatesToggle: (Boolean) -> Unit,
     onOpenPromotedSettings: () -> Unit,
@@ -2232,6 +2282,8 @@ private fun OtpAlertsAndIslandCard(
     val p = LocalFy1OtpPalette.current
     val prefs = state.preferences
     val cap = state.liveUpdateCapability
+    val showNativeLiveUpdates = cap.status == LiveUpdateSupportStatus.ENABLED ||
+        cap.status == LiveUpdateSupportStatus.DISABLED_BY_USER
 
     val (liveCapLabel, liveCapTone) = when (cap.status) {
         LiveUpdateSupportStatus.ENABLED -> "已启用" to PillTone.SUCCESS
@@ -2260,66 +2312,57 @@ private fun OtpAlertsAndIslandCard(
         Spacer(Modifier.height(12.dp))
 
         SettingToggleRow(
-            title = "复制后自动标为已读并收起提醒",
-            subtitle = "点击复制验证码后自动同步已读状态并关闭通知与悬浮胶囊",
-            checked = prefs.copyAutoMarksRead,
-            onCheckedChange = onCopyAutoMarksReadToggle,
-        )
-
-        Spacer(Modifier.height(12.dp))
-        HorizontalDivider(thickness = 1.dp, color = p.border)
-        Spacer(Modifier.height(12.dp))
-
-        SettingToggleRow(
             title = "锁屏隐藏验证码原文",
             subtitle = "锁屏界面仅提示收到新验证码，解锁后再展示验证码与快捷操作",
             checked = prefs.lockScreenMaskCode,
             onCheckedChange = onLockScreenMaskToggle,
         )
 
-        Spacer(Modifier.height(12.dp))
-        HorizontalDivider(thickness = 1.dp, color = p.border)
-        Spacer(Modifier.height(12.dp))
+        if (showNativeLiveUpdates) {
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(thickness = 1.dp, color = p.border)
+            Spacer(Modifier.height(12.dp))
 
-        // Android 16 Native Live Updates (Promoted Ongoing Notification)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+            // Android 16 Native Live Updates (only shown when OS/ROM exposes promoted ongoing notifications)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Android 16 原生实况通知",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = p.ink,
+                        )
+                        StatusPill(text = liveCapLabel, tone = liveCapTone)
+                    }
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "Android 16 原生实况通知",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = p.ink,
+                        text = cap.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkMuted,
                     )
-                    StatusPill(text = liveCapLabel, tone = liveCapTone)
                 }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = cap.summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = p.inkMuted,
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = prefs.nativeLiveUpdatesEnabled,
+                    onCheckedChange = onNativeLiveUpdatesToggle,
+                    colors = fy1SwitchColors(),
                 )
             }
-            Spacer(Modifier.width(12.dp))
-            Switch(
-                checked = prefs.nativeLiveUpdatesEnabled,
-                onCheckedChange = onNativeLiveUpdatesToggle,
-                colors = fy1SwitchColors(),
-            )
-        }
-        if (cap.canOpenPromotionSettings) {
-            Spacer(Modifier.height(8.dp))
-            SecondaryActionButton(
-                text = if (cap.status == LiveUpdateSupportStatus.ENABLED) "系统实况通知设置" else "去系统开启",
-                onClick = onOpenPromotedSettings,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (cap.canOpenPromotionSettings) {
+                Spacer(Modifier.height(8.dp))
+                SecondaryActionButton(
+                    text = if (cap.status == LiveUpdateSupportStatus.ENABLED) "系统实况通知设置" else "去系统开启",
+                    onClick = onOpenPromotedSettings,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
 
         Spacer(Modifier.height(12.dp))
@@ -2433,11 +2476,38 @@ private fun OtpAlertsAndIslandCard(
 }
 
 @Composable
+private fun EmailTabContent(
+    state: MainUiState,
+    onCoexistenceModeSelect: (LocalImapCoexistenceMode) -> Unit,
+    onAddLocalImap: () -> Unit,
+    onEditLocalImap: (LocalImapAccountConfig) -> Unit,
+    onReauthorizeLocalImap: (LocalImapAccountConfig) -> Unit,
+    onToggleLocalImapEnabled: (String, Boolean) -> Unit,
+    onTestLocalImap: (LocalImapAccountConfig) -> Unit,
+    onRetryLocalImap: (String) -> Unit,
+    onRequestDeleteLocalImap: (LocalImapAccountConfig) -> Unit,
+) {
+    LocalImapCard(
+        state = state,
+        onCoexistenceModeSelect = onCoexistenceModeSelect,
+        onAddAccount = onAddLocalImap,
+        onEditAccount = onEditLocalImap,
+        onReauthorizeAccount = onReauthorizeLocalImap,
+        onToggleEnabled = onToggleLocalImapEnabled,
+        onTestAccount = onTestLocalImap,
+        onRetryAccount = onRetryLocalImap,
+        onRequestDelete = onRequestDeleteLocalImap,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun LocalImapCard(
     state: MainUiState,
     onCoexistenceModeSelect: (LocalImapCoexistenceMode) -> Unit,
     onAddAccount: () -> Unit,
     onEditAccount: (LocalImapAccountConfig) -> Unit,
+    onReauthorizeAccount: (LocalImapAccountConfig) -> Unit,
     onToggleEnabled: (String, Boolean) -> Unit,
     onTestAccount: (LocalImapAccountConfig) -> Unit,
     onRetryAccount: (String) -> Unit,
@@ -2445,6 +2515,7 @@ private fun LocalImapCard(
 ) {
     val p = LocalFy1OtpPalette.current
     val mode = state.preferences.localImapCoexistenceMode
+    val hasAccounts = state.localImapAccounts.isNotEmpty()
 
     val modeOptions = remember {
         listOf(
@@ -2456,10 +2527,10 @@ private fun LocalImapCard(
 
     val modeHint = when (mode) {
         LocalImapCoexistenceMode.AUTO_PAUSE_WHEN_SERVER_CONNECTED ->
-            if (state.localImapAccounts.isNotEmpty() && state.coexistenceStatus.summary.isNotBlank()) {
+            if (hasAccounts && state.coexistenceStatus.summary.isNotBlank()) {
                 state.coexistenceStatus.summary
             } else {
-                "推荐: 电脑端在线时自动暂停本机邮箱防多端连接冲突，未配对或断联超过 35 秒自动接管。"
+                "电脑端在线时自动暂停本机邮箱防多端连接冲突，未配对或断联超过 35 秒自动接管。"
             }
         LocalImapCoexistenceMode.ALWAYS_LOCAL ->
             "无论电脑端是否在线，手机始终独立直连下方已启用的邮箱并自动去重。"
@@ -2484,12 +2555,21 @@ private fun LocalImapCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = "本机直连邮箱",
+                    text = if (hasAccounts) "本机直连邮箱 (${state.localImapAccounts.size})" else "本机直连邮箱",
                     style = MaterialTheme.typography.titleMedium,
                     color = p.ink,
                 )
             }
-            StatusPill(text = "免电脑独立模式", tone = PillTone.ACCENT)
+            if (hasAccounts) {
+                val (summaryLabel, summaryTone) = resolveLocalImapSummaryPill(
+                    accounts = state.localImapAccounts,
+                    statuses = state.localImapStatuses,
+                    coexistenceStatus = state.coexistenceStatus,
+                )
+                StatusPill(text = summaryLabel, tone = summaryTone)
+            } else {
+                StatusPill(text = "免电脑独立模式", tone = PillTone.ACCENT)
+            }
         }
 
         state.localImapKeystoreError?.let { err ->
@@ -2497,104 +2577,113 @@ private fun LocalImapCard(
             NoticeBanner(tone = BannerTone.ERROR, text = err, onDismiss = null)
         }
 
-        Spacer(Modifier.height(12.dp))
-
-        // Segmented coexistence mode selector
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(9.dp))
-                .background(p.surfaceSubtle)
-                .border(1.dp, p.border, RoundedCornerShape(9.dp))
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            for ((itemMode, label, weight) in modeOptions) {
-                val selected = mode == itemMode
-                Box(
-                    modifier = Modifier
-                        .weight(weight)
-                        .defaultMinSize(minHeight = 38.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(if (selected) p.surface else Color.Transparent)
-                        .border(
-                            width = if (selected) 1.dp else 0.dp,
-                            color = if (selected) p.accentBorder else Color.Transparent,
-                            shape = RoundedCornerShape(7.dp),
-                        )
-                        .clickable(role = Role.RadioButton) { onCoexistenceModeSelect(itemMode) }
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (selected) p.accent else p.inkMuted,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = modeHint,
-            style = MaterialTheme.typography.bodySmall,
-            color = p.inkMuted,
-        )
-
-        Spacer(Modifier.height(12.dp))
-
-        if (state.localImapAccounts.isEmpty()) {
-            Box(
+        if (!hasAccounts) {
+            Spacer(Modifier.height(12.dp))
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(p.surfaceSubtle)
-                    .border(1.dp, p.border, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                    .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 16.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "暂未添加本机邮箱。支持 QQ / 163 / 126 / 飞书 / 阿里云及自定义 IMAP，未配对电脑也可独立实时接收邮箱验证码。",
+                    text = "暂未添加本机邮箱",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = p.ink,
+                )
+                Text(
+                    text = "支持 QQ、网易、Gmail、Outlook / M365 教育版、iCloud、阿里云、腾讯企业邮、飞书、新浪、139/189、Yahoo 及任意高校自建邮箱；未配对电脑也可实时直连收取邮件验证码。",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.inkMuted,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(4.dp))
+                PrimaryActionButton(
+                    text = "添加本机邮箱",
+                    icon = Icons.Outlined.Add,
+                    onClick = onAddAccount,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         } else {
+            Spacer(Modifier.height(12.dp))
+
+            // Segmented coexistence mode selector (shown only when >=1 local IMAP account exists)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(p.surfaceSubtle)
+                    .border(1.dp, p.border, RoundedCornerShape(9.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                for ((itemMode, label, weight) in modeOptions) {
+                    val selected = mode == itemMode
+                    Box(
+                        modifier = Modifier
+                            .weight(weight)
+                            .defaultMinSize(minHeight = 38.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (selected) p.surface else Color.Transparent)
+                            .border(
+                                width = if (selected) 1.dp else 0.dp,
+                                color = if (selected) p.accentBorder else Color.Transparent,
+                                shape = RoundedCornerShape(7.dp),
+                            )
+                            .clickable(role = Role.RadioButton) { onCoexistenceModeSelect(itemMode) }
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (selected) p.accent else p.inkMuted,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = modeHint,
+                style = MaterialTheme.typography.bodySmall,
+                color = p.inkMuted,
+            )
+
+            Spacer(Modifier.height(12.dp))
+
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (acc in state.localImapAccounts) {
                     val status = state.localImapStatuses[acc.id]
                     val (stLabel, stTone) = resolveSingleImapStatusPill(acc, status)
-                    val presetName = ImapProviderPresets.byId(acc.provider).displayName
+                    val preset = ImapProviderPresets.byId(acc.provider)
                     val isTesting = state.testingImapAccountId == acc.id
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .background(p.surfaceSubtle)
-                            .border(1.dp, p.border, RoundedCornerShape(8.dp))
+                            .border(1.dp, p.border, RoundedCornerShape(10.dp))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            ProviderBrandIcon(providerId = acc.provider, size = 34.dp)
                             Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    StatusPill(text = presetName, tone = PillTone.NEUTRAL)
-                                    StatusPill(text = stLabel, tone = stTone)
-                                }
-                                Spacer(Modifier.height(5.dp))
                                 Text(
                                     text = acc.email,
                                     style = MaterialTheme.typography.titleSmall,
@@ -2602,8 +2691,33 @@ private fun LocalImapCard(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                Spacer(Modifier.height(4.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = preset.displayName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = p.inkFaint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                    )
+                                    StatusPill(
+                                        text = stLabel,
+                                        tone = stTone,
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                    )
+                                    if (acc.isOAuthMicrosoft) {
+                                        StatusPill(
+                                            text = if (acc.hasOAuthCredentials) "OAuth" else "待授权",
+                                            tone = if (acc.hasOAuthCredentials) PillTone.ACCENT else PillTone.WARN,
+                                            modifier = Modifier.align(Alignment.CenterVertically),
+                                        )
+                                    }
+                                }
                             }
-                            Spacer(Modifier.width(8.dp))
                             Switch(
                                 checked = acc.enabled,
                                 onCheckedChange = { onToggleEnabled(acc.id, it) },
@@ -2614,7 +2728,7 @@ private fun LocalImapCard(
                         if (!status?.lastError.isNullOrBlank() &&
                             (status?.state == ImapWorkerState.AUTH_ERROR || status?.state == ImapWorkerState.RECONNECTING)
                         ) {
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(6.dp))
                             Text(
                                 text = status.lastError,
                                 style = MaterialTheme.typography.bodySmall,
@@ -2624,13 +2738,24 @@ private fun LocalImapCard(
                             )
                         }
 
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(4.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.End,
                         ) {
-                            if (status?.state == ImapWorkerState.AUTH_ERROR && acc.enabled) {
+                            if (acc.isOAuthMicrosoft) {
+                                TextButton(
+                                    onClick = { onReauthorizeAccount(acc) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = "重新授权",
+                                        color = p.accentStrong,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    )
+                                }
+                            } else if (status?.state == ImapWorkerState.AUTH_ERROR && acc.enabled) {
                                 TextButton(
                                     onClick = { onRetryAccount(acc.id) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -2679,250 +2804,801 @@ private fun LocalImapCard(
                     }
                 }
             }
+
+            Spacer(Modifier.height(12.dp))
+
+            PrimaryActionButton(
+                text = "添加本机邮箱",
+                icon = Icons.Outlined.Add,
+                onClick = onAddAccount,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
-
-        Spacer(Modifier.height(12.dp))
-
-        SecondaryActionButton(
-            text = "添加本机邮箱",
-            icon = Icons.Outlined.Add,
-            onClick = onAddAccount,
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 
 @Composable
-private fun LocalImapAccountDialog(
+private fun EmailAccountWizardDialog(
     editor: LocalImapEditorState,
     onDismiss: () -> Unit,
+    onBackToProviders: () -> Unit,
     onSelectPreset: (String) -> Unit,
     onUpdate: ((LocalImapEditorState) -> LocalImapEditorState) -> Unit,
+    onStartMicrosoftOAuth: () -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onCopiedNotice: (String) -> Unit,
     onTestConnection: () -> Unit,
     onSave: () -> Unit,
 ) {
     val p = LocalFy1OtpPalette.current
-    val preset = ImapProviderPresets.byId(editor.providerId)
+    val clipboard = LocalClipboardManager.current
+    val isEdit = editor.editingAccountId != null
+    val preset = editor.preset
     var showPassword by remember { mutableStateOf(false) }
+    var domainMenuExpanded by remember { mutableStateOf(false) }
+    var credLinkCopied by remember(editor.providerId, editor.domainIdx) { mutableStateOf(false) }
+    var deviceCodeCopied by remember(editor.oauthFlow.userCode) { mutableStateOf(false) }
     var advancedServerOpen by remember(editor.providerId) {
         mutableStateOf(editor.providerId == ImapProviderPresets.CUSTOM.id)
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = p.surface,
-        titleContentColor = p.ink,
-        textContentColor = p.inkMuted,
-        title = {
-            Text(
-                text = if (editor.editingAccountId == null) "添加本机直连邮箱" else "编辑本机邮箱",
-                style = MaterialTheme.typography.titleMedium,
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "选择邮箱服务商",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = p.inkFaint,
-                )
+    val activeDomain = preset.domains.getOrNull(editor.domainIdx)
+    val isFreeDomainEntry = activeDomain?.freeEmail == true
+    val showSuffixMode = preset.domains.isNotEmpty() && !editor.freeEmailOverride
+    val showAliasDropdown = showSuffixMode && preset.domains.size > 1
+    val showStaticSuffix = showSuffixMode && preset.domains.size == 1 && !isFreeDomainEntry
+    val activeCredUrl = preset.effectiveCredentialUrl(editor.domainIdx)
 
-                // 2 rows x 3 preset chips cleanly fitting narrow screens
-                val presetRows = remember { ImapProviderPresets.all.chunked(3) }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (row in presetRows) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .heightIn(max = 680.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = p.surface,
+            border = BorderStroke(1.dp, p.border),
+            shadowElevation = 8.dp,
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (!isEdit && editor.step == 2) {
+                            IconButton(
+                                onClick = onBackToProviders,
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = "返回选择服务商",
+                                    tint = p.ink,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        if (editor.step == 2) {
+                            ProviderBrandIcon(providerId = preset.id, size = 32.dp)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = when {
+                                    isEdit -> "编辑 ${preset.displayName}"
+                                    editor.step == 1 -> "添加本机邮箱"
+                                    else -> "连接 ${preset.displayName}"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = p.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = when {
+                                    isEdit -> editor.assembledEmail
+                                    editor.step == 1 -> "选择你的邮箱服务商，自动匹配服务器与认证方式"
+                                    else -> preset.subtitle
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.inkFaint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (!isEdit) {
+                        Spacer(Modifier.width(8.dp))
+                        StatusPill(text = "${editor.step} / 2", tone = PillTone.NEUTRAL)
+                    }
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = p.border)
+
+                // Scrollable body
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (editor.step == 1 && !isEdit) {
+                        // Step 1: PC-parity 2-column provider grid (12 named providers) + full-width bottom Custom card
+                        val namedProviders = remember {
+                            ImapProviderPresets.all.filterNot { it.id == ImapProviderPresets.CUSTOM.id }
+                        }
+                        val rows = remember(namedProviders) { namedProviders.chunked(2) }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (pair in rows) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    for (item in pair) {
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .defaultMinSize(minHeight = 60.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(p.surfaceSubtle)
+                                                .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                                                .clickable(role = Role.Button) { onSelectPreset(item.id) }
+                                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                        ) {
+                                            ProviderBrandIcon(providerId = item.id, size = 30.dp)
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = item.displayName,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                                                    color = p.ink,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Spacer(Modifier.height(1.dp))
+                                                Text(
+                                                    text = item.subtitle,
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp),
+                                                    color = p.inkFaint,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+
+                            // Full-width bottom card for Custom / University IMAP matching PC
+                            val custom = ImapProviderPresets.CUSTOM
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 60.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(p.surfaceSubtle)
+                                    .border(1.dp, p.border, RoundedCornerShape(10.dp))
+                                    .clickable(role = Role.Button) { onSelectPreset(custom.id) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                ProviderBrandIcon(providerId = custom.id, size = 32.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = custom.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = p.ink,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        text = custom.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = p.inkFaint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.ChevronRight,
+                                    contentDescription = null,
+                                    tint = p.inkFaint,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "默认只读监测新邮件，不改动原邮箱未读状态；账号凭据仅存于本机硬件加密库。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.inkFaint,
+                        )
+                    } else {
+                        // Step 2: Provider-specific credential form
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(p.accentSoft)
+                                .border(1.dp, p.accentBorder, RoundedCornerShape(9.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
                         ) {
-                            for (item in row) {
-                                val selected = editor.providerId == item.id
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 36.dp)
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(if (selected) p.accentSoft else p.surfaceSubtle)
-                                        .border(
-                                            1.dp,
-                                            if (selected) p.accentBorder else p.border,
-                                            RoundedCornerShape(7.dp),
+                            Text(
+                                text = preset.passwordHint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.accent,
+                            )
+                        }
+
+                        // Email address input with suffix selector / auto-split on paste
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = editor.localInput,
+                                    onValueChange = { next -> onUpdate { it.withEmailUpdated(next) } },
+                                    label = {
+                                        Text(
+                                            if (showSuffixMode && !isFreeDomainEntry) "邮箱前缀" else "邮箱地址"
                                         )
-                                        .clickable(role = Role.RadioButton) { onSelectPreset(item.id) }
-                                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                                    contentAlignment = Alignment.Center,
+                                    },
+                                    placeholder = {
+                                        Text(
+                                            when {
+                                                isFreeDomainEntry -> preset.effectiveEmailPlaceholder(editor.domainIdx)
+                                                !showSuffixMode -> preset.emailPlaceholder
+                                                preset.id == "qq" -> "QQ 号或别名前缀"
+                                                else -> "输入邮箱前缀"
+                                            }
+                                        )
+                                    },
+                                    trailingIcon = if (showStaticSuffix) {
+                                        {
+                                            Text(
+                                                text = preset.domains[0].suffix,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.Medium,
+                                                ),
+                                                color = p.inkMuted,
+                                                modifier = Modifier.padding(end = 12.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Email,
+                                        imeAction = ImeAction.Next,
+                                    ),
+                                    colors = fy1TextFieldColors(),
+                                    modifier = Modifier.weight(1f),
+                                )
+
+                                if (showAliasDropdown) {
+                                    Box {
+                                        Row(
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 52.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(p.surfaceSubtle)
+                                                .border(1.dp, p.borderStrong, RoundedCornerShape(8.dp))
+                                                .clickable(role = Role.DropdownList) { domainMenuExpanded = true }
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = activeDomain?.suffix ?: preset.domains.first().suffix,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = p.ink,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Outlined.ExpandMore,
+                                                contentDescription = "切换邮箱后缀",
+                                                tint = p.inkMuted,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = domainMenuExpanded,
+                                            onDismissRequest = { domainMenuExpanded = false },
+                                            containerColor = p.surface,
+                                        ) {
+                                            preset.domains.forEachIndexed { idx, dom ->
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = dom.suffix,
+                                                            color = if (idx == editor.domainIdx) p.accentStrong else p.ink,
+                                                            fontWeight = if (idx == editor.domainIdx) FontWeight.SemiBold else FontWeight.Normal,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        domainMenuExpanded = false
+                                                        onUpdate { it.withDomainSelected(idx) }
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (showSuffixMode && !isFreeDomainEntry) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        text = item.displayName
-                                            .replace("网易 ", "")
-                                            .replace("阿里企业邮箱", "阿里云邮")
-                                            .replace("自定义 IMAP", "自定义"),
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontSize = 11.5.sp,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        ),
-                                        color = if (selected) p.accent else p.inkMuted,
+                                        text = if (editor.assembledEmail.isNotBlank()) {
+                                            "完整地址: ${editor.assembledEmail}"
+                                        } else {
+                                            "将自动补全 ${activeDomain?.suffix.orEmpty()}"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = p.inkFaint,
                                         maxLines = 1,
-                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "支持直接粘贴完整邮箱",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = p.inkFaint,
                                     )
                                 }
                             }
                         }
-                    }
-                }
 
-                OutlinedTextField(
-                    value = editor.email,
-                    onValueChange = { next -> onUpdate { it.withEmailUpdated(next) } },
-                    label = { Text("邮箱地址") },
-                    placeholder = { Text("name@example.com") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Email,
-                        imeAction = ImeAction.Next,
-                    ),
-                    colors = fy1TextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                OutlinedTextField(
-                    value = editor.password,
-                    onValueChange = { next -> onUpdate { it.copy(password = next, inlineStatus = null) } },
-                    label = {
-                        Text(
-                            if (editor.hasExistingPassword) "授权码 / 密码 (留空保留当前)" else "授权码 / 应用专用密码"
-                        )
-                    },
-                    supportingText = {
-                        Text(text = preset.passwordHint, color = p.inkFaint)
-                    },
-                    singleLine = true,
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(
-                            onClick = { showPassword = !showPassword },
-                            modifier = Modifier.size(44.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = if (showPassword) "隐藏授权码" else "显示授权码",
-                                tint = p.inkMuted,
-                            )
+                        // Auth mode toggle (shown only when provider offers >1 auth type, e.g. Custom)
+                        if (preset.supportedAuthTypes.size > 1) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "认证方式",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = p.inkFaint,
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(p.surfaceSubtle)
+                                        .border(1.dp, p.border, RoundedCornerShape(9.dp))
+                                        .padding(3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    for (modeItem in preset.supportedAuthTypes) {
+                                        val selected = editor.authType == modeItem
+                                        val label = if (modeItem == LocalImapAuthType.OAUTH_MICROSOFT) {
+                                            "微软 OAuth2"
+                                        } else {
+                                            "密码 / 授权码"
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .defaultMinSize(minHeight = 36.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(if (selected) p.surface else Color.Transparent)
+                                                .border(
+                                                    width = if (selected) 1.dp else 0.dp,
+                                                    color = if (selected) p.accentBorder else Color.Transparent,
+                                                    shape = RoundedCornerShape(7.dp),
+                                                )
+                                                .clickable(role = Role.RadioButton) {
+                                                    onUpdate { it.withAuthType(modeItem) }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                ),
+                                                color = if (selected) p.accent else p.inkMuted,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        imeAction = ImeAction.Done,
-                    ),
-                    colors = fy1TextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
 
-                // Server host/port: always visible for Custom, collapsible for presets
-                if (editor.providerId != ImapProviderPresets.CUSTOM.id) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(7.dp))
-                            .clickable(role = Role.Button) { advancedServerOpen = !advancedServerOpen }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "服务器参数 (${editor.imapHost}:${editor.imapPort})",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.inkFaint,
-                        )
-                        Icon(
-                            imageVector = if (advancedServerOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                            contentDescription = null,
-                            tint = p.inkFaint,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
+                        // Credential block: Password OR inline Microsoft OAuth2 Device Code
+                        if (editor.authType == LocalImapAuthType.PASSWORD) {
+                            OutlinedTextField(
+                                value = editor.password,
+                                onValueChange = { next -> onUpdate { it.copy(password = next, inlineStatus = null) } },
+                                label = {
+                                    Text(
+                                        if (editor.hasExistingPassword) {
+                                            "${preset.passwordLabel} (留空保持原密钥)"
+                                        } else {
+                                            preset.passwordLabel
+                                        }
+                                    )
+                                },
+                                placeholder = {
+                                    Text(
+                                        if (editor.hasExistingPassword) {
+                                            "已加密保存，留空则保持不变"
+                                        } else {
+                                            preset.passwordPlaceholder
+                                        }
+                                    )
+                                },
+                                singleLine = true,
+                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { showPassword = !showPassword },
+                                        modifier = Modifier.size(44.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                            contentDescription = if (showPassword) "隐藏授权码" else "显示授权码",
+                                            tint = p.inkMuted,
+                                        )
+                                    }
+                                },
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                colors = fy1TextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
 
-                if (advancedServerOpen || editor.providerId == ImapProviderPresets.CUSTOM.id) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = editor.imapHost,
-                            onValueChange = { next -> onUpdate { it.copy(imapHost = next, inlineStatus = null) } },
-                            label = { Text("IMAP 服务器") },
-                            placeholder = { Text("imap.example.com") },
-                            singleLine = true,
-                            textStyle = TabularMonoStyle.copy(color = p.ink),
-                            colors = fy1TextFieldColors(),
-                            modifier = Modifier.weight(1.7f),
+                            if (activeCredUrl.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    SecondaryActionButton(
+                                        text = preset.credentialLinkLabel.ifBlank { "打开获取页" },
+                                        icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                                        onClick = { onOpenExternalUrl(activeCredUrl) },
+                                        modifier = Modifier.weight(1.25f),
+                                    )
+                                    SecondaryActionButton(
+                                        text = if (credLinkCopied) "已复制链接" else "复制链接",
+                                        icon = if (credLinkCopied) Icons.Outlined.Done else Icons.Outlined.ContentCopy,
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(activeCredUrl))
+                                            credLinkCopied = true
+                                            onCopiedNotice("已复制网页链接，可在已登录邮箱的浏览器打开")
+                                        },
+                                        modifier = Modifier.weight(0.95f),
+                                    )
+                                }
+                            }
+                        } else {
+                            // Inline Microsoft OAuth2 Device Code Card (zero nested dialogs)
+                            val flow = editor.oauthFlow
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(p.surfaceSubtle)
+                                    .border(
+                                        1.dp,
+                                        if (editor.isOAuthAuthorized) p.successBorder else p.borderStrong,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (editor.isOAuthAuthorized) Icons.Outlined.CheckCircle else Icons.Outlined.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = if (editor.isOAuthAuthorized) p.success else p.accentStrong,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = if (editor.isOAuthAuthorized) {
+                                            "微软 OAuth2 已授权"
+                                        } else {
+                                            "微软 OAuth2 设备码授权（内置默认应用 ID）"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (editor.isOAuthAuthorized) p.success else p.ink,
+                                    )
+                                }
+
+                                if (flow.userCode.isNotBlank() && flow.polling) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(p.surface)
+                                            .border(1.dp, p.accentBorder, RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = "一次性设备授权码",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = p.inkFaint,
+                                        )
+                                        Text(
+                                            text = flow.userCode,
+                                            style = TabularMonoStyle.copy(
+                                                fontSize = 22.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 2.sp,
+                                            ),
+                                            color = p.ink,
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            SecondaryActionButton(
+                                                text = if (deviceCodeCopied) "已复制代码" else "复制代码",
+                                                icon = if (deviceCodeCopied) Icons.Outlined.Done else Icons.Outlined.ContentCopy,
+                                                onClick = {
+                                                    clipboard.setText(AnnotatedString(flow.userCode))
+                                                    deviceCodeCopied = true
+                                                    onCopiedNotice("已复制设备授权码 ${flow.userCode}")
+                                                },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            PrimaryActionButton(
+                                                text = "打开微软授权页",
+                                                icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                                                onClick = {
+                                                    clipboard.setText(AnnotatedString(flow.userCode))
+                                                    deviceCodeCopied = true
+                                                    onOpenExternalUrl(flow.verificationUri)
+                                                },
+                                                modifier = Modifier.weight(1.25f),
+                                            )
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = p.accentStrong,
+                                            )
+                                            Text(
+                                                text = "已自动复制代码，请在浏览器粘贴并确认授权…",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = p.inkMuted,
+                                            )
+                                        }
+                                    }
+                                } else if (flow.requestingCode) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = p.accentStrong,
+                                        )
+                                        Text(
+                                            text = flow.statusMessage.ifBlank { "正在申请微软设备码…" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = p.inkMuted,
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = when {
+                                            flow.authorized -> flow.statusMessage
+                                            editor.hasExistingOAuthToken -> "当前账号已保存有效的 OAuth 令牌，如需重新登录可点击下方按钮。"
+                                            else -> "填好上方邮箱后点击下方按钮获取一次性设备码，在浏览器登录微软账号即可自动完成本机直连授权。"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = p.inkMuted,
+                                    )
+
+                                    if (flow.errorMessage.isNotBlank()) {
+                                        NoticeBanner(
+                                            tone = BannerTone.ERROR,
+                                            text = flow.errorMessage,
+                                            onDismiss = null,
+                                        )
+                                    }
+
+                                    if (editor.isOAuthAuthorized) {
+                                        SecondaryActionButton(
+                                            text = "重新获取设备码授权",
+                                            icon = Icons.Outlined.Refresh,
+                                            onClick = onStartMicrosoftOAuth,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    } else {
+                                        PrimaryActionButton(
+                                            text = "获取微软设备码授权",
+                                            icon = Icons.Outlined.VerifiedUser,
+                                            onClick = onStartMicrosoftOAuth,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Collapsible server parameters (always expanded for Custom)
+                        if (editor.providerId != ImapProviderPresets.CUSTOM.id) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .clickable(role = Role.Button) { advancedServerOpen = !advancedServerOpen }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "服务器与高级参数 (${editor.imapHost}:${editor.imapPort})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = p.inkFaint,
+                                )
+                                Icon(
+                                    imageVector = if (advancedServerOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                    contentDescription = null,
+                                    tint = p.inkFaint,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        if (advancedServerOpen || editor.providerId == ImapProviderPresets.CUSTOM.id) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = editor.imapHost,
+                                    onValueChange = { next -> onUpdate { it.copy(imapHost = next, inlineStatus = null) } },
+                                    label = { Text("IMAP 服务器") },
+                                    placeholder = { Text("imap.example.com") },
+                                    singleLine = true,
+                                    textStyle = TabularMonoStyle.copy(color = p.ink),
+                                    colors = fy1TextFieldColors(),
+                                    modifier = Modifier.weight(1.7f),
+                                )
+                                OutlinedTextField(
+                                    value = editor.imapPort,
+                                    onValueChange = { next ->
+                                        val digits = next.filter { it.isDigit() }.take(5)
+                                        onUpdate { it.copy(imapPort = digits, inlineStatus = null) }
+                                    },
+                                    label = { Text("端口") },
+                                    singleLine = true,
+                                    textStyle = TabularMonoStyle.copy(color = p.ink),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    colors = fy1TextFieldColors(),
+                                    modifier = Modifier.weight(0.9f),
+                                )
+                            }
+
+                            if (preset.showImapIdOption) {
+                                SettingToggleRow(
+                                    title = "发送 IMAP ID 兼容标识",
+                                    subtitle = "网易邮箱等部分服务商需要发送客户端标识以避免登录拦截",
+                                    checked = editor.sendImapId,
+                                    onCheckedChange = { checked -> onUpdate { it.copy(sendImapId = checked) } },
+                                )
+                            }
+
+                            if (editor.authType == LocalImapAuthType.OAUTH_MICROSOFT) {
+                                OutlinedTextField(
+                                    value = editor.oauthClientId,
+                                    onValueChange = { next -> onUpdate { it.copy(oauthClientId = next, inlineStatus = null) } },
+                                    label = { Text("自定义 OAuth Client ID (可选，留空用内置)") },
+                                    singleLine = true,
+                                    textStyle = TabularMonoStyle.copy(color = p.ink),
+                                    colors = fy1TextFieldColors(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(thickness = 1.dp, color = p.border)
+
+                        SettingToggleRow(
+                            title = "监听垃圾箱 (Spam/Junk)",
+                            subtitle = "单连接定期检查垃圾箱中误判的验证码邮件",
+                            checked = editor.monitorSpam,
+                            onCheckedChange = { checked -> onUpdate { it.copy(monitorSpam = checked) } },
                         )
-                        OutlinedTextField(
-                            value = editor.imapPort,
-                            onValueChange = { next ->
-                                val digits = next.filter { it.isDigit() }.take(5)
-                                onUpdate { it.copy(imapPort = digits, inlineStatus = null) }
-                            },
-                            label = { Text("端口") },
-                            singleLine = true,
-                            textStyle = TabularMonoStyle.copy(color = p.ink),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            colors = fy1TextFieldColors(),
-                            modifier = Modifier.weight(0.9f),
+
+                        SettingToggleRow(
+                            title = "复制后将邮件标为已读",
+                            subtitle = "默认只读不修改未读状态，开启后仅对复制的验证码邮件标已读",
+                            checked = editor.markReadOnCopy,
+                            onCheckedChange = { checked -> onUpdate { it.copy(markReadOnCopy = checked) } },
+                        )
+
+                        editor.inlineStatus?.let { notice ->
+                            NoticeBanner(tone = notice.tone, text = notice.text, onDismiss = null)
+                        }
+
+                        SecondaryActionButton(
+                            text = if (editor.testing) "正在测试连接…" else "测试连接",
+                            icon = Icons.Outlined.NetworkCheck,
+                            enabled = !editor.testing && !editor.saving &&
+                                (editor.authType == LocalImapAuthType.PASSWORD || editor.isOAuthAuthorized),
+                            onClick = onTestConnection,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
 
                 HorizontalDivider(thickness = 1.dp, color = p.border)
 
-                SettingToggleRow(
-                    title = "监听垃圾箱 (Spam/Junk)",
-                    subtitle = "单连接定期检查垃圾箱中误判的验证码邮件",
-                    checked = editor.monitorSpam,
-                    onCheckedChange = { checked -> onUpdate { it.copy(monitorSpam = checked) } },
-                )
-
-                SettingToggleRow(
-                    title = "复制后将邮件标为已读",
-                    subtitle = "默认只读不修改邮件未读状态，开启后仅对复制的验证码邮件标记已读",
-                    checked = editor.markReadOnCopy,
-                    onCheckedChange = { checked -> onUpdate { it.copy(markReadOnCopy = checked) } },
-                )
-
-                editor.inlineStatus?.let { notice ->
-                    NoticeBanner(tone = notice.tone, text = notice.text, onDismiss = null)
+                // Footer buttons
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("取消", color = p.inkMuted)
+                    }
+                    if (editor.step == 2 || isEdit) {
+                        Spacer(Modifier.width(8.dp))
+                        val canSave = !editor.testing && !editor.saving &&
+                            (editor.authType == LocalImapAuthType.PASSWORD || editor.isOAuthAuthorized)
+                        Button(
+                            enabled = canSave,
+                            onClick = onSave,
+                            shape = RoundedCornerShape(9.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = p.primaryBg,
+                                contentColor = p.primaryFg,
+                            ),
+                        ) {
+                            Text(
+                                text = if (isEdit) "保存修改" else "保存并启用",
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                 }
-
-                SecondaryActionButton(
-                    text = if (editor.testing) "正在测试连接…" else "测试连接",
-                    icon = Icons.Outlined.NetworkCheck,
-                    enabled = !editor.testing && !editor.saving,
-                    onClick = onTestConnection,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = !editor.testing && !editor.saving,
-                onClick = onSave,
-            ) {
-                Text("保存", color = p.accentStrong, fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", color = p.inkMuted)
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -2938,7 +3614,6 @@ private fun SettingsTabContent(
     onDraftTokenChange: (String) -> Unit,
     onSaveManual: () -> Unit,
     onReversePushToggle: (Boolean) -> Unit,
-    onCopyAutoMarksReadToggle: (Boolean) -> Unit,
     onLockScreenMaskToggle: (Boolean) -> Unit,
     onNativeLiveUpdatesToggle: (Boolean) -> Unit,
     onOpenPromotedSettings: () -> Unit,
@@ -2946,13 +3621,6 @@ private fun SettingsTabContent(
     onOpenOverlaySettings: () -> Unit,
     onFloatingIslandOffsetChange: (Int) -> Unit,
     onPreviewOtpAlert: () -> Unit,
-    onCoexistenceModeSelect: (LocalImapCoexistenceMode) -> Unit,
-    onAddLocalImap: () -> Unit,
-    onEditLocalImap: (LocalImapAccountConfig) -> Unit,
-    onToggleLocalImapEnabled: (String, Boolean) -> Unit,
-    onTestLocalImap: (LocalImapAccountConfig) -> Unit,
-    onRetryLocalImap: (String) -> Unit,
-    onRequestDeleteLocalImap: (LocalImapAccountConfig) -> Unit,
     onRequestSmsPermission: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestIgnoreBattery: () -> Unit,
@@ -2963,7 +3631,7 @@ private fun SettingsTabContent(
     onToggleRecentsLockConfirmed: (Boolean) -> Unit,
     onOpenAppDetails: () -> Unit,
     onRedactedToggle: (Boolean) -> Unit,
-    onBootAutoStartToggle: (Boolean) -> Unit,
+    onScreenOffKeepaliveToggle: (Boolean) -> Unit,
     onExcludeFromRecentsToggle: (Boolean) -> Unit,
     onOpenFgsChannelSettings: () -> Unit,
     onSaveDeviceName: (String) -> Unit,
@@ -2994,7 +3662,6 @@ private fun SettingsTabContent(
     OtpAlertsAndIslandCard(
         state = state,
         onReversePushToggle = onReversePushToggle,
-        onCopyAutoMarksReadToggle = onCopyAutoMarksReadToggle,
         onLockScreenMaskToggle = onLockScreenMaskToggle,
         onNativeLiveUpdatesToggle = onNativeLiveUpdatesToggle,
         onOpenPromotedSettings = onOpenPromotedSettings,
@@ -3004,19 +3671,7 @@ private fun SettingsTabContent(
         onPreviewOtpAlert = onPreviewOtpAlert,
     )
 
-    // Card 3: Local Direct IMAP (Standalone Mode)
-    LocalImapCard(
-        state = state,
-        onCoexistenceModeSelect = onCoexistenceModeSelect,
-        onAddAccount = onAddLocalImap,
-        onEditAccount = onEditLocalImap,
-        onToggleEnabled = onToggleLocalImapEnabled,
-        onTestAccount = onTestLocalImap,
-        onRetryAccount = onRetryLocalImap,
-        onRequestDelete = onRequestDeleteLocalImap,
-    )
-
-    // Card 4: Privacy & Background Keepalive Preferences
+    // Card 3: Privacy & Background Keepalive Preferences
     LinearCard {
         Text(
             text = "隐私与后台策略",
@@ -3037,10 +3692,10 @@ private fun SettingsTabContent(
         Spacer(Modifier.height(12.dp))
 
         SettingToggleRow(
-            title = "开机解锁后自动恢复监听",
-            subtitle = "设备重启并首次解锁后自动拉起静音前台服务与后台同步",
-            checked = state.preferences.autoStartOnBoot,
-            onCheckedChange = onBootAutoStartToggle,
+            title = "息屏保持实时连接",
+            subtitle = "默认关闭。开启后在息屏待机期间定期轻唤醒校准长连接（需忽略电池优化，每小时约增加 0.3%–0.8% 待机耗电）；关闭时来短信或亮屏仍会瞬间自动恢复。",
+            checked = state.preferences.screenOffKeepaliveEnabled,
+            onCheckedChange = onScreenOffKeepaliveToggle,
         )
 
         Spacer(Modifier.height(12.dp))
@@ -3198,20 +3853,16 @@ private fun SettingsTabContent(
         }
     }
 
-    // Security & Zero-Persistence Boundary Card
-    LinearCard(subtle = true) {
-        Text(
-            text = "安全与零落盘边界",
-            style = MaterialTheme.typography.titleSmall,
-            color = p.ink,
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = "Fy1OTP 仅在本地硬件密钥库 (Android Keystore AES-256-GCM) 加密保存服务端访问凭据与可选本机邮箱授权码；所有收到的验证码、邮件正文、邮件 UID 游标与待重试队列严格驻留进程内存并按有效期自动销毁，永不写入磁盘或日志。",
-            style = MaterialTheme.typography.bodySmall,
-            color = p.inkMuted,
-        )
-    }
+    // Subtle 1-line security footnote (replaces old wall-of-text boundary card)
+    Text(
+        text = "凭据存于本机硬件密钥库 · 验证码严格驻留内存，零落盘、零云端中转",
+        style = MaterialTheme.typography.labelMedium,
+        color = p.inkFaint,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    )
 }
 
 @Composable

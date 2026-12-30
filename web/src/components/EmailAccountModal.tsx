@@ -321,7 +321,16 @@ export function EmailAccountModal({
     setDomainIdx(idx);
     setImapHost(provider.domains[idx].imapHost);
     setCredLinkCopied(false);
-    const parsed = splitEmailForProvider(localInputRef.current, provider);
+    const targetDomain = provider.domains[idx];
+    const currentRaw = localInputRef.current.trim();
+    if (!targetDomain.freeEmail && currentRaw.includes('@')) {
+      const beforeAt = currentRaw.slice(0, currentRaw.indexOf('@')).trim();
+      if (beforeAt) {
+        updateLocalInput(beforeAt);
+        return;
+      }
+    }
+    const parsed = splitEmailForProvider(currentRaw, provider);
     if (parsed.matched) {
       updateLocalInput(parsed.localPart);
     }
@@ -340,9 +349,11 @@ export function EmailAccountModal({
     ? assembleEmail(localInput, provider, domainIdx, freeEmailOverride)
     : '';
 
+  const activeDomain = provider?.domains[domainIdx];
+  const isFreeDomainEntry = Boolean(activeDomain?.freeEmail);
   const showSuffixMode = Boolean(provider && provider.domains.length > 0 && !freeEmailOverride);
   const showAliasDropdown = Boolean(showSuffixMode && provider && provider.domains.length > 1);
-  const showStaticSuffix = Boolean(showSuffixMode && provider && provider.domains.length === 1);
+  const showStaticSuffix = Boolean(showSuffixMode && provider && provider.domains.length === 1 && !isFreeDomainEntry);
 
   const activeCredentialLink = useMemo(() => {
     if (!provider || authType !== 'password' || !provider.credentialLink) return null;
@@ -432,7 +443,7 @@ export function EmailAccountModal({
     try {
       let normalizedPassword = password;
       if (
-        provider.id === 'gmail' &&
+        (provider.id === 'gmail' || provider.id === 'yahoo') &&
         authType === 'password' &&
         /^[a-zA-Z]{4}(?:\s+[a-zA-Z]{4}){3}$/.test(password.trim())
       ) {
@@ -528,7 +539,7 @@ export function EmailAccountModal({
                 <button
                   key={p.id}
                   type="button"
-                  className="provider-card"
+                  className={`provider-card ${p.id === 'custom' ? 'provider-card-full' : ''}`}
                   onClick={() => selectProvider(p)}
                 >
                   <div className="provider-logo-slot">
@@ -569,17 +580,19 @@ export function EmailAccountModal({
                   <input
                     ref={emailInputRef}
                     id="acc-email-local"
-                    type={showSuffixMode ? 'text' : 'email'}
+                    type={showSuffixMode && !isFreeDomainEntry ? 'text' : 'email'}
                     autoComplete="off"
                     className="compound-text"
                     placeholder={
-                      !showSuffixMode
-                        ? provider.emailPlaceholder || '输入完整邮箱地址'
-                        : provider.id === 'qq'
-                          ? '输入 QQ 号或别名前缀'
-                          : provider.id === 'gmail'
-                            ? '输入邮箱前缀 (例如 fyingwork)'
-                            : '输入邮箱前缀'
+                      isFreeDomainEntry
+                        ? activeDomain?.emailPlaceholder || '输入完整企业邮箱地址'
+                        : !showSuffixMode
+                          ? provider.emailPlaceholder || '输入完整邮箱地址'
+                          : provider.id === 'qq'
+                            ? '输入 QQ 号或别名前缀'
+                            : provider.id === 'gmail'
+                              ? '输入邮箱前缀 (例如 fyingwork)'
+                              : '输入邮箱前缀'
                     }
                     value={localInput}
                     onCompositionStart={() => {
@@ -626,7 +639,7 @@ export function EmailAccountModal({
                     </div>
                   )}
                 </div>
-                {showSuffixMode && (
+                {showSuffixMode && !isFreeDomainEntry && (
                   <div className="compound-meta">
                     <span className="truncate" translate="no">
                       {assembledEmail

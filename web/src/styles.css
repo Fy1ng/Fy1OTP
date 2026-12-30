@@ -1055,6 +1055,10 @@ textarea::-webkit-scrollbar-thumb:hover,
   background: #d97706;
 }
 
+.pill-dot.blue {
+  background: var(--accent-strong);
+}
+
 .advanced-card {
   padding: 0;
 }
@@ -2124,6 +2128,10 @@ textarea::-webkit-scrollbar-thumb:hover,
 .provider-card:hover {
   border-color: var(--accent-strong);
   background: var(--surface-hover);
+}
+
+.provider-card-full {
+  grid-column: 1 / -1;
 }
 
 .provider-logo-slot {

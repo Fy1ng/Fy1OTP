@@ -1,5 +1,7 @@
 package com.fy1ng.fy1otp.core
 
+import android.content.Context
+import android.os.PowerManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -16,7 +18,39 @@ import kotlinx.coroutines.sync.withLock
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Bounded, idempotent wake lease abstraction so SMS delivery & retry keep the CPU awake
+ * across short Doze-wake HTTP retries without coupling unit tests to Android PowerManager.
+ */
+fun interface WakeLease {
+    fun release()
+}
+
+object WakeLockHelper {
+    fun acquireBounded(context: Context, tag: String, timeoutMs: Long): WakeLease {
+        val pm = runCatching {
+            context.applicationContext.getSystemService(PowerManager::class.java)
+        }.getOrNull() ?: return WakeLease {}
+        val wl = runCatching {
+            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag).apply {
+                setReferenceCounted(false)
+                acquire(timeoutMs.coerceIn(1_000L, 30_000L))
+            }
+        }.getOrNull() ?: return WakeLease {}
+        val released = AtomicBoolean(false)
+        return WakeLease {
+            if (released.compareAndSet(false, true)) {
+                runCatching {
+                    if (wl.isHeld) wl.release()
+                }
+            }
+        }
+    }
+}
 
 enum class SmsCaptureSource {
     BROADCAST,
@@ -100,6 +134,7 @@ private class PendingSmsItem(
     var attempts: Int = 0,
     var nextAttemptElapsedMs: Long = 0L,
     var inFlight: Boolean = false,
+    var wakeLease: WakeLease? = null,
 ) {
     fun effectiveRetentionSec(): Int {
         return if (parsedTtlSec != null && parsedTtlSec >= OtpExtractor.MIN_PARSED_TTL_SECONDS) {
@@ -113,9 +148,16 @@ private class PendingSmsItem(
         return capturedElapsedMs + effectiveRetentionSec() * 1_000L
     }
 
+    fun releaseWakeLease() {
+        val lease = wakeLease
+        wakeLease = null
+        lease?.release()
+    }
+
     fun wipeSecrets() {
         body = ""
         code = ""
+        releaseWakeLease()
     }
 }
 
@@ -141,6 +183,7 @@ class OtpRelayEngine(
     private val externalScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val retryDelaysMs: LongArray = longArrayOf(1_000L, 2_500L, 6_000L, 15_000L, 30_000L),
     private val onLocalSmsCodeCaptured: (String) -> Unit = {},
+    private val maxSmsWakeLeaseMs: Long = MAX_SMS_WAKE_LEASE_MS,
 ) {
     private val mutex = Mutex()
     private val epochCounter = AtomicLong(1L)
@@ -303,24 +346,36 @@ class OtpRelayEngine(
     /**
      * Submits a live incoming SMS onto `externalScope` so `SmsBroadcastReceiver`'s bounded
      * `goAsync()` timeout never cancels the engine's own delivery/retry/TTL lifecycle.
+     * Ownership of [wakeLease] transfers to the queued [PendingSmsItem] so the CPU stays
+     * awake across short Doze-wake HTTP retries and is released immediately on terminal outcome
+     * or at [maxSmsWakeLeaseMs].
      */
     fun submitIncomingSms(
         sender: String,
         body: String,
         simSlot: Int,
         source: SmsCaptureSource = SmsCaptureSource.BROADCAST,
+        wakeLease: WakeLease? = null,
     ): Deferred<Unit> {
         if (source == SmsCaptureSource.NOTIFICATION) {
-            if (!isNotificationFallbackGateOpen()) return CompletableDeferred(Unit)
+            if (!isNotificationFallbackGateOpen()) {
+                wakeLease?.release()
+                return CompletableDeferred(Unit)
+            }
         } else if (!isActiveGateOpen()) {
+            wakeLease?.release()
             return CompletableDeferred(Unit)
         }
         val submittedEpoch = epochCounter.get()
         val submittedOrigin = credentialStore.credentials.value?.origin
-            ?: return CompletableDeferred(Unit)
+        if (submittedOrigin == null) {
+            wakeLease?.release()
+            return CompletableDeferred(Unit)
+        }
 
         val firstAttemptDone = CompletableDeferred<Unit>()
-        externalScope.launch {
+        val leaseRef = AtomicReference<WakeLease?>(wakeLease)
+        val job = externalScope.launch {
             try {
                 processIncomingSmsInternal(
                     sender = sender,
@@ -329,10 +384,16 @@ class OtpRelayEngine(
                     source = source,
                     expectedEpoch = submittedEpoch,
                     expectedOrigin = submittedOrigin,
+                    takeWakeLease = { leaseRef.getAndSet(null) },
                 )
             } finally {
+                leaseRef.getAndSet(null)?.release()
                 firstAttemptDone.complete(Unit)
             }
+        }
+        job.invokeOnCompletion {
+            leaseRef.getAndSet(null)?.release()
+            firstAttemptDone.complete(Unit)
         }
         return firstAttemptDone
     }
@@ -342,8 +403,15 @@ class OtpRelayEngine(
         body: String,
         simSlot: Int,
         source: SmsCaptureSource = SmsCaptureSource.BROADCAST,
+        wakeLease: WakeLease? = null,
     ) {
-        submitIncomingSms(sender = sender, body = body, simSlot = simSlot, source = source).await()
+        submitIncomingSms(
+            sender = sender,
+            body = body,
+            simSlot = simSlot,
+            source = source,
+            wakeLease = wakeLease,
+        ).await()
     }
 
     private suspend fun processIncomingSmsInternal(
@@ -353,6 +421,7 @@ class OtpRelayEngine(
         source: SmsCaptureSource,
         expectedEpoch: Long,
         expectedOrigin: String,
+        takeWakeLease: () -> WakeLease? = { null },
     ) {
         if (source == SmsCaptureSource.NOTIFICATION) {
             if (!isNotificationFallbackGateOpen()) return
@@ -444,6 +513,7 @@ class OtpRelayEngine(
             seenFingerprints[fingerprint] = messageId to captureElapsedMs
 
             val currentRedacted = credentialStore.preferences.value.redactedMode
+            val ownedLease = takeWakeLease()
             val pending = PendingSmsItem(
                 activityId = activityIdCounter.getAndIncrement(),
                 epoch = activeEpoch,
@@ -464,6 +534,7 @@ class OtpRelayEngine(
                 maxClientRetentionSec = clientMaxRetentionSec,
                 nextAttemptElapsedMs = captureElapsedMs,
                 inFlight = true,
+                wakeLease = ownedLease,
             )
 
             while (queue.size >= MAX_QUEUE_ITEMS) {
@@ -474,6 +545,14 @@ class OtpRelayEngine(
             queue.addLast(pending)
             _runtimeState.value = _runtimeState.value.copy(pendingQueueCount = queue.size)
             rescheduleWakeTimerLocked(captureElapsedMs)
+            if (ownedLease != null) {
+                externalScope.launch {
+                    delay(maxSmsWakeLeaseMs.coerceAtLeast(100L))
+                    mutex.withLock {
+                        pending.releaseWakeLease()
+                    }
+                }
+            }
             pending
         }
 
@@ -869,6 +948,7 @@ class OtpRelayEngine(
         const val MAX_ACTIVITY_ITEMS = 20
         const val MAX_CLIENT_RETENTION_SECONDS = 300
         const val MAX_CLIENT_DYNAMIC_RETENTION_SECONDS = 3600
+        const val MAX_SMS_WAKE_LEASE_MS = 14_500L
         private const val FINGERPRINT_TTL_MS = 10 * 60 * 1_000L
         private const val CROSS_CHANNEL_DEDUPE_MS = 30_000L
         private const val REDACTION_THROTTLE_MS = 15_000L

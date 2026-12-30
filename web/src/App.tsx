@@ -105,10 +105,18 @@ function deviceStatusMeta(
   if (dev.status === 'paused') {
     return { text: '已暂停', cls: 'warn', dot: 'warn' };
   }
+  const hbMs = dev.lastHeartbeatAt ? Date.parse(dev.lastHeartbeatAt) : Number.NaN;
   if (dev.status === 'online') {
-    const hbMs = dev.lastHeartbeatAt ? Date.parse(dev.lastHeartbeatAt) : Number.NaN;
-    if (!Number.isFinite(hbMs) || nowMs - hbMs <= 155_000) {
+    if (!Number.isFinite(hbMs) || nowMs - hbMs <= 165_000) {
       return { text: '在线', cls: 'ok', dot: 'ok' };
+    }
+    if (nowMs - hbMs <= 4 * 3_600_000) {
+      return { text: '休眠待机中', cls: 'blue', dot: 'blue' };
+    }
+  }
+  if (dev.status === 'sleeping') {
+    if (!Number.isFinite(hbMs) || nowMs - hbMs <= 4 * 3_600_000) {
+      return { text: '休眠待机中', cls: 'blue', dot: 'blue' };
     }
   }
   return { text: '离线', cls: '', dot: '' };

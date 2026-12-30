@@ -13,6 +13,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -42,13 +43,16 @@ import com.fy1ng.fy1otp.imap.AndroidLocalImapFileBackend
 import com.fy1ng.fy1otp.imap.LocalImapAccountStore
 import com.fy1ng.fy1otp.imap.LocalImapCoexistenceController
 import com.fy1ng.fy1otp.imap.LocalImapManager
+import com.fy1ng.fy1otp.imap.MicrosoftOAuthClient
 import com.fy1ng.fy1otp.service.RelayForegroundService
 import com.fy1ng.fy1otp.service.SmsBroadcastReceiver
 import com.fy1ng.fy1otp.service.SmsNotificationListenerService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -130,6 +134,7 @@ class AppContainer(context: Context) {
     val localImapStore = LocalImapAccountStore(
         backend = AndroidLocalImapFileBackend(appContext),
     )
+    val microsoftOAuthClient = MicrosoftOAuthClient()
     val alertDispatcher = OtpAlertDispatcher(appContext)
 
     val relayEngine = OtpRelayEngine(
@@ -147,12 +152,16 @@ class AppContainer(context: Context) {
         apiClient = apiClient,
         incomingOtpHub = incomingOtpHub,
         appScope = appScope,
+        hasSmsCapturePermissionProvider = {
+            Fy1OtpApp.hasAnyActiveCapturePermission(appContext, credentialStore.preferences.value)
+        },
     )
 
     val localImapManager = LocalImapManager(
         accountStore = localImapStore,
         onOtpExtracted = { otp -> incomingOtpHub.onLocalImapOtp(otp) },
         scope = appScope,
+        oauthClient = microsoftOAuthClient,
         startPaused = true,
     )
 
@@ -237,6 +246,7 @@ class AppContainer(context: Context) {
     }
 
     private val lastOnlineHeartbeatMs = AtomicLong(0L)
+    private val lastWakeTickElapsedMs = AtomicLong(0L)
 
     init {
         incomingOtpHub.addListener(object : IncomingOtpAlertListener {
@@ -424,6 +434,9 @@ class AppContainer(context: Context) {
         val cred = explicitCredentials ?: credentialStore.credentials.value ?: return
         val prefs = credentialStore.preferences.value
         if (prefs.deviceId.isBlank()) return
+        if (status == "online" && !Fy1OtpApp.hasAnyActiveCapturePermission(appContext, prefs)) {
+            return
+        }
         if (status == "online" && throttleMs > 0L) {
             val now = System.currentTimeMillis()
             val prev = lastOnlineHeartbeatMs.get()
@@ -439,6 +452,77 @@ class AppContainer(context: Context) {
                 deviceName = prefs.deviceName,
                 status = status,
             )
+        }
+    }
+
+    /**
+     * Triggered synchronously under a short WakeLease when the device wakes (screen on, unlock,
+     * Doze exit) or on an opt-in Tier 2 keepalive alarm tick.
+     * Immediately verifies/reconnects reverse WS, refreshes SMS presence heartbeat, flushes
+     * pending SMS retries, and wakes active standalone local IMAP workers.
+     */
+    suspend fun onDeviceWakeOrKeepaliveTick(reason: String) {
+        if (!backgroundRuntimesActive) return
+        // Coalesce bursty wake broadcasts (DOZE_EXIT + SCREEN_ON + USER_PRESENT within 200ms)
+        // into one clean wake check while letting scheduled Tier 2 alarms run normally.
+        val nowEl = SystemClock.elapsedRealtime()
+        val prevEl = lastWakeTickElapsedMs.get()
+        if (prevEl > 0L && nowEl - prevEl < 1_500L) return
+        if (!lastWakeTickElapsedMs.compareAndSet(prevEl, nowEl)) return
+
+        val prefs = credentialStore.preferences.value
+        val hasValidServer = hasValidServerCredentials()
+        val cred = credentialStore.credentials.value
+        val smsPermissionActive = Fy1OtpApp.hasAnyActiveCapturePermission(appContext, prefs)
+
+        // Execute recovery tasks concurrently so one slow/half-open network path never starves
+        // the remaining recovery steps inside BroadcastReceiver's bounded goAsync() budget!
+        coroutineScope {
+            launch {
+                try {
+                    relayEngine.onNetworkAvailable()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+            if (hasValidServer && cred != null) {
+                if (RuntimeLifecyclePolicy.shouldRunReverseWs(prefs, true)) {
+                    launch {
+                        try {
+                            serverSyncClient.wakeAndVerifyConnection(reason)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                if (RuntimeLifecyclePolicy.shouldSendSmsHeartbeat(prefs, true) && smsPermissionActive) {
+                    launch {
+                        try {
+                            apiClient.sendDeviceHeartbeat(
+                                credentials = cred,
+                                deviceId = prefs.deviceId,
+                                deviceName = prefs.deviceName,
+                                status = "online",
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+            if (coexistenceController.status.value.localImapActive) {
+                launch {
+                    try {
+                        localImapManager.checkAllNow()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
+            }
         }
     }
 
@@ -482,7 +566,9 @@ class AppContainer(context: Context) {
                             serverSyncClient.reconnectNow("network_change")
                             coexistenceController.onNetworkTopologyChanged()
                             val prefs = credentialStore.preferences.value
-                            if (RuntimeLifecyclePolicy.shouldSendSmsHeartbeat(prefs, hasValidServerCredentials())) {
+                            if (RuntimeLifecyclePolicy.shouldSendSmsHeartbeat(prefs, hasValidServerCredentials()) &&
+                                Fy1OtpApp.hasAnyActiveCapturePermission(appContext, prefs)
+                            ) {
                                 reportDevicePresence("online", throttleMs = 5_000L)
                             }
                         }

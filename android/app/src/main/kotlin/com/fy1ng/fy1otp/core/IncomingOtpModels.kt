@@ -61,6 +61,11 @@ enum class ServerSyncConnectionState {
     AUTH_ERROR,
 }
 
+enum class LocalImapAuthType {
+    PASSWORD,
+    OAUTH_MICROSOFT,
+}
+
 data class LocalImapAccountConfig(
     val id: String,
     val version: Long = 1L,
@@ -70,17 +75,30 @@ data class LocalImapAccountConfig(
     val imapHost: String,
     val imapPort: Int = 993,
     val useTls: Boolean = true,
+    val authType: LocalImapAuthType = LocalImapAuthType.PASSWORD,
     val password: String = "",
+    val oauthClientId: String = "",
+    val oauthAccessToken: String = "",
+    val oauthRefreshToken: String = "",
+    val oauthTokenExpiresAtMs: Long = 0L,
     val mailbox: String = "INBOX",
     val monitorSpam: Boolean = false,
     val sendImapId: Boolean = false,
     val markReadOnCopy: Boolean = false,
     val enabled: Boolean = true,
 ) {
+    val isOAuthMicrosoft: Boolean
+        get() = authType == LocalImapAuthType.OAUTH_MICROSOFT
+
+    val hasOAuthCredentials: Boolean
+        get() = oauthRefreshToken.isNotBlank() || oauthAccessToken.isNotBlank()
+
     override fun toString(): String =
         "LocalImapAccountConfig(id=$id, version=$version, name=$name, provider=$provider, " +
             "email=$email, imapHost=$imapHost, imapPort=$imapPort, useTls=$useTls, " +
-            "password=***, mailbox=$mailbox, monitorSpam=$monitorSpam, sendImapId=$sendImapId, " +
+            "authType=$authType, password=***, oauthClientId=${oauthClientId.ifBlank { "default" }}, " +
+            "oauthAccessToken=***, oauthRefreshToken=***, oauthTokenExpiresAtMs=$oauthTokenExpiresAtMs, " +
+            "mailbox=$mailbox, monitorSpam=$monitorSpam, sendImapId=$sendImapId, " +
             "markReadOnCopy=$markReadOnCopy, enabled=$enabled)"
 }
 

@@ -21,6 +21,13 @@ export const PROVIDER_ORDER: readonly string[] = [
   'gmail',
   'outlook',
   'm365_edu',
+  'icloud',
+  'aliyun',
+  'exmail_qq',
+  'feishu',
+  'sina',
+  'carrier',
+  'yahoo',
   'custom',
 ];
 
@@ -30,11 +37,27 @@ export const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   gmail: 'Gmail',
   outlook: 'Outlook 个人版',
   m365_edu: 'Microsoft 365 教育版',
+  icloud: 'iCloud 邮箱',
+  aliyun: '阿里云邮箱',
+  exmail_qq: '腾讯企业邮',
+  feishu: '飞书邮箱',
+  sina: '新浪邮箱',
+  carrier: '139 / 189 邮箱',
+  yahoo: 'Yahoo Mail',
   custom: '高校 / 自建邮箱',
 };
 
+const PROVIDER_ALIASES: Readonly<Record<string, string>> = {
+  '126': '163',
+  yeah: '163',
+  '139': 'carrier',
+  '189': 'carrier',
+  tencent_exmail: 'exmail_qq',
+};
+
 export function normalizeProviderId(provider?: string): string {
-  const key = (provider ?? '').trim().toLowerCase();
+  const raw = (provider ?? '').trim().toLowerCase();
+  const key = PROVIDER_ALIASES[raw] ?? raw;
   return key && key in PROVIDER_LABELS ? key : 'custom';
 }
 

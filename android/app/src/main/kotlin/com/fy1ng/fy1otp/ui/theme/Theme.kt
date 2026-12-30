@@ -303,6 +303,8 @@ fun StatusPill(
             color = fg,
             style = MaterialTheme.typography.labelMedium,
             maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

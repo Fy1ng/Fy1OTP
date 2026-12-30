@@ -1,23 +1,31 @@
 package com.fy1ng.fy1otp.service
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.fy1ng.fy1otp.Fy1OtpApp
 import com.fy1ng.fy1otp.MainActivity
 import com.fy1ng.fy1otp.R
 import com.fy1ng.fy1otp.core.ConnectionHealthState
 import com.fy1ng.fy1otp.core.RelayRuntimeState
 import com.fy1ng.fy1otp.core.RuntimeLifecyclePolicy
+import com.fy1ng.fy1otp.core.WakeLockHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +37,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class ForegroundNotificationContent(
     val title: String,
@@ -88,31 +97,96 @@ internal fun formatForegroundNotificationContent(
 
 /**
  * Low-noise foreground keepalive service using Android 14/15/16 `remoteMessaging` type.
- * - Calls `startForeground()` synchronously on the first lines of `onStartCommand()` (zero blocking I/O).
- * - Stays alive whenever ANY enabled pillar needs keep-alive (SMS forwarding, reverse WS push,
- *   or standalone/active local direct IMAP) via [RuntimeLifecyclePolicy.shouldKeepForegroundServiceAlive].
- * - Deliberately does NOT stop itself in `onTaskRemoved()` because ColorOS 16 fires `onTaskRemoved()`
- *   when `setExcludeFromRecents(true)` hides the task card from Recents.
- * - Never places OTP codes or SMS text inside system notifications.
+ * - Tier 1 (always on): listens to screen-on, unlock, and Doze-exit system broadcasts to
+ *   immediately recover WS / SMS heartbeat / local IMAP connections with ~0 extra standby battery.
+ * - Tier 2 (opt-in `screenOffKeepaliveEnabled`): chains one-shot `AlarmManager.setAndAllowWhileIdle`
+ *   wakeups (~4 min when battery-exempt, OS-throttled cleanly in deep Doze without requiring
+ *   `SCHEDULE_EXACT_ALARM`) under bounded 10s WakeLeases. Never requests `WIFI_MODE_FULL_LOW_LATENCY`
+ *   on API 34+ where Android restricts it to foreground+screen-on only.
  */
 class RelayForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var stateCollectorJob: Job? = null
+    private var keepalivePrefJob: Job? = null
     private var heartbeatJob: Job? = null
+    private var wakeReceiverRegistered = false
+    private var legacyWifiLock: WifiManager.WifiLock? = null
+
+    private val wakeAndAlarmReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            val container = Fy1OtpApp.containerOrNull(this@RelayForegroundService) ?: return
+
+            when (action) {
+                Intent.ACTION_SCREEN_ON,
+                Intent.ACTION_USER_PRESENT,
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED,
+                -> {
+                    if (action == PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED) {
+                        val pm = getSystemService(PowerManager::class.java)
+                        if (pm?.isDeviceIdleMode == true) return
+                    }
+                    // Synchronously acquire short bounded wake lease before switching to coroutine.
+                    val lease = WakeLockHelper.acquireBounded(
+                        this@RelayForegroundService,
+                        "Fy1OTP:DeviceWakeSync",
+                        10_000L,
+                    )
+                    val pending = goAsync()
+                    serviceScope.launch(Dispatchers.IO) {
+                        try {
+                            withTimeoutOrNull(8_500L) {
+                                container.onDeviceWakeOrKeepaliveTick(action)
+                            }
+                        } finally {
+                            lease.release()
+                            runCatching { pending.finish() }
+                        }
+                    }
+                }
+
+                ACTION_KEEPALIVE_ALARM -> {
+                    val keepaliveOn = container.credentialStore.preferences.value.screenOffKeepaliveEnabled
+                    if (!keepaliveOn) {
+                        cancelKeepaliveAlarm()
+                        return
+                    }
+                    // Chain the next one-shot wakeup immediately so deep-sleep timing stays continuous.
+                    scheduleNextKeepaliveAlarm()
+
+                    val lease = WakeLockHelper.acquireBounded(
+                        this@RelayForegroundService,
+                        "Fy1OTP:KeepaliveAlarm",
+                        10_000L,
+                    )
+                    val pending = goAsync()
+                    serviceScope.launch(Dispatchers.IO) {
+                        try {
+                            withTimeoutOrNull(8_500L) {
+                                container.onDeviceWakeOrKeepaliveTick("keepalive_alarm")
+                            }
+                        } finally {
+                            lease.release()
+                            runCatching { pending.finish() }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel(this)
+        registerWakeReceivers()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureNotificationChannel(this)
 
-        // Always fulfill Android's 5-second startForeground() contract immediately using live in-memory state
-        // (minimalist quiet style: clean single-line title when healthy, never exposing LAN IP/port or OTPs).
         val container = Fy1OtpApp.containerOrNull(this)
         val initialContent = formatForegroundNotificationContent(container?.relayEngine?.runtimeState?.value)
 
@@ -157,7 +231,6 @@ class RelayForegroundService : Service() {
             return START_NOT_STICKY
         }
 
-        // Idempotently start/reconcile reverse WS + local IMAP coexistence on boot or START_STICKY recovery.
         container.syncBackgroundRuntimes(startFgsIfNeeded = false)
 
         if (stateCollectorJob == null) {
@@ -171,7 +244,6 @@ class RelayForegroundService : Service() {
                     }
             }
         } else {
-            // Re-sync live status immediately on repeat startForegroundService() calls.
             val nm = getSystemService(NotificationManager::class.java)
             nm?.notify(
                 NOTIFICATION_ID,
@@ -181,13 +253,29 @@ class RelayForegroundService : Service() {
             )
         }
 
+        if (keepalivePrefJob == null) {
+            keepalivePrefJob = serviceScope.launch {
+                container.credentialStore.preferences
+                    .map { it.screenOffKeepaliveEnabled }
+                    .distinctUntilChanged()
+                    .collectLatest { enabled ->
+                        applyScreenOffKeepalivePolicy(enabled)
+                    }
+            }
+        } else {
+            applyScreenOffKeepalivePolicy(prefs.screenOffKeepaliveEnabled)
+        }
+
         if (heartbeatJob?.isActive != true) {
             heartbeatJob = serviceScope.launch(Dispatchers.IO) {
                 while (isActive) {
                     val curPrefs = container.credentialStore.preferences.value
                     val curCred = container.credentialStore.credentials.value
                     val curValid = curCred != null && container.credentialStore.keystoreError.value == null
-                    if (RuntimeLifecyclePolicy.shouldSendSmsHeartbeat(curPrefs, curValid) && curCred != null) {
+                    if (RuntimeLifecyclePolicy.shouldSendSmsHeartbeat(curPrefs, curValid) &&
+                        curCred != null &&
+                        Fy1OtpApp.hasAnyActiveCapturePermission(this@RelayForegroundService, curPrefs)
+                    ) {
                         container.apiClient.sendDeviceHeartbeat(
                             credentials = curCred,
                             deviceId = curPrefs.deviceId,
@@ -212,6 +300,11 @@ class RelayForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        cancelKeepaliveAlarm()
+        releaseLegacyWifiLock()
+        unregisterWakeReceivers()
+        keepalivePrefJob?.cancel()
+        keepalivePrefJob = null
         heartbeatJob?.cancel()
         heartbeatJob = null
         stateCollectorJob?.cancel()
@@ -220,7 +313,99 @@ class RelayForegroundService : Service() {
         super.onDestroy()
     }
 
+    private fun registerWakeReceivers() {
+        if (wakeReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+            addAction(ACTION_KEEPALIVE_ALARM)
+        }
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                wakeAndAlarmReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            wakeReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterWakeReceivers() {
+        if (!wakeReceiverRegistered) return
+        wakeReceiverRegistered = false
+        runCatching { unregisterReceiver(wakeAndAlarmReceiver) }
+    }
+
+    private fun applyScreenOffKeepalivePolicy(enabled: Boolean) {
+        if (enabled) {
+            scheduleNextKeepaliveAlarm()
+            acquireLegacyWifiLockIfSupported()
+        } else {
+            cancelKeepaliveAlarm()
+            releaseLegacyWifiLock()
+        }
+    }
+
+    private fun buildKeepaliveAlarmPendingIntent(): PendingIntent {
+        val intent = Intent(ACTION_KEEPALIVE_ALARM).setPackage(packageName)
+        return PendingIntent.getBroadcast(
+            this,
+            KEEPALIVE_ALARM_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun scheduleNextKeepaliveAlarm() {
+        val am = getSystemService(AlarmManager::class.java) ?: return
+        val triggerAt = SystemClock.elapsedRealtime() + KEEPALIVE_ALARM_INTERVAL_MS
+        val pi = buildKeepaliveAlarmPendingIntent()
+        runCatching {
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+        }
+    }
+
+    private fun cancelKeepaliveAlarm() {
+        val am = getSystemService(AlarmManager::class.java) ?: return
+        runCatching { am.cancel(buildKeepaliveAlarmPendingIntent()) }
+    }
+
+    /**
+     * Per Android 14+ (API 34) platform docs, WIFI_MODE_FULL_HIGH_PERF was deprecated and forced
+     * into WIFI_MODE_FULL_LOW_LATENCY which is ONLY active when screen is ON and app is in foreground.
+     * Therefore we NEVER acquire WifiLock on API 34+, and only use HIGH_PERF on legacy API 26-33.
+     */
+    private fun acquireLegacyWifiLockIfSupported() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            releaseLegacyWifiLock()
+            return
+        }
+        if (legacyWifiLock?.isHeld == true) return
+        val wm = applicationContext.getSystemService(WifiManager::class.java) ?: return
+        @Suppress("DEPRECATION")
+        val lock = runCatching {
+            wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Fy1OTP:LegacyKeepaliveWifi").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
+        legacyWifiLock = lock
+    }
+
+    private fun releaseLegacyWifiLock() {
+        val lock = legacyWifiLock
+        legacyWifiLock = null
+        runCatching {
+            if (lock?.isHeld == true) lock.release()
+        }
+    }
+
     private fun stopForegroundAndSelf() {
+        cancelKeepaliveAlarm()
+        releaseLegacyWifiLock()
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {
@@ -269,7 +454,10 @@ class RelayForegroundService : Service() {
         const val CHANNEL_ID = "fy1otp_relay_fgs"
         const val NOTIFICATION_ID = 18492
         const val ACTION_PAUSE_MONITORING = "com.fy1ng.fy1otp.action.PAUSE_MONITORING"
+        const val ACTION_KEEPALIVE_ALARM = "com.fy1ng.fy1otp.action.KEEPALIVE_ALARM"
+        private const val KEEPALIVE_ALARM_REQUEST_CODE = 18493
         const val HEARTBEAT_INTERVAL_MS = 45_000L
+        const val KEEPALIVE_ALARM_INTERVAL_MS = 240_000L
 
         fun ensureNotificationChannel(context: Context) {
             val nm = context.applicationContext.getSystemService(NotificationManager::class.java) ?: return

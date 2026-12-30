@@ -36,7 +36,8 @@ const (
 	wsTicketTTL                = 30 * time.Second
 	maxWSTickets               = 256
 	defaultDeviceHeartbeatSec  = 45
-	defaultDeviceOnlineTTL     = 135 * time.Second
+	defaultDeviceOnlineTTL     = 150 * time.Second
+	defaultDeviceSleepingTTL   = 4 * time.Hour
 	defaultDeviceSweepInterval = 15 * time.Second
 	deviceBroadcastMinGap      = 60 * time.Second
 )
@@ -44,9 +45,10 @@ const (
 type devicePresenceState string
 
 const (
-	deviceStateOnline  devicePresenceState = "online"
-	deviceStatePaused  devicePresenceState = "paused"
-	deviceStateOffline devicePresenceState = "offline"
+	deviceStateOnline   devicePresenceState = "online"
+	deviceStateSleeping devicePresenceState = "sleeping"
+	deviceStatePaused   devicePresenceState = "paused"
+	deviceStateOffline  devicePresenceState = "offline"
 )
 
 type devicePresenceEntry struct {
@@ -121,6 +123,7 @@ type Server struct {
 	pairings            map[string]*pairingSession
 	devicePresence      map[string]*devicePresenceEntry
 	deviceOnlineTTL     time.Duration
+	deviceSleepingTTL   time.Duration
 	deviceSweepInterval time.Duration
 	presenceStopCh      chan struct{}
 	presenceStopOnce    sync.Once
@@ -146,6 +149,7 @@ func NewServer(cfgStore *config.Store, opts Options) *Server {
 		pairings:            make(map[string]*pairingSession),
 		devicePresence:      make(map[string]*devicePresenceEntry),
 		deviceOnlineTTL:     defaultDeviceOnlineTTL,
+		deviceSleepingTTL:   defaultDeviceSleepingTTL,
 		deviceSweepInterval: defaultDeviceSweepInterval,
 		presenceStopCh:      make(chan struct{}),
 		onNewOTP:            opts.OnNewOTP,
@@ -1204,21 +1208,21 @@ func (s *Server) runPresenceSweeper() {
 
 func (s *Server) sweepExpiredDevicePresence(now time.Time) {
 	s.mu.Lock()
-	ttl := s.deviceOnlineTTL
-	if ttl <= 0 {
-		ttl = defaultDeviceOnlineTTL
-	}
-	var expiredIDs []string
+	var changedIDs []string
 	for id, p := range s.devicePresence {
-		if p != nil && p.State == deviceStateOnline && now.Sub(p.LastHeartbeatAt) > ttl {
-			p.State = deviceStateOffline
+		if p == nil || (p.State != deviceStateOnline && p.State != deviceStateSleeping) {
+			continue
+		}
+		next := s.effectivePresenceStateLocked(p, now)
+		if next != p.State {
+			p.State = next
 			p.LastBroadcastAt = now
-			expiredIDs = append(expiredIDs, id)
+			changedIDs = append(changedIDs, id)
 		}
 	}
 	s.mu.Unlock()
 
-	if len(expiredIDs) == 0 {
+	if len(changedIDs) == 0 {
 		return
 	}
 
@@ -1227,7 +1231,7 @@ func (s *Server) sweepExpiredDevicePresence(now time.Time) {
 	for _, d := range cfg.PairedDevices {
 		byID[d.ID] = d
 	}
-	for _, id := range expiredIDs {
+	for _, id := range changedIDs {
 		dev, ok := byID[id]
 		if !ok {
 			continue
@@ -1249,17 +1253,86 @@ func (s *Server) effectivePresenceStateLocked(p *devicePresenceEntry, now time.T
 	switch p.State {
 	case deviceStatePaused:
 		return deviceStatePaused
-	case deviceStateOnline:
-		ttl := s.deviceOnlineTTL
-		if ttl <= 0 {
-			ttl = defaultDeviceOnlineTTL
+	case deviceStateOnline, deviceStateSleeping:
+		onlineTTL := s.deviceOnlineTTL
+		if onlineTTL <= 0 {
+			onlineTTL = defaultDeviceOnlineTTL
 		}
-		if !p.LastHeartbeatAt.IsZero() && now.Sub(p.LastHeartbeatAt) <= ttl {
+		if p.LastHeartbeatAt.IsZero() {
+			return deviceStateOffline
+		}
+		elapsed := now.Sub(p.LastHeartbeatAt)
+		if elapsed <= onlineTTL {
 			return deviceStateOnline
+		}
+		sleepingTTL := s.deviceSleepingTTL
+		if sleepingTTL <= 0 {
+			sleepingTTL = defaultDeviceSleepingTTL
+		}
+		if sleepingTTL > onlineTTL && elapsed <= sleepingTTL {
+			return deviceStateSleeping
 		}
 		return deviceStateOffline
 	default:
 		return deviceStateOffline
+	}
+}
+
+// recordWebSocketDeviceActivity refreshes in-memory online presence from a verified native
+// WebSocket ping/handshake without ever creating/resurrecting deleted devices or overriding paused state.
+func (s *Server) recordWebSocketDeviceActivity(deviceID string, smsMonitoring bool) {
+	cleanID := strings.TrimSpace(deviceID)
+	if !smsMonitoring || cleanID == "" || len(cleanID) > 64 {
+		return
+	}
+	cfg := s.cfgStore.Get()
+	var existing config.PairedDevice
+	found := false
+	for _, d := range cfg.PairedDevices {
+		if d.ID == cleanID {
+			existing = d
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+
+	now := time.Now().UTC()
+	s.mu.Lock()
+	prev := s.devicePresence[cleanID]
+	if prev != nil && prev.State == deviceStatePaused {
+		s.mu.Unlock()
+		return
+	}
+	prevEffective := s.effectivePresenceStateLocked(prev, now)
+	var prevBroadcast time.Time
+	if prev != nil {
+		prevBroadcast = prev.LastBroadcastAt
+	}
+	shouldBroadcast := prevEffective != deviceStateOnline ||
+		prevBroadcast.IsZero() ||
+		now.Sub(prevBroadcast) >= deviceBroadcastMinGap
+	nextBroadcast := prevBroadcast
+	if shouldBroadcast {
+		nextBroadcast = now
+	}
+	s.devicePresence[cleanID] = &devicePresenceEntry{
+		State:           deviceStateOnline,
+		LastHeartbeatAt: now,
+		LastBroadcastAt: nextBroadcast,
+	}
+	view := s.projectDeviceLocked(existing, now)
+	s.mu.Unlock()
+
+	if shouldBroadcast {
+		s.hub.Publish(func() (hub.Event, bool) {
+			return hub.Event{
+				Type: "device.updated",
+				Data: view,
+			}, true
+		})
 	}
 }
 
@@ -2419,11 +2492,36 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	extOrigin := isExtensionOrigin(r.Header.Get("Origin"))
-	s.hub.RegisterAndSnapshotWithMeta(
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	extOrigin := isExtensionOrigin(origin)
+	nativeDeviceID := ""
+	initialSmsMonitoring := false
+	if origin == "" {
+		if rawID := strings.TrimSpace(r.Header.Get("X-Fy1OTP-Device-Id")); rawID != "" && len(rawID) <= 64 {
+			nativeDeviceID = rawID
+			smsHdr := strings.TrimSpace(r.Header.Get("X-Fy1OTP-Sms-Monitoring"))
+			initialSmsMonitoring = smsHdr == "1" || strings.EqualFold(smsHdr, "true")
+		}
+	}
+
+	_, registered := s.hub.RegisterAndSnapshotWithOptions(
 		conn,
-		isLoopbackPeer,
-		extOrigin,
+		hub.ClientOptions{
+			IsLoopback:        isLoopbackPeer,
+			IsExtensionOrigin: extOrigin,
+			OnPing: func(smsMonitoring *bool) {
+				if nativeDeviceID == "" {
+					return
+				}
+				monitoring := initialSmsMonitoring
+				if smsMonitoring != nil {
+					monitoring = *smsMonitoring
+				}
+				if monitoring {
+					s.recordWebSocketDeviceActivity(nativeDeviceID, true)
+				}
+			},
+		},
 		func() bool {
 			if s.authEpoch.Load() != boundEpoch {
 				return false
@@ -2442,6 +2540,9 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 		},
 	)
+	if registered && nativeDeviceID != "" && initialSmsMonitoring {
+		s.recordWebSocketDeviceActivity(nativeDeviceID, true)
+	}
 }
 
 func (s *Server) lanEndpoints(listenAddr string, unbound bool) []string {

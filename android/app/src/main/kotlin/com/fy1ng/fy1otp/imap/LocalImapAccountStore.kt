@@ -4,6 +4,7 @@ import android.content.Context
 import com.fy1ng.fy1otp.core.AndroidKeystoreEnvelopeCipher
 import com.fy1ng.fy1otp.core.EnvelopeCipher
 import com.fy1ng.fy1otp.core.LocalImapAccountConfig
+import com.fy1ng.fy1otp.core.LocalImapAuthType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,29 +72,45 @@ private data class StoredLocalImapAccountDto(
     val imapHost: String,
     val imapPort: Int = 993,
     val useTls: Boolean = true,
+    val authType: String = LocalImapAuthType.PASSWORD.name,
     val password: String = "",
+    val oauthClientId: String = "",
+    val oauthAccessToken: String = "",
+    val oauthRefreshToken: String = "",
+    val oauthTokenExpiresAtMs: Long = 0L,
     val mailbox: String = "INBOX",
     val monitorSpam: Boolean = false,
     val sendImapId: Boolean = false,
     val markReadOnCopy: Boolean = false,
     val enabled: Boolean = true,
 ) {
-    fun toConfig(): LocalImapAccountConfig = LocalImapAccountConfig(
-        id = id,
-        version = version.coerceAtLeast(1L),
-        name = name,
-        provider = provider,
-        email = email,
-        imapHost = imapHost,
-        imapPort = imapPort.coerceIn(1, 65535),
-        useTls = useTls,
-        password = password,
-        mailbox = mailbox.trim().ifEmpty { "INBOX" },
-        monitorSpam = monitorSpam,
-        sendImapId = ImapProviderPresets.shouldSendImapId(imapHost, sendImapId),
-        markReadOnCopy = markReadOnCopy,
-        enabled = enabled,
-    )
+    fun toConfig(): LocalImapAccountConfig {
+        val parsedAuthType = LocalImapAuthType.entries.firstOrNull {
+            it.name.equals(authType, ignoreCase = true)
+        } ?: LocalImapAuthType.PASSWORD
+        return LocalImapAccountConfig(
+            id = id,
+            version = version.coerceAtLeast(1L),
+            name = name,
+            // Migrate legacy aliases (e.g. "126" -> "163") while preserving saved imapHost & sendImapId.
+            provider = ImapProviderPresets.normalizeProviderId(provider),
+            email = email,
+            imapHost = imapHost,
+            imapPort = imapPort.coerceIn(1, 65535),
+            useTls = useTls,
+            authType = parsedAuthType,
+            password = password,
+            oauthClientId = oauthClientId,
+            oauthAccessToken = oauthAccessToken,
+            oauthRefreshToken = oauthRefreshToken,
+            oauthTokenExpiresAtMs = oauthTokenExpiresAtMs,
+            mailbox = mailbox.trim().ifEmpty { "INBOX" },
+            monitorSpam = monitorSpam,
+            sendImapId = ImapProviderPresets.shouldSendImapId(imapHost, sendImapId),
+            markReadOnCopy = markReadOnCopy,
+            enabled = enabled,
+        )
+    }
 
     companion object {
         fun fromConfig(cfg: LocalImapAccountConfig): StoredLocalImapAccountDto =
@@ -101,12 +118,17 @@ private data class StoredLocalImapAccountDto(
                 id = cfg.id,
                 version = cfg.version.coerceAtLeast(1L),
                 name = cfg.name,
-                provider = cfg.provider,
+                provider = ImapProviderPresets.normalizeProviderId(cfg.provider),
                 email = cfg.email,
                 imapHost = cfg.imapHost,
                 imapPort = cfg.imapPort,
                 useTls = cfg.useTls,
+                authType = cfg.authType.name,
                 password = cfg.password,
+                oauthClientId = cfg.oauthClientId,
+                oauthAccessToken = cfg.oauthAccessToken,
+                oauthRefreshToken = cfg.oauthRefreshToken,
+                oauthTokenExpiresAtMs = cfg.oauthTokenExpiresAtMs,
                 mailbox = cfg.mailbox,
                 monitorSpam = cfg.monitorSpam,
                 sendImapId = cfg.sendImapId,
@@ -218,13 +240,53 @@ class LocalImapAccountStore(
             }
             val existing = if (existingIdx >= 0) current[existingIdx] else null
 
-            val effectivePassword = if (account.password.isEmpty() && existing != null) {
-                existing.password
+            val normalizedProvider = ImapProviderPresets.normalizeProviderId(account.provider)
+            val cleanOAuthClientId = account.oauthClientId.trim()
+
+            val effectivePassword: String
+            val effectiveAccessToken: String
+            val effectiveRefreshToken: String
+            val effectiveTokenExpiresAtMs: Long
+
+            if (account.authType == LocalImapAuthType.OAUTH_MICROSOFT) {
+                effectivePassword = ""
+                val sameOAuthIdentity = existing != null &&
+                    existing.authType == LocalImapAuthType.OAUTH_MICROSOFT &&
+                    existing.email.equals(email, ignoreCase = true) &&
+                    existing.oauthClientId.trim() == cleanOAuthClientId
+                effectiveAccessToken = when {
+                    account.oauthAccessToken.isNotBlank() -> account.oauthAccessToken.trim()
+                    sameOAuthIdentity -> existing!!.oauthAccessToken
+                    else -> ""
+                }
+                effectiveRefreshToken = when {
+                    account.oauthRefreshToken.isNotBlank() -> account.oauthRefreshToken.trim()
+                    sameOAuthIdentity -> existing!!.oauthRefreshToken
+                    else -> ""
+                }
+                effectiveTokenExpiresAtMs = when {
+                    account.oauthAccessToken.isNotBlank() -> account.oauthTokenExpiresAtMs
+                    sameOAuthIdentity -> existing!!.oauthTokenExpiresAtMs
+                    else -> 0L
+                }
+                if (account.enabled && effectiveAccessToken.isBlank() && effectiveRefreshToken.isBlank()) {
+                    return Result.failure(IllegalArgumentException("请先完成微软 OAuth2 授权后再启用监听"))
+                }
             } else {
-                account.password
-            }
-            if (effectivePassword.isEmpty()) {
-                return Result.failure(IllegalArgumentException("授权码或密码不能为空"))
+                val rawPwd = if (account.password.isEmpty() && existing != null &&
+                    existing.authType == LocalImapAuthType.PASSWORD
+                ) {
+                    existing.password
+                } else {
+                    ImapProviderPresets.cleanPasswordForProvider(normalizedProvider, account.password)
+                }
+                if (rawPwd.isEmpty()) {
+                    return Result.failure(IllegalArgumentException("授权码或密码不能为空"))
+                }
+                effectivePassword = rawPwd
+                effectiveAccessToken = ""
+                effectiveRefreshToken = ""
+                effectiveTokenExpiresAtMs = 0L
             }
 
             val effectiveId = existing?.id ?: account.id.trim().ifEmpty {
@@ -239,11 +301,16 @@ class LocalImapAccountStore(
                 id = effectiveId,
                 version = nextVersion,
                 name = account.name.trim().ifEmpty { email }.take(48),
-                provider = account.provider.trim().lowercase().ifEmpty { "custom" },
+                provider = normalizedProvider,
                 email = email,
                 imapHost = host,
                 imapPort = account.imapPort,
+                authType = account.authType,
                 password = effectivePassword,
+                oauthClientId = if (account.authType == LocalImapAuthType.OAUTH_MICROSOFT) cleanOAuthClientId else "",
+                oauthAccessToken = effectiveAccessToken,
+                oauthRefreshToken = effectiveRefreshToken,
+                oauthTokenExpiresAtMs = effectiveTokenExpiresAtMs,
                 mailbox = account.mailbox.trim().ifEmpty { "INBOX" },
                 sendImapId = ImapProviderPresets.shouldSendImapId(host, account.sendImapId),
             )
@@ -256,6 +323,55 @@ class LocalImapAccountStore(
             }
 
             return persistLocked(updated).map { normalized }
+        }
+    }
+
+    /**
+     * Atomically updates OAuth2 tokens for an existing account.
+     * - Rejects stale updates when `expectedVersion` does not match the stored account version.
+     * - Preserves existing `oauthRefreshToken` if the provider omits a rotated one (RFC 6749 §6).
+     * - When `bumpVersion == false` (background silent refresh), persists fresh tokens WITHOUT
+     *   incrementing `version` so active IMAP workers are not killed and in-memory mark-read refs
+     *   remain valid.
+     * - When `bumpVersion == true` (interactive re-authorization), increments `version` and optionally
+     *   enables the account so the worker restarts cleanly.
+     */
+    fun updateOAuthTokens(
+        accountId: String,
+        expectedVersion: Long,
+        accessToken: String,
+        refreshToken: String,
+        expiresAtWallMs: Long,
+        bumpVersion: Boolean,
+        enableAccount: Boolean? = null,
+    ): Result<LocalImapAccountConfig> {
+        synchronized(lock) {
+            val current = _accounts.value
+            val idx = current.indexOfFirst { it.id == accountId }
+            if (idx < 0) {
+                return Result.failure(NoSuchElementException("未找到指定邮箱账号"))
+            }
+            val existing = current[idx]
+            if (expectedVersion > 0L && existing.version != expectedVersion) {
+                return Result.failure(IllegalStateException("邮箱配置已更新，忽略过期的令牌刷新"))
+            }
+            val cleanAccess = accessToken.trim()
+            if (cleanAccess.isEmpty()) {
+                return Result.failure(IllegalArgumentException("访问令牌不能为空"))
+            }
+            val effectiveRefresh = refreshToken.trim().ifEmpty { existing.oauthRefreshToken }
+            val updatedAccount = existing.copy(
+                version = if (bumpVersion) existing.version + 1L else existing.version,
+                authType = LocalImapAuthType.OAUTH_MICROSOFT,
+                password = "",
+                oauthAccessToken = cleanAccess,
+                oauthRefreshToken = effectiveRefresh,
+                oauthTokenExpiresAtMs = expiresAtWallMs,
+                enabled = enableAccount ?: existing.enabled,
+            )
+            val updated = current.toMutableList()
+            updated[idx] = updatedAccount
+            return persistLocked(updated).map { updatedAccount }
         }
     }
 

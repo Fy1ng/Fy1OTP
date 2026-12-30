@@ -806,6 +806,8 @@ class Fy1OtpApiClient(
         credentials: PairedServerCredentials,
         listener: WebSocketListener,
         forceDirectNoProxy: Boolean = false,
+        deviceId: String = "",
+        smsMonitoring: Boolean = false,
     ): Result<WebSocket> {
         val validated = when (val check = EndpointPolicy.validate(credentials.origin)) {
             is EndpointValidationResult.Valid -> check.endpoint
@@ -825,6 +827,11 @@ class Fy1OtpApiClient(
             .header("Cache-Control", "no-store")
         if (token != null) {
             reqBuilder.header("Authorization", "Bearer $token")
+        }
+        val cleanDevId = deviceId.trim()
+        if (cleanDevId.isNotEmpty() && isValidHttpHeaderToken(cleanDevId)) {
+            reqBuilder.header("X-Fy1OTP-Device-Id", cleanDevId)
+            reqBuilder.header("X-Fy1OTP-Sms-Monitoring", if (smsMonitoring) "1" else "0")
         }
 
         val baseTransport = if (forceDirectNoProxy && !validated.isLocalOrOverlayHost) {

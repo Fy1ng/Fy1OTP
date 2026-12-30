@@ -16,6 +16,7 @@ import com.fy1ng.fy1otp.core.OtpRelayEngine
 import com.fy1ng.fy1otp.core.SmsCaptureSource
 import com.fy1ng.fy1otp.core.SmsNotificationInspectResult
 import com.fy1ng.fy1otp.core.SmsNotificationParser
+import com.fy1ng.fy1otp.core.WakeLockHelper
 import kotlinx.coroutines.delay
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
@@ -120,11 +121,14 @@ class SmsNotificationListenerService : NotificationListenerService() {
                 if (isRecentlyProcessed(dedupeToken)) {
                     return
                 }
+                // Acquire bounded wake lock synchronously on the notification callback thread before dispatching.
+                val wakeLease = WakeLockHelper.acquireBounded(this, "Fy1OTP:SmsNotifRelay", 15_000L)
                 container.relayEngine.submitIncomingSms(
                     sender = inspected.senderTitle,
                     body = inspected.body,
                     simSlot = 0,
                     source = SmsCaptureSource.NOTIFICATION,
+                    wakeLease = wakeLease,
                 )
             }
         }

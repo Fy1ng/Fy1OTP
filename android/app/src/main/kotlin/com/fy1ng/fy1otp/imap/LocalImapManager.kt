@@ -5,14 +5,17 @@ import com.fy1ng.fy1otp.core.IncomingOtp
 import com.fy1ng.fy1otp.core.IncomingOtpSource
 import com.fy1ng.fy1otp.core.LocalImapAccountConfig
 import com.fy1ng.fy1otp.core.LocalImapAccountStatus
+import com.fy1ng.fy1otp.core.LocalImapAuthType
 import com.fy1ng.fy1otp.core.LocalImapMailRef
 import com.fy1ng.fy1otp.core.MonotonicClock
 import com.fy1ng.fy1otp.core.OtpExtractor
 import com.fy1ng.fy1otp.core.SystemMonotonicClock
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -111,10 +114,13 @@ class LocalImapManager(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val clock: MonotonicClock = SystemMonotonicClock,
     private val socketConnector: ImapSocketConnector = DefaultImapSocketConnector,
+    private val oauthClient: MicrosoftOAuthClient = MicrosoftOAuthClient(),
     private val tuning: LocalImapWorkerTuning = LocalImapWorkerTuning(),
     startPaused: Boolean = false,
 ) {
     private val syncMutex = Mutex()
+    private val oauthRefreshMutex = Mutex()
+    private val oauthRefreshFlights = HashMap<String, CompletableDeferred<Result<MicrosoftOAuthTokenResult>>>()
     private val workers = ConcurrentHashMap<String, AccountWorkerHandle>()
     private val cursors = ConcurrentHashMap<CursorKey, ImapCursorState>()
 
@@ -285,29 +291,31 @@ class LocalImapManager(
 
     /**
      * One-shot read-only connection diagnostic helper (`EXAMINE` only, never modifies `\Seen`).
+     * Supports both Password (`LOGIN`) and Microsoft OAuth2 (`AUTHENTICATE XOAUTH2`).
      */
     suspend fun testConnection(config: LocalImapAccountConfig): Result<String> =
         withContext(Dispatchers.IO) {
             val host = config.imapHost.trim()
             val email = config.email.trim()
             val mailbox = config.mailbox.trim().ifEmpty { "INBOX" }
-            if (host.isEmpty() || email.isEmpty() || config.password.isEmpty()) {
+            if (host.isEmpty() || email.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("请完整填写邮箱地址和 IMAP 服务器"))
+            }
+            if (config.authType == LocalImapAuthType.OAUTH_MICROSOFT) {
+                if (!config.hasOAuthCredentials) {
+                    return@withContext Result.failure(IllegalArgumentException("请先完成微软 OAuth2 授权"))
+                }
+            } else if (config.password.isEmpty()) {
                 return@withContext Result.failure(IllegalArgumentException("请完整填写邮箱地址、IMAP 服务器和授权码"))
             }
-            var client: DirectImapClient? = null
+            val activeTestClient = AtomicReference<DirectImapClient?>(null)
             try {
-                withTimeout(20_000L) {
-                    client = DirectImapClient.connect(
-                        host = host,
-                        port = config.imapPort,
-                        useTls = config.useTls,
-                        connectTimeoutMs = tuning.connectTimeoutMs,
-                        commandTimeoutMs = tuning.commandTimeoutMs,
-                        connector = socketConnector,
+                withTimeout(25_000L) {
+                    val c = connectAndAuthenticate(
+                        config = config,
+                        persistOAuthRefresh = config.id.isNotBlank(),
+                        onClientOpened = { opened -> activeTestClient.set(opened) },
                     )
-                    val c = client!!
-                    c.awaitGreeting()
-                    c.login(email, config.password)
                     c.refreshCapabilities()
                     if (ImapProviderPresets.shouldSendImapId(host, config.sendImapId)) {
                         c.sendImapId()
@@ -318,17 +326,215 @@ class LocalImapManager(
                     Result.success("连接成功 ($mode, 收件箱共 ${sel.numMessages} 封邮件, 未修改任何已读状态)")
                 }
             } catch (e: CancellationException) {
-                client?.closeQuietly()
+                activeTestClient.get()?.closeQuietly()
                 throw e
             } catch (e: ImapAuthException) {
-                client?.closeQuietly()
+                activeTestClient.get()?.closeQuietly()
                 Result.failure(e)
             } catch (e: Exception) {
-                client?.closeQuietly()
+                activeTestClient.get()?.closeQuietly()
                 val msg = e.message?.take(120)?.ifBlank { null } ?: "无法连接到 IMAP 服务器"
                 Result.failure(IOException("连接测试失败: $msg", e))
             }
         }
+
+    private suspend fun refreshOAuthTokenSingleflight(
+        accountId: String,
+        accountVersion: Long,
+        clientId: String,
+        refreshToken: String,
+    ): Result<MicrosoftOAuthTokenResult> {
+        val flightKey = "$accountId:$accountVersion"
+        val (flight, isLeader) = oauthRefreshMutex.withLock {
+            val existing = oauthRefreshFlights[flightKey]
+            if (existing != null) {
+                existing to false
+            } else {
+                val created = CompletableDeferred<Result<MicrosoftOAuthTokenResult>>()
+                oauthRefreshFlights[flightKey] = created
+                created to true
+            }
+        }
+        if (!isLeader) {
+            return flight.await()
+        }
+        var completedOutcome: Result<MicrosoftOAuthTokenResult>? = null
+        try {
+            val refreshed = oauthClient.refreshAccessToken(
+                clientId = clientId,
+                refreshToken = refreshToken,
+            )
+            completedOutcome = refreshed.fold(
+                onSuccess = { tok ->
+                    if (accountId.isNotBlank()) {
+                        // Persist refreshed tokens WITHOUT bumping account.version so active workers
+                        // stay alive and in-memory LocalImapMailRef mark-read refs stay valid.
+                        accountStore.updateOAuthTokens(
+                            accountId = accountId,
+                            expectedVersion = accountVersion,
+                            accessToken = tok.accessToken,
+                            refreshToken = tok.refreshToken,
+                            expiresAtWallMs = tok.expiresAtWallMs,
+                            bumpVersion = false,
+                        )
+                    }
+                    Result.success(tok)
+                },
+                onFailure = { err -> Result.failure(err) },
+            )
+            return completedOutcome
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            completedOutcome = Result.failure(e)
+            return completedOutcome
+        } finally {
+            withContext(NonCancellable) {
+                oauthRefreshMutex.withLock {
+                    oauthRefreshFlights.remove(flightKey, flight)
+                }
+            }
+            if (!flight.isCompleted) {
+                flight.complete(
+                    completedOutcome ?: Result.failure(
+                        MicrosoftOAuthTransientException("微软令牌刷新已中断，请重试")
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun resolveOAuthAccessToken(
+        config: LocalImapAccountConfig,
+        forceRefresh: Boolean,
+        persistToStore: Boolean,
+    ): String {
+        val effective = if (persistToStore && config.id.isNotBlank()) {
+            val latest = accountStore.getAccount(config.id)
+                ?: throw ImapDisconnectedException("邮箱账号已被移除")
+            if (latest.version != config.version) {
+                throw ImapDisconnectedException("邮箱账号配置已更新")
+            }
+            latest
+        } else {
+            config
+        }
+
+        val nowWall = clock.currentWallTimeMs()
+        if (!forceRefresh &&
+            effective.oauthAccessToken.isNotBlank() &&
+            effective.oauthTokenExpiresAtMs > nowWall + OAUTH_REFRESH_SKEW_MS
+        ) {
+            return effective.oauthAccessToken
+        }
+
+        val refreshTok = effective.oauthRefreshToken.trim()
+        if (refreshTok.isEmpty()) {
+            if (!forceRefresh && effective.oauthAccessToken.isNotBlank()) {
+                return effective.oauthAccessToken
+            }
+            throw ImapAuthException("微软授权已失效或缺少刷新令牌，请重新授权")
+        }
+
+        val res = if (persistToStore && effective.id.isNotBlank()) {
+            refreshOAuthTokenSingleflight(
+                accountId = effective.id,
+                accountVersion = effective.version,
+                clientId = effective.oauthClientId,
+                refreshToken = refreshTok,
+            )
+        } else {
+            oauthClient.refreshAccessToken(
+                clientId = effective.oauthClientId,
+                refreshToken = refreshTok,
+            )
+        }
+
+        return res.getOrElse { err ->
+            if (err is MicrosoftOAuthPermanentException) {
+                throw ImapAuthException(err.message ?: "微软授权已失效，请重新授权", err)
+            }
+            throw IOException(err.message ?: "刷新微软授权令牌失败", err)
+        }.accessToken
+    }
+
+    private suspend fun connectAndAuthenticate(
+        config: LocalImapAccountConfig,
+        persistOAuthRefresh: Boolean,
+        onClientOpened: (DirectImapClient?) -> Unit,
+    ): DirectImapClient {
+        val host = config.imapHost.trim()
+        val email = config.email.trim()
+
+        if (config.authType != LocalImapAuthType.OAUTH_MICROSOFT) {
+            val client = DirectImapClient.connect(
+                host = host,
+                port = config.imapPort,
+                useTls = config.useTls,
+                connectTimeoutMs = tuning.connectTimeoutMs,
+                commandTimeoutMs = tuning.commandTimeoutMs,
+                connector = socketConnector,
+            )
+            onClientOpened(client)
+            try {
+                client.awaitGreeting()
+                client.login(email, config.password)
+                return client
+            } catch (e: Exception) {
+                client.closeQuietly()
+                onClientOpened(null)
+                throw e
+            }
+        }
+
+        // Microsoft XOAUTH2: attempt with current/auto-refreshed access token first;
+        // if server rejects AUTHENTICATE XOAUTH2 once and we have a refresh token,
+        // force-refresh ONCE and reconnect on a clean socket before entering AUTH_ERROR.
+        var forceRefresh = false
+        for (attempt in 0..1) {
+            val accessToken = resolveOAuthAccessToken(
+                config = config,
+                forceRefresh = forceRefresh,
+                persistToStore = persistOAuthRefresh,
+            )
+            val client = DirectImapClient.connect(
+                host = host,
+                port = config.imapPort,
+                useTls = config.useTls,
+                connectTimeoutMs = tuning.connectTimeoutMs,
+                commandTimeoutMs = tuning.commandTimeoutMs,
+                connector = socketConnector,
+            )
+            onClientOpened(client)
+            try {
+                client.awaitGreeting()
+                client.authenticateXoauth2(email, accessToken)
+                return client
+            } catch (e: ImapAuthException) {
+                client.closeQuietly()
+                onClientOpened(null)
+                val latest = if (persistOAuthRefresh && config.id.isNotBlank()) {
+                    accountStore.getAccount(config.id)
+                } else {
+                    config
+                }
+                val canRetryWithRefresh = attempt == 0 &&
+                    latest != null &&
+                    (!persistOAuthRefresh || latest.version == config.version) &&
+                    latest.oauthRefreshToken.isNotBlank()
+                if (canRetryWithRefresh) {
+                    forceRefresh = true
+                    continue
+                }
+                throw e
+            } catch (e: Exception) {
+                client.closeQuietly()
+                onClientOpened(null)
+                throw e
+            }
+        }
+        throw ImapAuthException("微软 OAuth2 认证失败，请重新授权")
+    }
 
     fun stop() {
         stopped = true
@@ -516,21 +722,18 @@ class LocalImapManager(
 
             var client: DirectImapClient? = null
             try {
-                client = DirectImapClient.connect(
-                    host = account.imapHost.trim(),
-                    port = account.imapPort,
-                    useTls = account.useTls,
-                    connectTimeoutMs = tuning.connectTimeoutMs,
-                    commandTimeoutMs = tuning.commandTimeoutMs,
-                    connector = socketConnector,
+                val latestAccount = accountStore.getAccount(account.id)
+                if (latestAccount == null || latestAccount.version != account.version || !latestAccount.enabled) {
+                    return SessionOutcome()
+                }
+                // Exact handshake sequence:
+                // 1. Wait for server `* OK` greeting BEFORE authenticating.
+                // 2. LOGIN (with synchronizing literals) or AUTHENTICATE XOAUTH2 (reading fresh tokens from store).
+                client = connectAndAuthenticate(
+                    config = latestAccount,
+                    persistOAuthRefresh = true,
+                    onClientOpened = { opened -> activeClient.set(opened) },
                 )
-                activeClient.set(client)
-
-                // Exact B6 handshake sequence:
-                // 1. Wait for server `* OK` greeting BEFORE sending LOGIN.
-                client.awaitGreeting()
-                // 2. LOGIN (using synchronizing literals when needed).
-                client.login(account.email.trim(), account.password)
                 // 3. Post-auth CAPABILITY query.
                 client.refreshCapabilities()
                 // 4. Optional RFC 2971 ID before SELECT/EXAMINE (mandatory on 163/126/yeah.net).
@@ -1139,5 +1342,9 @@ class LocalImapManager(
                 currentMap + (accountId to next)
             }
         }
+    }
+
+    companion object {
+        internal const val OAUTH_REFRESH_SKEW_MS = 120_000L
     }
 }

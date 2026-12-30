@@ -1,7 +1,20 @@
 import { useId } from 'react';
 import qqMailIcon from '../assets/providers/qqmail.png';
 
-export type ProviderId = 'qq' | '163' | 'gmail' | 'outlook' | 'm365_edu' | 'custom';
+export type ProviderId =
+  | 'qq'
+  | '163'
+  | 'gmail'
+  | 'outlook'
+  | 'm365_edu'
+  | 'icloud'
+  | 'aliyun'
+  | 'exmail_qq'
+  | 'feishu'
+  | 'sina'
+  | 'carrier'
+  | 'yahoo'
+  | 'custom';
 
 interface ProviderLogoProps {
   provider: string;
@@ -226,6 +239,162 @@ export function ProviderLogo({ provider, size = 34 }: ProviderLogoProps) {
         </svg>
       );
     }
+
+    case 'icloud':
+      return (
+        <svg
+          aria-hidden="true"
+          style={{ display: 'block', flexShrink: 0 }}
+          xmlns="http://www.w3.org/2000/svg"
+          width={size}
+          height={size}
+          viewBox="0 0 36 36"
+          fill="none"
+        >
+          <defs>
+            <linearGradient id={`${uid}-ic`} x1="18" y1="0" x2="18" y2="36" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#38BDF8" />
+              <stop offset="100%" stopColor="#0284C7" />
+            </linearGradient>
+          </defs>
+          <rect width="36" height="36" rx="9" fill={`url(#${uid}-ic)`} />
+          <path
+            d="M11.6 25.2h13.1c2.7 0 4.8-2 4.8-4.5 0-2.2-1.6-4.1-3.8-4.4-.5-3.3-3.4-5.8-6.9-5.8-2.9 0-5.4 1.8-6.4 4.3-.4-.1-.8-.2-1.2-.2-2.7 0-4.7 2.1-4.7 4.8 0 3.2 2.2 5.8 5.1 5.8z"
+            fill="#FFFFFF"
+          />
+        </svg>
+      );
+
+    case 'aliyun':
+      return (
+        <svg
+          aria-hidden="true"
+          style={{ display: 'block', flexShrink: 0 }}
+          xmlns="http://www.w3.org/2000/svg"
+          width={size}
+          height={size}
+          viewBox="0 0 36 36"
+          fill="none"
+        >
+          <defs>
+            <linearGradient id={`${uid}-ali`} x1="4" y1="4" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#FF8A00" />
+              <stop offset="100%" stopColor="#FF5500" />
+            </linearGradient>
+          </defs>
+          <rect width="36" height="36" rx="9" fill={`url(#${uid}-ali)`} />
+          <path
+            d="M12.4 11.5h-2.1c-2.2 0-3.8 1.6-3.8 3.8v5.4c0 2.2 1.6 3.8 3.8 3.8h2.1v-2.6h-1.8c-.9 0-1.5-.6-1.5-1.5v-4.8c0-.9.6-1.5 1.5-1.5h1.8v-2.6zm11.2 0v2.6h1.8c.9 0 1.5.6 1.5 1.5v4.8c0 .9-.6 1.5-1.5 1.5h-1.8v2.6h2.1c2.2 0 3.8-1.6 3.8-3.8v-5.4c0-2.2-1.6-3.8-3.8-3.8h-2.1zM13.6 16.7h8.8v2.6h-8.8v-2.6z"
+            fill="#FFFFFF"
+          />
+        </svg>
+      );
+
+    case 'exmail_qq':
+      return (
+        <svg
+          aria-hidden="true"
+          style={{ display: 'block', flexShrink: 0 }}
+          xmlns="http://www.w3.org/2000/svg"
+          width={size}
+          height={size}
+          viewBox="0 0 36 36"
+          fill="none"
+        >
+          <defs>
+            <linearGradient id={`${uid}-ex`} x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#2563EB" />
+              <stop offset="100%" stopColor="#1D4ED8" />
+            </linearGradient>
+          </defs>
+          <rect width="36" height="36" rx="9" fill={`url(#${uid}-ex)`} />
+          <rect x="7" y="10.5" width="22" height="15" rx="2.8" fill="#FFFFFF" fillOpacity="0.96" />
+          <path d="M8.5 12.2L18 19.2l9.5-7" stroke="#1D4ED8" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="27" cy="25" r="4.2" fill="#38BDF8" stroke="#1D4ED8" strokeWidth="1.4" />
+        </svg>
+      );
+
+    case 'feishu':
+      return (
+        <svg
+          aria-hidden="true"
+          style={{ display: 'block', flexShrink: 0 }}
+          xmlns="http://www.w3.org/2000/svg"
+          width={size}
+          height={size}
+          viewBox="0 0 36 36"
+          fill="none"
+        >
+          <rect width="36" height="36" rx="9" fill="#ECFEFF" />
+          <path d="M9.5 11.2L26.8 8.8l-7.2 9.4-10.1-7z" fill="#00D6B9" />
+          <path d="M9.5 11.2l10.1 7-4.8 8.8-5.3-15.8z" fill="#14B8A6" />
+          <path d="M19.6 18.2l7.2-9.4-3.1 14.7-8.9 3.5 4.8-8.8z" fill="#2563EB" />
+        </svg>
+      );
+
+    case 'sina':
+      return (
+        <svg
+          aria-hidden="true"
+          style={{ display: 'block', flexShrink: 0 }}
+          xmlns="http://www.w3.org/2000/svg"
+          width={size}
+          height={size}
+          viewBox="0 0 36 36"
+          fill="none"
+        >
+          <rect width="36" height="36" rx="9" fill="#E6162D" />
+          <ellipse cx="18" cy="19.5" rx="9.8" ry="6.8" fill="#FFFFFF" />
+          <circle cx="18" cy="19.5" r="3.6" fill="#0D1017" />
+          <circle cx="19.2" cy="18.3" r="1.1" fill="#FFFFFF" />
+          <path d="M23.2 10.6c2.2.5 3.9 2.2 4.3 4.4" stroke="#FDE047" strokeWidth="2.1" strokeLinecap="round" />
+          <path d="M24.2 7.8c3.3.7 5.8 3.2 6.4 6.5" stroke="#FDE047" strokeWidth="1.9" strokeLinecap="round" strokeOpacity="0.85" />
+        </svg>
+      );
+
+    case 'carrier':
+      return (
+        <svg
+          aria-hidden="true"
+          style={{ display: 'block', flexShrink: 0 }}
+          xmlns="http://www.w3.org/2000/svg"
+          width={size}
+          height={size}
+          viewBox="0 0 36 36"
+          fill="none"
+        >
+          <defs>
+            <linearGradient id={`${uid}-car`} x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#10B981" />
+              <stop offset="100%" stopColor="#0284C7" />
+            </linearGradient>
+          </defs>
+          <rect width="36" height="36" rx="9" fill={`url(#${uid}-car)`} />
+          <rect x="7" y="10.5" width="22" height="15" rx="2.8" fill="#FFFFFF" />
+          <path d="M8.8 12.4L18 19l9.2-6.6" stroke="#059669" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+
+    case 'yahoo':
+      return (
+        <svg
+          aria-hidden="true"
+          style={{ display: 'block', flexShrink: 0 }}
+          xmlns="http://www.w3.org/2000/svg"
+          width={size}
+          height={size}
+          viewBox="0 0 36 36"
+          fill="none"
+        >
+          <rect width="36" height="36" rx="9" fill="#6001D2" />
+          <path
+            d="M10.2 11.2h3.7l3.2 6.5 3.1-6.5h3.6l-5 9.6v4.6h-3.5v-4.6l-5.1-9.6z"
+            fill="#FFFFFF"
+          />
+          <circle cx="25.8" cy="23.7" r="1.9" fill="#FFFFFF" />
+          <path d="M26.7 11.2h-2.9l.5 9.2h1.9l.5-9.2z" fill="#FFFFFF" />
+        </svg>
+      );
 
     default: {
       const cSize = Math.round(size * 0.94);

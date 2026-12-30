@@ -16,6 +16,7 @@ import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -202,6 +203,78 @@ class DirectImapClient private constructor(
             throw e
         }
         parseCapabilitiesFromLine(result.taggedLine)
+    }
+
+    /**
+     * Step 2b: Authenticates via SASL XOAUTH2 (`AUTHENTICATE XOAUTH2`) for Microsoft Outlook/M365.
+     *
+     * Protocol guarantees:
+     * - Uses `java.util.Base64.getEncoder()` (strict single-line base64, zero 76-char line wraps).
+     * - Refreshes pre-auth CAPABILITY if greeting omitted `[CAPABILITY ...]` to detect `SASL-IR`.
+     * - Supports both RFC 4959 single-step `SASL-IR` and standard 2-step `+ ` continuation.
+     * - Acknowledges a server `+ <error-b64>` challenge with `\r\n` AT MOST ONCE so the server
+     *   emits the final tagged `NO/BAD` instead of stalling until socket timeout.
+     * - Never leaks access tokens in exceptions or logs.
+     */
+    @Throws(IOException::class)
+    fun authenticateXoauth2(username: String, accessToken: String) {
+        if (username.isBlank() || accessToken.isBlank()) {
+            throw ImapAuthException("邮箱 OAuth2 凭据不完整，请重新授权")
+        }
+        if (capabilities.isEmpty()) {
+            refreshCapabilities()
+        }
+        setReadTimeout(commandTimeoutMs)
+
+        val saslPayload = "user=$username\u0001auth=Bearer $accessToken\u0001\u0001"
+        val encoded = Base64.getEncoder().encodeToString(saslPayload.toByteArray(StandardCharsets.UTF_8))
+        val useSaslIr = synchronized(_capabilities) { "SASL-IR" in _capabilities }
+
+        val tag = nextTag()
+        var initialResponseSent = false
+        var errorAckSent = false
+        if (useSaslIr) {
+            writeRawLocked("$tag AUTHENTICATE XOAUTH2 $encoded\r\n")
+            initialResponseSent = true
+        } else {
+            writeRawLocked("$tag AUTHENTICATE XOAUTH2\r\n")
+        }
+
+        while (true) {
+            val resp = wireReader.readResponse()
+                ?: throw ImapDisconnectedException("EOF waiting for XOAUTH2 response")
+            val line = resp.firstLine
+            if (isByeResponse(line)) {
+                throw ImapDisconnectedException("Server closed connection during XOAUTH2")
+            }
+            if (line.startsWith("+")) {
+                if (!initialResponseSent) {
+                    writeRawLocked("$encoded\r\n")
+                    initialResponseSent = true
+                } else if (!errorAckSent) {
+                    // Acknowledge XOAUTH2 JSON error challenge once so server emits final tagged NO/BAD.
+                    writeRawLocked("\r\n")
+                    errorAckSent = true
+                } else {
+                    throw ImapAuthException("邮箱 OAuth2 认证被服务器拒绝，请重新授权")
+                }
+                continue
+            }
+            if (isTaggedResponse(line, tag)) {
+                val (status, text) = parseTaggedStatus(line)
+                if (status.equals("OK", ignoreCase = true)) {
+                    parseCapabilitiesFromLine(line)
+                    return
+                }
+                if (status.equals("NO", ignoreCase = true) || isAuthFailureText(text)) {
+                    throw ImapAuthException("微软 OAuth2 认证失败: ${sanitizeServerError(text)}")
+                }
+                throw ImapCommandException(status, sanitizeServerError(text))
+            }
+            if (parseExistsCount(line) != null) {
+                unilateralExistsSeen = true
+            }
+        }
     }
 
     /**
@@ -921,6 +994,8 @@ class DirectImapClient private constructor(
             return low.contains("authenticationfailed") ||
                 low.contains("authorizationfailed") ||
                 low.contains("authentication failed") ||
+                low.contains("authenticate failed") ||
+                low.contains("authenticated but not connected") ||
                 low.contains("invalid credentials") ||
                 low.contains("login failed") ||
                 low.contains("unsafe login") ||

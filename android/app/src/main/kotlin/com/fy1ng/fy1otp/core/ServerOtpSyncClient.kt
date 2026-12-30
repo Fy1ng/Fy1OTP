@@ -61,7 +61,9 @@ class ServerOtpSyncClient(
     private val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     private val pingIntervalMs: Long = DEFAULT_PING_INTERVAL_MS,
     private val pongTimeoutMs: Long = DEFAULT_PONG_TIMEOUT_MS,
+    private val wakePongTimeoutMs: Long = DEFAULT_WAKE_PONG_TIMEOUT_MS,
     private val reconnectDelaysMs: LongArray = DEFAULT_RECONNECT_DELAYS_MS,
+    private val hasSmsCapturePermissionProvider: () -> Boolean = { true },
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -82,7 +84,7 @@ class ServerOtpSyncClient(
     private var hasCompletedInitialSnapshot: Boolean = false
     private var reconnectAttempt: Int = 0
     private var authErrorBlockedCred: PairedServerCredentials? = null
-    private var pendingPongWaiter: CompletableDeferred<Unit>? = null
+    private var pendingPongWaiter: CompletableDeferred<Boolean>? = null
 
     private val _lastPongElapsedMs = AtomicLong(0L)
     val lastPongElapsedMs: Long
@@ -121,8 +123,7 @@ class ServerOtpSyncClient(
             heartbeatJob = null
             reconnectJob?.cancel()
             reconnectJob = null
-            pendingPongWaiter?.cancel()
-            pendingPongWaiter = null
+            clearPendingPongWaiterLocked(alive = false)
 
             sessionGen++
             wsToClose = activeWebSocket
@@ -153,8 +154,7 @@ class ServerOtpSyncClient(
                 heartbeatJob = null
                 reconnectJob?.cancel()
                 reconnectJob = null
-                pendingPongWaiter?.cancel()
-                pendingPongWaiter = null
+                clearPendingPongWaiterLocked(alive = false)
 
                 sessionGen++
                 wsToClose = activeWebSocket
@@ -190,8 +190,7 @@ class ServerOtpSyncClient(
                 heartbeatJob = null
                 reconnectJob?.cancel()
                 reconnectJob = null
-                pendingPongWaiter?.cancel()
-                pendingPongWaiter = null
+                clearPendingPongWaiterLocked(alive = false)
                 lastSeq = null
                 hasCompletedInitialSnapshot = false
                 reconnectAttempt = 0
@@ -234,8 +233,7 @@ class ServerOtpSyncClient(
             heartbeatJob = null
             reconnectJob?.cancel()
             reconnectJob = null
-            pendingPongWaiter?.cancel()
-            pendingPongWaiter = null
+            clearPendingPongWaiterLocked(alive = false)
 
             sessionGen++
             wsToCancel = activeWebSocket
@@ -252,6 +250,45 @@ class ServerOtpSyncClient(
         }
         wsToCancel?.cancel()
         connectInternal(cred = cred, forceDirectNoProxy = false)
+    }
+
+    /**
+     * Triggered on device wake (screen on, unlock, exiting Doze, or Tier 2 keepalive alarm):
+     * - If currently connected, actively sends a live ping/pong probe and immediately reconnects if dead.
+     * - If disconnected or waiting in backoff, bypasses backoff and reconnects immediately.
+     */
+    suspend fun wakeAndVerifyConnection(reason: String) {
+        val cred = credentialStore.credentials.value
+        val prefs = credentialStore.preferences.value
+        if (!RuntimeLifecyclePolicy.shouldRunReverseWs(prefs, cred != null) || cred == null) {
+            syncDesiredState()
+            return
+        }
+        val pair: Pair<Long, WebSocket>? = synchronized(stateLock) {
+            if (_connectionState.value == ServerSyncConnectionState.CONNECTED && activeWebSocket != null) {
+                sessionGen to activeWebSocket!!
+            } else if (_connectionState.value == ServerSyncConnectionState.AUTH_ERROR) {
+                return
+            } else {
+                null
+            }
+        }
+        if (pair == null) {
+            reconnectNow(reason)
+            return
+        }
+        val (gen, ws) = pair
+        // Use short wakePongTimeoutMs (3.5s) well below BroadcastReceiver's 8.5s goAsync() budget
+        // so silent NAT half-open sockets reliably trigger forceReconnectSession before timeout!
+        val alive = sendPingAndAwaitPong(
+            myGen = gen,
+            ws = ws,
+            timeoutMs = wakePongTimeoutMs,
+            allowSleepGapGrace = false,
+        )
+        if (!alive && isCurrentSession(gen)) {
+            forceReconnectSession(gen, ws)
+        }
     }
 
     /**
@@ -283,8 +320,7 @@ class ServerOtpSyncClient(
             heartbeatJob = null
             reconnectJob?.cancel()
             reconnectJob = null
-            pendingPongWaiter?.cancel()
-            pendingPongWaiter = null
+            clearPendingPongWaiterLocked(alive = false)
 
             sessionGen++
             myGen = sessionGen
@@ -348,6 +384,8 @@ class ServerOtpSyncClient(
             credentials = cred,
             listener = listener,
             forceDirectNoProxy = forceDirectNoProxy,
+            deviceId = credentialStore.preferences.value.deviceId,
+            smsMonitoring = isSmsMonitoringEffective(),
         )
         openRes.fold(
             onSuccess = { ws ->
@@ -392,43 +430,94 @@ class ServerOtpSyncClient(
         }
     }
 
-    private suspend fun sendPingAndAwaitPong(myGen: Long, ws: WebSocket): Boolean {
-        // Allow one grace retry ONLY if the CPU suspended across the pong wait itself (Doze sleep-gap).
-        for (probeAttempt in 0..1) {
-            if (!isCurrentSession(myGen)) return false
+    private fun clearPendingPongWaiterLocked(alive: Boolean) {
+        val prev = pendingPongWaiter
+        pendingPongWaiter = null
+        prev?.complete(alive)
+    }
 
-            val waiter = CompletableDeferred<Unit>()
-            synchronized(stateLock) {
-                if (myGen != sessionGen) return false
-                pendingPongWaiter?.cancel()
-                pendingPongWaiter = waiter
+    private fun isSmsMonitoringEffective(): Boolean {
+        val prefs = credentialStore.preferences.value
+        val hasValidCred = credentialStore.credentials.value != null &&
+            credentialStore.keystoreError.value == null
+        return RuntimeLifecyclePolicy.shouldSendSmsHeartbeat(prefs, hasValidCred) &&
+            hasSmsCapturePermissionProvider()
+    }
+
+    private fun getOrStartSingleflightPongWaiter(
+        myGen: Long,
+        ws: WebSocket,
+        timeoutMs: Long,
+    ): CompletableDeferred<Boolean>? {
+        var createdNewWaiter = false
+        val waiter: CompletableDeferred<Boolean> = synchronized(stateLock) {
+            if (myGen != sessionGen) return null
+            val existing = pendingPongWaiter
+            if (existing != null && !existing.isCompleted) {
+                // Single-flight coalesce concurrent heartbeat & wake probes without cancelling!
+                existing
+            } else {
+                createdNewWaiter = true
+                CompletableDeferred<Boolean>().also { pendingPongWaiter = it }
             }
+        }
+        if (!createdNewWaiter) return waiter
 
-            val pingSentElapsed = clock.elapsedRealtimeMs()
-            val sent = runCatching { ws.send(PING_JSON) }.getOrDefault(false)
-            if (!sent) {
-                synchronized(stateLock) {
-                    if (pendingPongWaiter === waiter) pendingPongWaiter = null
-                }
-                return false
-            }
-
-            val gotReply = withTimeoutOrNull(pongTimeoutMs) {
-                waiter.await()
-                true
-            } ?: false
-
+        val pingFrame = if (isSmsMonitoringEffective()) PING_JSON_SMS_ON else PING_JSON_SMS_OFF
+        val sent = runCatching { ws.send(pingFrame) }.getOrDefault(false)
+        if (!sent) {
             synchronized(stateLock) {
                 if (pendingPongWaiter === waiter) pendingPongWaiter = null
             }
+            waiter.complete(false)
+            return waiter
+        }
+
+        // Host waiter expiry cleanup on appScope so cancelling ANY caller (e.g. BroadcastReceiver
+        // goAsync() timeout) can NEVER leak an orphaned pendingPongWaiter or kill heartbeatJob!
+        val boundedMs = timeoutMs.coerceAtLeast(100L)
+        appScope.launch {
+            delay(boundedMs)
+            synchronized(stateLock) {
+                if (pendingPongWaiter === waiter) pendingPongWaiter = null
+            }
+            if (!waiter.isCompleted) {
+                waiter.complete(false)
+            }
+        }
+        return waiter
+    }
+
+    private suspend fun sendPingAndAwaitPong(
+        myGen: Long,
+        ws: WebSocket,
+        timeoutMs: Long = pongTimeoutMs,
+        allowSleepGapGrace: Boolean = true,
+    ): Boolean {
+        // Allow one grace retry ONLY for periodic heartbeat if the CPU suspended across the pong wait (Doze gap).
+        val maxAttempts = if (allowSleepGapGrace) 2 else 1
+        for (probeAttempt in 0 until maxAttempts) {
+            if (!isCurrentSession(myGen)) return false
+
+            val pingSentElapsed = clock.elapsedRealtimeMs()
+            val waiter = getOrStartSingleflightPongWaiter(
+                myGen = myGen,
+                ws = ws,
+                timeoutMs = timeoutMs,
+            ) ?: return false
+
+            val gotReply = withTimeoutOrNull(timeoutMs) {
+                waiter.await()
+            } ?: false
+
             if (gotReply) {
                 return true
             }
 
             val afterWaitElapsed = clock.elapsedRealtimeMs()
             val elapsedDelta = afterWaitElapsed - pingSentElapsed
-            val sleepGapThreshold = pongTimeoutMs + SLEEP_GAP_MARGIN_MS
-            if (probeAttempt == 0 && elapsedDelta > sleepGapThreshold) {
+            val sleepGapThreshold = timeoutMs + SLEEP_GAP_MARGIN_MS
+            if (allowSleepGapGrace && probeAttempt == 0 && elapsedDelta > sleepGapThreshold) {
                 // Device slept through the pong window; perform one fresh live ping before declaring dead.
                 continue
             }
@@ -448,12 +537,12 @@ class ServerOtpSyncClient(
         }
 
         // Any valid server frame proves socket liveness.
-        val waiterToComplete: CompletableDeferred<Unit>? = synchronized(stateLock) {
+        val waiterToComplete: CompletableDeferred<Boolean>? = synchronized(stateLock) {
             if (myGen != sessionGen) return
             _lastPongElapsedMs.set(nowElapsed)
             pendingPongWaiter?.also { pendingPongWaiter = null }
         }
-        waiterToComplete?.complete(Unit)
+        waiterToComplete?.complete(true)
 
         when (env.type) {
             "pong" -> return
@@ -561,8 +650,7 @@ class ServerOtpSyncClient(
             if (myGen != sessionGen) return
             heartbeatJob?.cancel()
             heartbeatJob = null
-            pendingPongWaiter?.cancel()
-            pendingPongWaiter = null
+            clearPendingPongWaiterLocked(alive = false)
 
             sessionGen++
             activeWebSocket = null
@@ -606,8 +694,7 @@ class ServerOtpSyncClient(
             scheduledGen = sessionGen
             heartbeatJob?.cancel()
             heartbeatJob = null
-            pendingPongWaiter?.cancel()
-            pendingPongWaiter = null
+            clearPendingPongWaiterLocked(alive = false)
             activeWebSocket = null
             lastSeq = null
 
@@ -737,9 +824,11 @@ class ServerOtpSyncClient(
     companion object {
         const val DEFAULT_PING_INTERVAL_MS = 25_000L
         const val DEFAULT_PONG_TIMEOUT_MS = 10_000L
+        const val DEFAULT_WAKE_PONG_TIMEOUT_MS = 3_500L
         const val HEALTH_PROBE_TIMEOUT_MS = 2_500L
         private const val SLEEP_GAP_MARGIN_MS = 15_000L
-        private const val PING_JSON = """{"type":"ping"}"""
+        private const val PING_JSON_SMS_ON = """{"type":"ping","smsMonitoring":true}"""
+        private const val PING_JSON_SMS_OFF = """{"type":"ping","smsMonitoring":false}"""
         val DEFAULT_RECONNECT_DELAYS_MS = longArrayOf(1_000L, 2_000L, 4_000L, 8_000L, 15_000L, 30_000L)
     }
 }
