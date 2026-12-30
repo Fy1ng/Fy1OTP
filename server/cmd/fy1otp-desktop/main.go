@@ -274,8 +274,8 @@ func main() {
 		t.SetTemplateIcon(desktop.TrayTemplateIconPNG())
 	} else {
 		initStatus := ctrl.CurrentTrayStatus()
-		t.SetIcon(desktop.TrayStatusIconPNG(initStatus, false))
-		t.SetDarkModeIcon(desktop.TrayStatusIconPNG(initStatus, true))
+		t.SetIcon(desktop.TrayStatusIconForPlatform(initStatus, false))
+		t.SetDarkModeIcon(desktop.TrayStatusIconForPlatform(initStatus, true))
 
 		var (
 			statusMu   sync.Mutex
@@ -290,8 +290,8 @@ func main() {
 			lastStatus = st
 			statusMu.Unlock()
 			application.InvokeAsync(func() {
-				t.SetIcon(desktop.TrayStatusIconPNG(st, false))
-				t.SetDarkModeIcon(desktop.TrayStatusIconPNG(st, true))
+				t.SetIcon(desktop.TrayStatusIconForPlatform(st, false))
+				t.SetDarkModeIcon(desktop.TrayStatusIconForPlatform(st, true))
 			})
 		})
 	}

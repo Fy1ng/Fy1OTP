@@ -1,6 +1,9 @@
 package desktop
 
-import _ "embed"
+import (
+	_ "embed"
+	"runtime"
+)
 
 // TrayStatus represents the semantic status dot color on the frameless system tray icon (Scheme A).
 type TrayStatus string
@@ -67,6 +70,30 @@ var trayLightWarningPNG []byte
 //go:embed assets/tray-light-disconnected.png
 var trayLightDisconnectedPNG []byte
 
+//go:embed assets/tray-dark-online.ico
+var trayDarkOnlineICO []byte
+
+//go:embed assets/tray-dark-unread.ico
+var trayDarkUnreadICO []byte
+
+//go:embed assets/tray-dark-warning.ico
+var trayDarkWarningICO []byte
+
+//go:embed assets/tray-dark-disconnected.ico
+var trayDarkDisconnectedICO []byte
+
+//go:embed assets/tray-light-online.ico
+var trayLightOnlineICO []byte
+
+//go:embed assets/tray-light-unread.ico
+var trayLightUnreadICO []byte
+
+//go:embed assets/tray-light-warning.ico
+var trayLightWarningICO []byte
+
+//go:embed assets/tray-light-disconnected.ico
+var trayLightDisconnectedICO []byte
+
 // AppIconPNG returns the canonical 256x256 full-color Fy1OTP desktop app icon PNG.
 func AppIconPNG() []byte {
 	return appIconPNG
@@ -107,4 +134,40 @@ func TrayStatusIconPNG(status TrayStatus, darkTaskbar bool) []byte {
 	default:
 		return trayLightOnlinePNG
 	}
+}
+
+// TrayStatusIconICO returns a multi-DPI frameless ICO (16/20/24/28/32/36/40/48/64px native frames)
+// so Windows picks an exact 1:1 SM_CXSMICON frame without nearest-neighbor GDI downscaling.
+func TrayStatusIconICO(status TrayStatus, darkTaskbar bool) []byte {
+	if darkTaskbar {
+		switch status {
+		case TrayStatusUnread:
+			return trayDarkUnreadICO
+		case TrayStatusWarning:
+			return trayDarkWarningICO
+		case TrayStatusDisconnected:
+			return trayDarkDisconnectedICO
+		default:
+			return trayDarkOnlineICO
+		}
+	}
+	switch status {
+	case TrayStatusUnread:
+		return trayLightUnreadICO
+	case TrayStatusWarning:
+		return trayLightWarningICO
+	case TrayStatusDisconnected:
+		return trayLightDisconnectedICO
+	default:
+		return trayLightOnlineICO
+	}
+}
+
+// TrayStatusIconForPlatform returns the multi-DPI ICO on Windows (avoiding GDI nearest-neighbor scaling)
+// and the 64x64 PNG on non-Windows platforms.
+func TrayStatusIconForPlatform(status TrayStatus, darkTaskbar bool) []byte {
+	if runtime.GOOS == "windows" {
+		return TrayStatusIconICO(status, darkTaskbar)
+	}
+	return TrayStatusIconPNG(status, darkTaskbar)
 }

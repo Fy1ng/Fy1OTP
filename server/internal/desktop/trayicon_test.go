@@ -3,9 +3,11 @@ package desktop
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"image/png"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -177,5 +179,84 @@ func TestControllerLiveTrayStatusTransitionsAndMarkRead(t *testing.T) {
 	defer mu.Unlock()
 	if len(history) < 3 {
 		t.Fatalf("expected at least 3 tray status callbacks (online -> unread -> online), got %v", history)
+	}
+}
+
+func TestTrayStatusIconsMultiDPIIcoFramesAndAntialiasing(t *testing.T) {
+	wantSizes := []int{16, 20, 24, 28, 32, 36, 40, 48, 64}
+	statuses := []TrayStatus{
+		TrayStatusOnline,
+		TrayStatusUnread,
+		TrayStatusWarning,
+		TrayStatusDisconnected,
+	}
+
+	for _, dark := range []bool{true, false} {
+		for _, st := range statuses {
+			ico := TrayStatusIconICO(st, dark)
+			if len(ico) < 6+len(wantSizes)*16 {
+				t.Fatalf("ico status=%s dark=%v too short: %d", st, dark, len(ico))
+			}
+			if string(ico[:4]) != "\x00\x00\x01\x00" {
+				t.Fatalf("ico status=%s dark=%v invalid ICO signature: %x", st, dark, ico[:4])
+			}
+			count := int(binary.LittleEndian.Uint16(ico[4:6]))
+			if count != len(wantSizes) {
+				t.Fatalf("ico status=%s dark=%v frame count=%d, want %d", st, dark, count, len(wantSizes))
+			}
+
+			for i, wantSz := range wantSizes {
+				ent := ico[6+i*16 : 6+(i+1)*16]
+				w := int(ent[0])
+				h := int(ent[1])
+				size := binary.LittleEndian.Uint32(ent[8:12])
+				off := binary.LittleEndian.Uint32(ent[12:16])
+				if w != wantSz || h != wantSz {
+					t.Fatalf("ico status=%s dark=%v frame[%d] dir=%dx%d, want %dx%d", st, dark, i, w, h, wantSz, wantSz)
+				}
+				if int(off+size) > len(ico) {
+					t.Fatalf("ico status=%s dark=%v frame[%d] out of bounds", st, dark, i)
+				}
+				payload := ico[off : off+size]
+				img, err := png.Decode(bytes.NewReader(payload))
+				if err != nil {
+					t.Fatalf("ico status=%s dark=%v frame[%d] invalid PNG: %v", st, dark, i, err)
+				}
+				if img.Bounds().Dx() != wantSz || img.Bounds().Dy() != wantSz {
+					t.Fatalf("ico status=%s dark=%v frame[%d] png=%dx%d, want %dx%d", st, dark, i, img.Bounds().Dx(), img.Bounds().Dy(), wantSz, wantSz)
+				}
+				if wantSz == 24 {
+					// Frameless corners + smooth anti-aliased edges on the native 150% DPI tray frame.
+					for _, pt := range [][2]int{{0, 0}, {23, 0}, {0, 23}, {23, 23}} {
+						_, _, _, a := img.At(pt[0], pt[1]).RGBA()
+						if a != 0 {
+							t.Fatalf("ico24 status=%s dark=%v corner (%d,%d) alpha=%d, want 0", st, dark, pt[0], pt[1], a)
+						}
+					}
+					semiAlpha := 0
+					for y := 0; y < 24; y++ {
+						for x := 0; x < 24; x++ {
+							_, _, _, a := img.At(x, y).RGBA()
+							if a > 0 && a < 0xffff {
+								semiAlpha++
+							}
+						}
+					}
+					if semiAlpha < 80 {
+						t.Fatalf("ico24 status=%s dark=%v semi-transparent AA pixels=%d, want >= 80", st, dark, semiAlpha)
+					}
+				}
+			}
+
+			// Verify platform router returns ICO on Windows and PNG elsewhere.
+			plat := TrayStatusIconForPlatform(st, dark)
+			if runtime.GOOS == "windows" {
+				if !bytes.Equal(plat, ico) {
+					t.Fatalf("TrayStatusIconForPlatform(%s,%v) did not return ICO on Windows", st, dark)
+				}
+			} else if !bytes.Equal(plat, TrayStatusIconPNG(st, dark)) {
+				t.Fatalf("TrayStatusIconForPlatform(%s,%v) did not return PNG on %s", st, dark, runtime.GOOS)
+			}
+		}
 	}
 }
