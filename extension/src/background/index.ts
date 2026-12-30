@@ -19,6 +19,7 @@ import {
   detectBrowserFamily,
   isWindowActivelyFocused,
 } from '../shared/presence';
+import { copyTextDirectlyInContext, isTrustedExtensionSender } from '../shared/runtime-compat';
 import { OTPSyncState } from '../shared/sync-state';
 import type {
   ClaimOTPResponse,
@@ -100,9 +101,13 @@ async function ensureOffscreenDocument(): Promise<boolean> {
   }
 }
 
-function copyTextViaOffscreen(text: string): Promise<boolean> {
+function copyTextFromBackground(text: string): Promise<boolean> {
   if (!text) return Promise.resolve(false);
   const run = offscreenOpQueue.then(async (): Promise<boolean> => {
+    if (!chrome.offscreen?.createDocument) {
+      // Firefox MV3 runs background scripts in an Event Page with DOM + navigator.clipboard.
+      return copyTextDirectlyInContext(text);
+    }
     if (offscreenIdleTimer !== null) {
       clearTimeout(offscreenIdleTimer);
       offscreenIdleTimer = null;
@@ -351,9 +356,9 @@ const wsClient = new Fy1WSClient({
         }
         void getSettingsCached().then((settings) => {
           if (settings.autoCopyNewOtp && freshCode) {
-            void copyTextViaOffscreen(freshCode).then((ok) => {
+            void copyTextFromBackground(freshCode).then((ok) => {
               if (!ok) {
-                console.warn('[Fy1OTP] Background auto-copy via offscreen document did not succeed');
+                console.warn('[Fy1OTP] Background auto-copy did not succeed');
               }
             });
           }
@@ -557,9 +562,7 @@ function validateContentSender(sender: chrome.runtime.MessageSender): TrackedFra
 }
 
 function isTrustedOptionsOrPopup(sender: chrome.runtime.MessageSender): boolean {
-  if (sender.id !== chrome.runtime.id) return false;
-  const expectedPrefix = `chrome-extension://${chrome.runtime.id}/`;
-  return Boolean(sender.url && sender.url.startsWith(expectedPrefix));
+  return isTrustedExtensionSender(sender, chrome.runtime.id, chrome.runtime.getURL(''));
 }
 
 function buildDesensitizedForFrame(

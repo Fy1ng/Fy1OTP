@@ -79,7 +79,8 @@ type PreparedListenChange struct {
 // Options configures the core HTTP/WebSocket Server.
 type Options struct {
 	DataDir                    string
-	EffectiveListenAddr        string // actual runtime bind addr (overrides cfg.ListenAddr in /info & pairing)
+	EffectiveListenAddr        string   // actual runtime bind addr (overrides cfg.ListenAddr in /info & pairing)
+	ExtraAllowedHosts          []string // operator-configured trusted hosts (e.g. Docker/NAS/reverse proxy)
 	EnableWebUI                bool
 	WebFS                      fs.FS // built frontend dist FS (optional)
 	AllowLoopbackSyncEndpoints bool  // test-only override for loopback httptest sync sessions
@@ -473,6 +474,11 @@ func (s *Server) isAllowedHost(rawHost string) bool {
 	}
 	cfg := s.cfgStore.Get()
 	for _, ah := range cfg.AllowedHosts {
+		if strings.EqualFold(stripPort(ah), host) {
+			return true
+		}
+	}
+	for _, ah := range s.opts.ExtraAllowedHosts {
 		if strings.EqualFold(stripPort(ah), host) {
 			return true
 		}

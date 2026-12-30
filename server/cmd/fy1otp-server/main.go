@@ -20,11 +20,12 @@ import (
 
 func main() {
 	var (
-		flagDataDir = flag.String("data-dir", "", "Directory for server.json and master.key (default: OS config dir)")
-		flagListen  = flag.String("listen", "", "Override listen address (e.g. 0.0.0.0:18492 or 127.0.0.1:18492)")
-		flagLAN     = flag.Bool("lan", false, "Listen on 0.0.0.0:18492 for LAN devices if -listen is not set")
-		flagWebUI   = flag.Bool("web-ui", true, "Serve embedded Web management UI")
-		flagVersion = flag.Bool("version", false, "Print version and exit")
+		flagDataDir      = flag.String("data-dir", "", "Directory for server.json and master.key (default: OS config dir)")
+		flagListen       = flag.String("listen", "", "Override listen address (e.g. 0.0.0.0:18492 or 127.0.0.1:18492)")
+		flagLAN          = flag.Bool("lan", false, "Listen on 0.0.0.0:18492 for LAN devices if -listen is not set")
+		flagAllowedHosts = flag.String("allowed-hosts", "", "Comma-separated extra trusted hostnames or IPs (fallback: FY1OTP_ALLOWED_HOSTS)")
+		flagWebUI        = flag.Bool("web-ui", true, "Serve embedded Web management UI")
+		flagVersion      = flag.Bool("version", false, "Print version and exit")
 	)
 	flag.Parse()
 
@@ -59,9 +60,21 @@ func main() {
 		log.Fatalf("failed to bind http listener on %s: %v", listenAddr, err)
 	}
 
+	rawAllowedHosts := strings.TrimSpace(*flagAllowedHosts)
+	if rawAllowedHosts == "" {
+		rawAllowedHosts = strings.TrimSpace(os.Getenv("FY1OTP_ALLOWED_HOSTS"))
+	}
+	var extraAllowedHosts []string
+	for _, part := range strings.Split(rawAllowedHosts, ",") {
+		if h := strings.TrimSpace(part); h != "" {
+			extraAllowedHosts = append(extraAllowedHosts, h)
+		}
+	}
+
 	coreSrv := api.NewServer(cfgStore, api.Options{
 		DataDir:             dataDir,
 		EffectiveListenAddr: ln.Addr().String(),
+		ExtraAllowedHosts:   extraAllowedHosts,
 		EnableWebUI:         *flagWebUI,
 		WebFS:               webui.DistFS(),
 	})

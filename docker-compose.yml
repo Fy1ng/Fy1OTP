@@ -1,0 +1,36 @@
+# Fy1OTP 无头服务端 Docker Compose 示例 (适用于 Linux 服务器 / NAS / 软路由 / Docker Desktop)
+#
+# 安全与零落盘说明:
+# - 所有短信与邮箱验证码仅存内存, 到期自动销毁, 绝不落盘.
+# - /data 仅保存加密后的邮箱配置与主密钥 (server.json / master.key).
+#
+# 网络模式选择建议:
+# - Linux 服务器 / 群晖 / 飞牛 / 软路由: 推荐取消下方 `network_mode: host` 注释并注释掉 `ports`,
+#   这样容器可直接感知宿主机真实局域网 IP, 并启用 UDP 18493 局域网自动发现.
+# - Docker Desktop (Windows / macOS) 或桥接模式: 保持默认 `ports` 映射, 并按需设置
+#   `FY1OTP_ALLOWED_HOSTS` 填写宿主机局域网 IP 或反向代理域名 (防止 Host 校验拦截 403).
+
+services:
+  fy1otp-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fy1otp-server
+    restart: unless-stopped
+    # network_mode: host
+    ports:
+      - "18492:18492/tcp"
+      - "18493:18493/udp"
+    environment:
+      - TZ=Asia/Shanghai
+      # 可选: 桥接模式或反代/Tailscale 访问时, 填写宿主机局域网 IP 或域名 (逗号分隔)
+      # - FY1OTP_ALLOWED_HOSTS=192.168.1.50,otp.myhome.ts.net
+      # 可选: 显式指定加密主密钥 (留空则自动生成并保存在 /data/master.key, 权限 0600)
+      # - FY1OTP_MASTER_KEY=请替换为高强度随机密钥
+    volumes:
+      - ./data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true

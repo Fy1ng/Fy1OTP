@@ -808,3 +808,61 @@ func TestPairingClaimBroadcastsAndDeviceLifecycle(t *testing.T) {
 	}
 }
 
+func TestExtraAllowedHostsForDockerAndFirefoxOrigin(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FY1OTP_MASTER_KEY", "unit-test-key")
+	cfgStore, err := config.OpenStore(dir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	srv := NewServer(cfgStore, Options{
+		DataDir:           dir,
+		EnableWebUI:       false,
+		ExtraAllowedHosts: []string{"192.168.50.10", "otp.myhome.ts.net:18492"},
+	})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() {
+		srv.Close()
+		ts.Close()
+	})
+
+	// 1. ExtraAllowedHosts allows LAN IP & case-insensitive reverse-proxy domain.
+	for _, host := range []string{"192.168.50.10:18492", "OTP.MYHOME.TS.NET"} {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/otps", nil)
+		req.Host = host
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET with host %s: %v", host, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for allowed host %s, got %d", host, resp.StatusCode)
+		}
+	}
+
+	// 2. Unlisted host is still blocked (DNS rebinding guard intact).
+	reqEvil, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/otps", nil)
+	reqEvil.Host = "evil-rebind.example.com:18492"
+	respEvil, err := http.DefaultClient.Do(reqEvil)
+	if err != nil {
+		t.Fatalf("GET evil host: %v", err)
+	}
+	respEvil.Body.Close()
+	if respEvil.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unlisted host, got %d", respEvil.StatusCode)
+	}
+
+	// 3. Firefox moz-extension:// origin is accepted.
+	reqFF, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/otps", nil)
+	reqFF.Header.Set("Origin", "moz-extension://8b5c6e71-1234-4a5b-9c0d-ef0123456789")
+	respFF, err := http.DefaultClient.Do(reqFF)
+	if err != nil {
+		t.Fatalf("GET firefox origin: %v", err)
+	}
+	respFF.Body.Close()
+	if respFF.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for moz-extension origin, got %d", respFF.StatusCode)
+	}
+}
+
+

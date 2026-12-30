@@ -54,6 +54,7 @@ import {
   nextNotifyModeByKey,
 } from './components/notifyPrefsUtils';
 import { AccountSyncModal } from './components/AccountSyncModal';
+import { IosShortcutGuideCard } from './components/IosShortcutGuideCard';
 import { ProviderLogo } from './components/ProviderLogos';
 import {
   RUNTIME_MODE_OPTIONS,
@@ -1429,6 +1430,41 @@ export function App() {
     }
   }
 
+  async function handleQuickEnableLanOnly() {
+    const ep = epochRef.current;
+    setPairingBusy(true);
+    try {
+      const updated = await api.updateSettings({ lanEnabled: true });
+      if (ep !== epochRef.current) return;
+      setSettings(updated);
+      setSettingsForm((prev) => ({
+        ...prev,
+        lanEnabled: updated.lanEnabled,
+        listenAddr: updated.listenAddr,
+      }));
+      const [freshInfo, freshBoot] = await Promise.all([
+        api.info(),
+        bootstrap?.isDesktop ? api.getDesktopBootstrap() : Promise.resolve(null),
+      ]);
+      if (ep !== epochRef.current) return;
+      setInfo(freshInfo);
+      if (freshBoot) setBootstrap(freshBoot);
+
+      if (!freshInfo.lanEnabled) {
+        flashNotice('error', '局域网监听尚未就绪, 请检查监听地址或重启服务后重试.');
+        return;
+      }
+      flashNotice('success', '已开启局域网接入, 可直接复制下方地址配置 iPhone 快捷指令.');
+    } catch (err) {
+      if (ep !== epochRef.current) return;
+      flashNotice('error', err instanceof Error ? err.message : '开启局域网监听失败');
+    } finally {
+      if (ep === epochRef.current) {
+        setPairingBusy(false);
+      }
+    }
+  }
+
   async function handleQuickEnableLanAndPair() {
     const ep = epochRef.current;
     setPairingBusy(true);
@@ -2753,15 +2789,29 @@ export function App() {
               </div>
             );
 
+            const iosShortcutCard = (
+              <IosShortcutGuideCard
+                key="ios-shortcut"
+                info={info}
+                authEnabled={Boolean(settings?.authEnabled && settings?.hasSecret)}
+                canQuickEnableLan={Boolean(bootstrap?.isDesktop && bootstrap.prefs.mode === 'local')}
+                enableLanBusy={pairingBusy}
+                onQuickEnableLan={() => void handleQuickEnableLanOnly()}
+                onCopyError={(msg) => flashNotice('error', msg)}
+              />
+            );
+
             return devices.length > 0 ? (
               <>
                 {pairedDevicesCard}
                 {qrPairingCard}
+                {iosShortcutCard}
               </>
             ) : (
               <>
                 {qrPairingCard}
                 {pairedDevicesCard}
+                {iosShortcutCard}
               </>
             );
           })()}

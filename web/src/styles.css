@@ -1126,6 +1126,72 @@ textarea::-webkit-scrollbar-thumb:hover,
   color: var(--ink);
 }
 
+.ios-shortcut-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ios-shortcut-body {
+  padding-top: 16px;
+  gap: 14px;
+}
+
+.ios-shortcut-lan-banner {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ios-shortcut-snippets {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ios-shortcut-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ios-shortcut-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ios-shortcut-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.ios-shortcut-step-text {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink-muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .otp-code-row {
   display: flex;
   align-items: baseline;
