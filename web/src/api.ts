@@ -1,4 +1,5 @@
 import type {
+  AccountSyncSession,
   DesktopBootstrap,
   DesktopNotifyMode,
   DesktopNotifyTrigger,
@@ -237,6 +238,19 @@ export const api = {
 
   createPairing() {
     return req<PairingSession>('/api/v1/pairing/session', { method: 'POST' });
+  },
+
+  createAccountSyncSession(accountIds: string[]) {
+    return req<AccountSyncSession>('/api/v1/accounts/sync/session', {
+      method: 'POST',
+      body: JSON.stringify({ accountIds }),
+    });
+  },
+
+  cancelAccountSyncSession(syncId: string) {
+    return req<{ cancelled: boolean }>(`/api/v1/accounts/sync/session/${encodeURIComponent(syncId)}`, {
+      method: 'DELETE',
+    });
   },
 
   listDevices() {

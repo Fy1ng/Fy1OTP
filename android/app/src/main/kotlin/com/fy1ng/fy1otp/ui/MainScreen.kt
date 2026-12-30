@@ -403,6 +403,8 @@ fun MainScreen(
                             state = state,
                             onCoexistenceModeSelect = viewModel::setLocalImapCoexistenceMode,
                             onAddLocalImap = viewModel::openAddLocalImapDialog,
+                            onOpenAccountSyncScanner = { viewModel.openAccountSyncScanner(true) },
+                            onOpenAccountSyncPaste = { viewModel.openAccountSyncPasteDialog(true) },
                             onEditLocalImap = { acc -> viewModel.openEditLocalImapDialog(acc, startOAuthImmediately = false) },
                             onReauthorizeLocalImap = { acc -> viewModel.openEditLocalImapDialog(acc, startOAuthImmediately = true) },
                             onToggleLocalImapEnabled = viewModel::toggleLocalImapAccountEnabled,
@@ -474,6 +476,40 @@ fun MainScreen(
         PastePairingPayloadDialog(
             onDismiss = { viewModel.openPastePairDialog(false) },
             onConfirm = viewModel::pairWithQrPayload,
+        )
+    }
+
+    if (state.accountSyncScannerOpen) {
+        QrScannerSheet(
+            onDismiss = { viewModel.openAccountSyncScanner(false) },
+            onQrDetected = viewModel::claimAccountSyncFromQr,
+            onSwitchToPaste = {
+                viewModel.openAccountSyncScanner(false)
+                viewModel.openAccountSyncPasteDialog(true)
+            },
+            title = "扫描电脑邮箱同步码",
+            subtitle = "在电脑端「邮箱监听 -> 同步到手机」生成 90 秒一次性加密码",
+            pasteButtonText = "无法扫码？改为粘贴电脑同步文本",
+            permissionRationale = "相机仅在当前扫码窗口开启期间离线识别同步二维码，不拍照、不上传任何画面；您也可以直接粘贴电脑同步文本完成导入。",
+            cameraUnavailableHint = "当前设备未检测到可用后置摄像头，请点击下方改为粘贴电脑同步文本",
+        )
+    }
+
+    if (state.accountSyncPasteDialogOpen) {
+        PasteAccountSyncPayloadDialog(
+            onDismiss = { viewModel.openAccountSyncPasteDialog(false) },
+            onConfirm = viewModel::claimAccountSyncFromQr,
+        )
+    }
+
+    state.accountSyncPreview?.let { entries ->
+        AccountSyncImportDialog(
+            entries = entries,
+            errorNotice = state.accountSyncErrorNotice,
+            onSetDecision = viewModel::setAccountSyncEntryDecision,
+            onApplyBatchConflicts = viewModel::applyAccountSyncBatchConflicts,
+            onConfirmImport = viewModel::confirmAccountSyncImport,
+            onDismiss = viewModel::dismissAccountSyncImport,
         )
     }
 
@@ -688,7 +724,7 @@ private fun BottomTabNavigation(
 }
 
 @Composable
-private fun NoticeBanner(
+internal fun NoticeBanner(
     tone: BannerTone,
     text: String,
     onDismiss: (() -> Unit)?,
@@ -2481,6 +2517,8 @@ private fun EmailTabContent(
     state: MainUiState,
     onCoexistenceModeSelect: (LocalImapCoexistenceMode) -> Unit,
     onAddLocalImap: () -> Unit,
+    onOpenAccountSyncScanner: () -> Unit,
+    onOpenAccountSyncPaste: () -> Unit,
     onEditLocalImap: (LocalImapAccountConfig) -> Unit,
     onReauthorizeLocalImap: (LocalImapAccountConfig) -> Unit,
     onToggleLocalImapEnabled: (String, Boolean) -> Unit,
@@ -2492,6 +2530,8 @@ private fun EmailTabContent(
         state = state,
         onCoexistenceModeSelect = onCoexistenceModeSelect,
         onAddAccount = onAddLocalImap,
+        onOpenAccountSyncScanner = onOpenAccountSyncScanner,
+        onOpenAccountSyncPaste = onOpenAccountSyncPaste,
         onEditAccount = onEditLocalImap,
         onReauthorizeAccount = onReauthorizeLocalImap,
         onToggleEnabled = onToggleLocalImapEnabled,
@@ -2507,6 +2547,8 @@ private fun LocalImapCard(
     state: MainUiState,
     onCoexistenceModeSelect: (LocalImapCoexistenceMode) -> Unit,
     onAddAccount: () -> Unit,
+    onOpenAccountSyncScanner: () -> Unit,
+    onOpenAccountSyncPaste: () -> Unit,
     onEditAccount: (LocalImapAccountConfig) -> Unit,
     onReauthorizeAccount: (LocalImapAccountConfig) -> Unit,
     onToggleEnabled: (String, Boolean) -> Unit,
@@ -2608,6 +2650,24 @@ private fun LocalImapCard(
                     onClick = onAddAccount,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                SecondaryActionButton(
+                    text = if (state.accountSyncBusy) "正在拉取电脑同步包…" else "从电脑扫码同步邮箱",
+                    icon = Icons.Outlined.QrCodeScanner,
+                    enabled = !state.accountSyncBusy,
+                    onClick = onOpenAccountSyncScanner,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(
+                    enabled = !state.accountSyncBusy,
+                    onClick = onOpenAccountSyncPaste,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "无法扫码？粘贴电脑同步文本",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = p.inkMuted,
+                    )
+                }
             }
         } else {
             Spacer(Modifier.height(12.dp))
@@ -2751,7 +2811,7 @@ private fun LocalImapCard(
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 ) {
                                     Text(
-                                        text = "重新授权",
+                                        text = if (acc.hasOAuthCredentials) "重新授权" else "去设备码授权",
                                         color = p.accentStrong,
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     )
@@ -2808,12 +2868,21 @@ private fun LocalImapCard(
 
             Spacer(Modifier.height(12.dp))
 
-            PrimaryActionButton(
-                text = "添加本机邮箱",
-                icon = Icons.Outlined.Add,
-                onClick = onAddAccount,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PrimaryActionButton(
+                    text = "添加本机邮箱",
+                    icon = Icons.Outlined.Add,
+                    onClick = onAddAccount,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                SecondaryActionButton(
+                    text = if (state.accountSyncBusy) "正在拉取电脑同步包…" else "从电脑扫码同步邮箱",
+                    icon = Icons.Outlined.QrCodeScanner,
+                    enabled = !state.accountSyncBusy,
+                    onClick = onOpenAccountSyncScanner,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }

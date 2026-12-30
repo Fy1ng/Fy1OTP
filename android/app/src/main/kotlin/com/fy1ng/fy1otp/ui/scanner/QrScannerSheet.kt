@@ -82,6 +82,11 @@ fun QrScannerSheet(
     onDismiss: () -> Unit,
     onQrDetected: (String) -> Unit,
     onSwitchToPaste: () -> Unit,
+    title: String = "扫描桌面端配对二维码",
+    subtitle: String = "打开电脑端「手机配对与测试」生成 5 分钟一次性二维码",
+    pasteButtonText: String = "无法扫码? 直接粘贴配对文本",
+    permissionRationale: String = "相机仅在当前扫码窗口开启期间离线识别二维码, 不拍照、不上传任何画面; 您也可以直接粘贴配对文本完成绑定.",
+    cameraUnavailableHint: String = "当前设备未检测到可用后置摄像头, 请使用下方粘贴配对文本或局域网发现",
 ) {
     val context = LocalContext.current
     val p = LocalFy1OtpPalette.current
@@ -127,12 +132,12 @@ fun QrScannerSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "扫描桌面端配对二维码",
+                        text = title,
                         style = MaterialTheme.typography.titleMedium,
                         color = p.ink,
                     )
                     Text(
-                        text = "打开电脑端「手机配对与测试」生成 5 分钟一次性二维码",
+                        text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = p.inkMuted,
                     )
@@ -154,6 +159,7 @@ fun QrScannerSheet(
             if (hasCameraPermission) {
                 CameraQrPreviewBox(
                     onQrDetected = onQrDetected,
+                    cameraUnavailableHint = cameraUnavailableHint,
                 )
             } else {
                 Column(
@@ -172,7 +178,7 @@ fun QrScannerSheet(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "相机仅在当前扫码窗口开启期间离线识别二维码, 不拍照、不上传任何画面; 您也可以直接粘贴配对文本完成绑定.",
+                        text = permissionRationale,
                         style = MaterialTheme.typography.bodySmall,
                         color = p.inkMuted,
                     )
@@ -203,7 +209,7 @@ fun QrScannerSheet(
             Spacer(Modifier.height(14.dp))
 
             SecondaryActionButton(
-                text = "无法扫码? 直接粘贴配对文本",
+                text = pasteButtonText,
                 icon = Icons.Outlined.ContentPaste,
                 onClick = onSwitchToPaste,
                 modifier = Modifier.fillMaxWidth(),
@@ -215,6 +221,7 @@ fun QrScannerSheet(
 @Composable
 private fun CameraQrPreviewBox(
     onQrDetected: (String) -> Unit,
+    cameraUnavailableHint: String,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -306,7 +313,7 @@ private fun CameraQrPreviewBox(
                 cameraError = null
             } catch (_: Exception) {
                 if (!isDisposed.get()) {
-                    cameraError = "当前设备未检测到可用后置摄像头, 请使用下方粘贴配对文本或局域网发现"
+                    cameraError = cameraUnavailableHint
                 }
             }
         }

@@ -53,6 +53,7 @@ import {
   getNotifyModeOption,
   nextNotifyModeByKey,
 } from './components/notifyPrefsUtils';
+import { AccountSyncModal } from './components/AccountSyncModal';
 import { ProviderLogo } from './components/ProviderLogos';
 import {
   RUNTIME_MODE_OPTIONS,
@@ -68,6 +69,7 @@ import {
 import { WindowControls } from './components/WindowControls';
 import type {
   AccountStatus,
+  AccountSyncClaimedEvent,
   DesktopBootstrap,
   DesktopNotifyMode,
   DesktopNotifyTrigger,
@@ -201,6 +203,10 @@ export function App() {
   const [oauthCopied, setOAuthCopied] = useState(false);
   const [oauthLinkCopied, setOAuthLinkCopied] = useState(false);
   const [oauthErr, setOAuthErr] = useState('');
+
+  // Account sync to mobile modal state
+  const [accountSyncModalOpen, setAccountSyncModalOpen] = useState(false);
+  const [accountSyncClaimed, setAccountSyncClaimed] = useState<AccountSyncClaimedEvent | null>(null);
 
   // Pairing & simulator state
   const [pairing, setPairing] = useState<PairingSession | null>(null);
@@ -1026,6 +1032,13 @@ export function App() {
               setAccounts((prev) =>
                 prev.map((acc) => (acc.id === st.accountId ? { ...acc, status: st } : acc))
               );
+              break;
+            }
+            case 'account_sync.claimed': {
+              const d = msg.data as AccountSyncClaimedEvent | undefined;
+              if (d?.syncId) {
+                setAccountSyncClaimed(d);
+              }
               break;
             }
             case 'pairing.claimed': {
@@ -2072,10 +2085,25 @@ export function App() {
                 </button>
               )}
               {tab === 'accounts' && (
-                <button type="button" className="btn btn-primary" onClick={openNewAccountModal}>
-                  <Plus size={15} aria-hidden="true" />
-                  <span>添加邮箱</span>
-                </button>
+                <>
+                  {accounts.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        setAccountSyncClaimed(null);
+                        setAccountSyncModalOpen(true);
+                      }}
+                    >
+                      <QrCode size={15} aria-hidden="true" />
+                      <span>同步到手机</span>
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-primary" onClick={openNewAccountModal}>
+                    <Plus size={15} aria-hidden="true" />
+                    <span>添加邮箱</span>
+                  </button>
+                </>
               )}
             </div>
           )}
@@ -3601,6 +3629,18 @@ export function App() {
           onClose={() => setAccountModalOpen(false)}
           onSubmitAccount={handleSubmitAccount}
           onOpenExternalURL={openExternalURL}
+        />
+      )}
+
+      {/* One-time Encrypted Account Sync to Mobile Modal */}
+      {accountSyncModalOpen && (
+        <AccountSyncModal
+          accounts={accounts}
+          claimedEvent={accountSyncClaimed}
+          onClose={() => {
+            setAccountSyncModalOpen(false);
+            setAccountSyncClaimed(null);
+          }}
         />
       )}
 

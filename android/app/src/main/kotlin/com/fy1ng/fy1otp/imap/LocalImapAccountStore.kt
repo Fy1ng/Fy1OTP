@@ -39,8 +39,8 @@ class AndroidLocalImapFileBackend(context: Context) : LocalImapStorageBackend {
             out.fd.sync()
         }
         if (!tmpFile.renameTo(encFile)) {
-            encFile.writeBytes(bytes)
             tmpFile.delete()
+            throw java.io.IOException("原子替换本地邮箱加密文件失败")
         }
     }
 
@@ -253,7 +253,8 @@ class LocalImapAccountStore(
                 val sameOAuthIdentity = existing != null &&
                     existing.authType == LocalImapAuthType.OAUTH_MICROSOFT &&
                     existing.email.equals(email, ignoreCase = true) &&
-                    existing.oauthClientId.trim() == cleanOAuthClientId
+                    MicrosoftOAuthClient.effectiveClientId(existing.oauthClientId) ==
+                    MicrosoftOAuthClient.effectiveClientId(cleanOAuthClientId)
                 effectiveAccessToken = when {
                     account.oauthAccessToken.isNotBlank() -> account.oauthAccessToken.trim()
                     sameOAuthIdentity -> existing!!.oauthAccessToken
@@ -323,6 +324,209 @@ class LocalImapAccountStore(
             }
 
             return persistLocked(updated).map { normalized }
+        }
+    }
+
+    /**
+     * Transactionally imports a batch of PC-synced email accounts under a single lock and a single
+     * encrypted store write:
+     * - Fails closed whenever `_keystoreError` is set (never overwrites an unreadable keystore file).
+     * - Validates every operation (including live `targetId + expectedVersion` optimistic concurrency
+     *   and unique target IDs) BEFORE mutating or persisting anything.
+     * - Preserves live Microsoft OAuth tokens and enabled state inside `lock` whenever effective
+     *   Client IDs match (treating empty string and built-in default Client ID as equivalent),
+     *   even if a background silent token refresh happened after preview without bumping `version`.
+     * - Forces `enabled = false` with empty tokens for newly added or Client-ID-changed Microsoft
+     *   OAuth accounts so the user completes independent phone Device Code authorization explicitly.
+     */
+    fun importSyncedAccounts(operations: List<AccountSyncCommitOp>): AccountSyncCommitResult {
+        synchronized(lock) {
+            if (_keystoreError.value != null) {
+                return AccountSyncCommitResult.KeystoreUnavailable(
+                    "本地邮箱加密存储当前异常，已中止导入以防覆盖原有数据，请先修复或重置本地邮箱存储"
+                )
+            }
+            if (operations.isEmpty()) {
+                return AccountSyncCommitResult.InvalidBatch("未选择任何要导入或更新的邮箱账号")
+            }
+
+            val current = _accounts.value
+            val updated = current.toMutableList()
+            val indexById = HashMap<String, Int>(current.size)
+            for (i in current.indices) {
+                indexById[current[i].id] = i
+            }
+
+            val touchedTargetIds = HashSet<String>()
+            var addedCount = 0
+            var updatedCount = 0
+            var pendingOAuthCount = 0
+            var preservedOAuthCount = 0
+
+            for (op in operations) {
+                val item = when (op) {
+                    is AccountSyncCommitOp.AddNew -> op.item
+                    is AccountSyncCommitOp.OverwriteExisting -> op.item
+                }
+                val email = item.email.trim()
+                val host = item.imapHost.trim()
+                if (email.isEmpty() || host.isEmpty() || item.imapPort !in 1..65535) {
+                    return AccountSyncCommitResult.InvalidBatch("同步数据包含无效的邮箱地址、服务器或端口 (${item.email})")
+                }
+                if (item.isGoogleOAuth) {
+                    return AccountSyncCommitResult.InvalidBatch("手机端暂不支持直接导入 Google OAuth 邮箱 ($email)")
+                }
+
+                val normalizedProvider = ImapProviderPresets.normalizeProviderId(item.provider)
+                val authType = if (item.isMicrosoftOAuth) {
+                    LocalImapAuthType.OAUTH_MICROSOFT
+                } else {
+                    LocalImapAuthType.PASSWORD
+                }
+                val cleanClientId = if (authType == LocalImapAuthType.OAUTH_MICROSOFT) {
+                    item.oauthClientId.trim()
+                } else {
+                    ""
+                }
+                val cleanMailbox = item.mailbox.trim().ifEmpty { "INBOX" }
+                val cleanName = item.name.trim().ifEmpty { email }.take(48)
+
+                when (op) {
+                    is AccountSyncCommitOp.AddNew -> {
+                        val effectivePassword: String
+                        val effectiveEnabled: Boolean
+                        if (authType == LocalImapAuthType.OAUTH_MICROSOFT) {
+                            effectivePassword = ""
+                            effectiveEnabled = false
+                            pendingOAuthCount++
+                        } else {
+                            effectivePassword = ImapProviderPresets.cleanPasswordForProvider(
+                                normalizedProvider,
+                                item.password,
+                            )
+                            if (effectivePassword.isEmpty()) {
+                                return AccountSyncCommitResult.InvalidBatch("邮箱 $email 缺少有效密码/授权码，无法导入")
+                            }
+                            effectiveEnabled = item.enabled
+                        }
+                        val newId = "imap-" + UUID.randomUUID().toString().replace("-", "").take(12)
+                        val cfg = LocalImapAccountConfig(
+                            id = newId,
+                            version = 1L,
+                            name = cleanName,
+                            provider = normalizedProvider,
+                            email = email,
+                            imapHost = host,
+                            imapPort = item.imapPort,
+                            useTls = item.useTls,
+                            authType = authType,
+                            password = effectivePassword,
+                            oauthClientId = cleanClientId,
+                            oauthAccessToken = "",
+                            oauthRefreshToken = "",
+                            oauthTokenExpiresAtMs = 0L,
+                            mailbox = cleanMailbox,
+                            monitorSpam = false,
+                            sendImapId = ImapProviderPresets.shouldSendImapId(host, item.sendImapId),
+                            markReadOnCopy = item.markReadOnCopy,
+                            enabled = effectiveEnabled,
+                        )
+                        updated.add(cfg)
+                        addedCount++
+                    }
+
+                    is AccountSyncCommitOp.OverwriteExisting -> {
+                        if (!touchedTargetIds.add(op.targetId)) {
+                            return AccountSyncCommitResult.InvalidBatch("多个同步项指向同一本机目标账号，已中止本次导入")
+                        }
+                        val liveIdx = indexById[op.targetId]
+                        if (liveIdx == null) {
+                            return AccountSyncCommitResult.StalePreview(
+                                "预览期间目标邮箱 ($email) 已被删除，已刷新冲突列表，请重新确认"
+                            )
+                        }
+                        val live = current[liveIdx]
+                        if (live.version != op.expectedVersion) {
+                            return AccountSyncCommitResult.StalePreview(
+                                "预览期间本机邮箱 ($email) 配置已发生变动，已刷新冲突列表，请重新确认"
+                            )
+                        }
+
+                        val effectivePassword: String
+                        val effectiveAccess: String
+                        val effectiveRefresh: String
+                        val effectiveExpiresAt: Long
+                        val effectiveEnabled: Boolean
+
+                        if (authType == LocalImapAuthType.OAUTH_MICROSOFT) {
+                            effectivePassword = ""
+                            val sameOAuthIdentity = live.authType == LocalImapAuthType.OAUTH_MICROSOFT &&
+                                live.email.equals(email, ignoreCase = true) &&
+                                MicrosoftOAuthClient.effectiveClientId(live.oauthClientId) ==
+                                MicrosoftOAuthClient.effectiveClientId(cleanClientId)
+                            if (sameOAuthIdentity && live.hasOAuthCredentials) {
+                                effectiveAccess = live.oauthAccessToken
+                                effectiveRefresh = live.oauthRefreshToken
+                                effectiveExpiresAt = live.oauthTokenExpiresAtMs
+                                effectiveEnabled = live.enabled
+                                preservedOAuthCount++
+                            } else {
+                                effectiveAccess = ""
+                                effectiveRefresh = ""
+                                effectiveExpiresAt = 0L
+                                effectiveEnabled = false
+                                pendingOAuthCount++
+                            }
+                        } else {
+                            effectivePassword = ImapProviderPresets.cleanPasswordForProvider(
+                                normalizedProvider,
+                                item.password,
+                            )
+                            if (effectivePassword.isEmpty()) {
+                                return AccountSyncCommitResult.InvalidBatch("邮箱 $email 缺少有效密码/授权码，无法覆盖")
+                            }
+                            effectiveAccess = ""
+                            effectiveRefresh = ""
+                            effectiveExpiresAt = 0L
+                            effectiveEnabled = item.enabled
+                        }
+
+                        updated[liveIdx] = live.copy(
+                            version = live.version + 1L,
+                            name = cleanName,
+                            provider = normalizedProvider,
+                            email = email,
+                            imapHost = host,
+                            imapPort = item.imapPort,
+                            useTls = item.useTls,
+                            authType = authType,
+                            password = effectivePassword,
+                            oauthClientId = cleanClientId,
+                            oauthAccessToken = effectiveAccess,
+                            oauthRefreshToken = effectiveRefresh,
+                            oauthTokenExpiresAtMs = effectiveExpiresAt,
+                            mailbox = cleanMailbox,
+                            sendImapId = ImapProviderPresets.shouldSendImapId(host, item.sendImapId),
+                            markReadOnCopy = item.markReadOnCopy,
+                            enabled = effectiveEnabled,
+                        )
+                        updatedCount++
+                    }
+                }
+            }
+
+            val persisted = persistLocked(updated)
+            if (persisted.isFailure) {
+                return AccountSyncCommitResult.PersistFailed(
+                    persisted.exceptionOrNull()?.message ?: "写入系统硬件加密库失败，原邮箱配置保持不变"
+                )
+            }
+            return AccountSyncCommitResult.Committed(
+                addedCount = addedCount,
+                updatedCount = updatedCount,
+                pendingOAuthCount = pendingOAuthCount,
+                preservedOAuthCount = preservedOAuthCount,
+            )
         }
     }
 

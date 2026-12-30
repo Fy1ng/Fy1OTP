@@ -78,12 +78,13 @@ type PreparedListenChange struct {
 
 // Options configures the core HTTP/WebSocket Server.
 type Options struct {
-	DataDir                   string
-	EffectiveListenAddr       string // actual runtime bind addr (overrides cfg.ListenAddr in /info & pairing)
-	EnableWebUI               bool
-	WebFS                     fs.FS // built frontend dist FS (optional)
-	OnNewOTP                  func(entry otp.Entry)
-	OnPrepareListenAddrChange func(core *Server, prevAddr, nextAddr string) (*PreparedListenChange, error)
+	DataDir                    string
+	EffectiveListenAddr        string // actual runtime bind addr (overrides cfg.ListenAddr in /info & pairing)
+	EnableWebUI                bool
+	WebFS                      fs.FS // built frontend dist FS (optional)
+	AllowLoopbackSyncEndpoints bool  // test-only override for loopback httptest sync sessions
+	OnNewOTP                   func(entry otp.Entry)
+	OnPrepareListenAddrChange  func(core *Server, prevAddr, nextAddr string) (*PreparedListenChange, error)
 }
 
 type pairingSession struct {
@@ -121,6 +122,7 @@ type Server struct {
 	sessions            map[string]time.Time
 	wsTickets           map[string]wsTicket
 	pairings            map[string]*pairingSession
+	accountSyncs        map[string]*accountSyncSession
 	devicePresence      map[string]*devicePresenceEntry
 	deviceOnlineTTL     time.Duration
 	deviceSleepingTTL   time.Duration
@@ -147,6 +149,7 @@ func NewServer(cfgStore *config.Store, opts Options) *Server {
 		sessions:            make(map[string]time.Time),
 		wsTickets:           make(map[string]wsTicket),
 		pairings:            make(map[string]*pairingSession),
+		accountSyncs:        make(map[string]*accountSyncSession),
 		devicePresence:      make(map[string]*devicePresenceEntry),
 		deviceOnlineTTL:     defaultDeviceOnlineTTL,
 		deviceSleepingTTL:   defaultDeviceSleepingTTL,
@@ -253,6 +256,10 @@ func (s *Server) Close() {
 	s.mu.Lock()
 	resp := s.discoveryResp
 	s.discoveryResp = nil
+	for id, sess := range s.accountSyncs {
+		sess.zero()
+		delete(s.accountSyncs, id)
+	}
 	s.mu.Unlock()
 	if resp != nil {
 		resp.Close()
@@ -352,6 +359,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/auth/session", s.handleLogoutSession)
 	mux.HandleFunc("GET /api/v1/oauth/callback", s.handleOAuthCallback)
 	mux.HandleFunc("POST /api/v1/pairing/claim", s.handlePairingClaim)
+	mux.HandleFunc("POST /api/v1/accounts/sync/claim", s.handleClaimAccountSync)
+	// Account sync control endpoints enforce their own stricter loopback/auth + non-extension gate.
+	mux.HandleFunc("POST /api/v1/accounts/sync/session", s.handleCreateAccountSync)
+	mux.HandleFunc("DELETE /api/v1/accounts/sync/session/{syncId}", s.handleCancelAccountSync)
 
 	// Protected endpoints (zero-friction when AuthEnabled==false)
 	// /api/v1/auth/ws-ticket binds auth validation and ticket minting to the same authEpoch atomically.

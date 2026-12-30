@@ -1,5 +1,7 @@
 package com.fy1ng.fy1otp.core
 
+import com.fy1ng.fy1otp.imap.AccountSyncBundle
+import com.fy1ng.fy1otp.imap.AccountSyncProtocol
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -98,6 +100,24 @@ private data class PairingClaimResponse(
 )
 
 @Serializable
+private data class AccountSyncClaimRequest(
+    val syncId: String,
+    val claimToken: String,
+    val deviceId: String,
+    val deviceName: String,
+)
+
+@Serializable
+private data class AccountSyncClaimResponse(
+    val v: Int = 0,
+    val syncId: String = "",
+    val alg: String = "",
+    val nonce: String = "",
+    val ciphertext: String = "",
+    val error: String = "",
+)
+
+@Serializable
 data class SmsIngestRequest(
     val messageId: String,
     val deviceId: String,
@@ -181,6 +201,17 @@ sealed interface ClaimOutcome {
 
     data class UncertainTimeout(val message: String) : ClaimOutcome
     data class Rejected(val message: String) : ClaimOutcome
+}
+
+sealed interface AccountSyncClaimOutcome {
+    data class Success(
+        val bundle: AccountSyncBundle,
+        val origin: String,
+        val latencyMs: Long,
+    ) : AccountSyncClaimOutcome
+
+    data class UncertainTimeout(val message: String) : AccountSyncClaimOutcome
+    data class Rejected(val message: String) : AccountSyncClaimOutcome
 }
 
 sealed interface IngestOutcome {
@@ -497,6 +528,9 @@ class Fy1OtpApiClient(
         if (trimmed.isEmpty()) {
             return@withContext ClaimOutcome.Rejected("配对二维码内容为空")
         }
+        if (AccountSyncProtocol.isAccountSyncQrText(trimmed)) {
+            return@withContext ClaimOutcome.Rejected("这是邮箱同步码，请在「邮箱监听 -> 从电脑扫码同步」中使用")
+        }
         val qr = try {
             json.decodeFromString(QrPairingPayload.serializer(), trimmed)
         } catch (_: Exception) {
@@ -627,6 +661,146 @@ class Fy1OtpApiClient(
             }
         } catch (e: Exception) {
             ClaimOutcome.Rejected(diagnoseOrHumanizeError(winner.endpoint, e))
+        }
+    }
+
+    /**
+     * Claims a one-time AES-256-GCM encrypted email account sync bundle from PC using a single-shot
+     * non-replayable POST, then decrypts locally using the QR key (never transmitted back over LAN).
+     */
+    suspend fun claimAccountSyncFromQrJson(
+        rawQrJson: String,
+        deviceId: String,
+        deviceName: String,
+        preferredOrigin: String? = null,
+    ): AccountSyncClaimOutcome = withContext(Dispatchers.IO) {
+        val qr = AccountSyncProtocol.parseQr(rawQrJson).getOrElse { err ->
+            return@withContext AccountSyncClaimOutcome.Rejected(err.message ?: "无法识别邮箱同步二维码")
+        }
+
+        val validCandidates = mutableListOf<ValidatedEndpoint>()
+        var firstPolicyError: String? = null
+        for (rawEp in qr.endpoints) {
+            when (val res = EndpointPolicy.validate(rawEp)) {
+                is EndpointValidationResult.Valid -> {
+                    if (validCandidates.none { it.origin == res.endpoint.origin }) {
+                        validCandidates.add(res.endpoint)
+                    }
+                }
+                is EndpointValidationResult.Invalid -> {
+                    if (firstPolicyError == null) firstPolicyError = res.message
+                }
+            }
+        }
+        if (validCandidates.isEmpty()) {
+            return@withContext AccountSyncClaimOutcome.Rejected(
+                firstPolicyError ?: "同步码中的服务端地址未通过安全策略校验"
+            )
+        }
+
+        val reachable = coroutineScope {
+            validCandidates.map { candidate ->
+                async {
+                    checkHealth(candidate, fastProbe = true).getOrNull()
+                }
+            }.awaitAll().filterNotNull()
+        }
+
+        if (reachable.isEmpty()) {
+            val firstLanCandidate = validCandidates.firstOrNull { it.kind == EndpointKind.PRIVATE_LAN_HTTP }
+            val vpnHint = firstLanCandidate?.let { networkProvider.diagnoseLanReachabilityBlock(it.host) }
+            if (vpnHint != null) {
+                return@withContext AccountSyncClaimOutcome.Rejected(vpnHint)
+            }
+            val joined = validCandidates.joinToString(" / ") { it.origin }
+            val onlyLoopback = validCandidates.all { it.kind == EndpointKind.LOOPBACK_HTTP }
+            return@withContext if (onlyLoopback) {
+                AccountSyncClaimOutcome.Rejected(
+                    "该同步码仅包含电脑本机回环地址 ($joined)，请先在电脑端开启「允许局域网接入」后重新生成同步码"
+                )
+            } else {
+                AccountSyncClaimOutcome.Rejected(
+                    "无法连接同步码中的电脑端 ($joined)，请确认手机与电脑处于同一局域网且电脑防火墙已放行"
+                )
+            }
+        }
+
+        val normPreferred = preferredOrigin?.trim()?.trimEnd('/')
+        val winner = reachable.minWith(
+            compareBy<VerifiedHealth> { if (!normPreferred.isNullOrEmpty() && it.endpoint.origin == normPreferred) 0 else 1 }
+                .thenBy { EndpointPolicy.rankPreference(it.endpoint.kind) }
+                .thenBy { it.latencyMs }
+        )
+
+        val claimBytes = json.encodeToString(
+            AccountSyncClaimRequest.serializer(),
+            AccountSyncClaimRequest(
+                syncId = qr.syncId.trim(),
+                claimToken = qr.claimToken.trim(),
+                deviceId = deviceId,
+                deviceName = deviceName,
+            )
+        ).encodeToByteArray()
+
+        val claimReq = Request.Builder()
+            .url("${winner.endpoint.origin}/api/v1/accounts/sync/claim")
+            .header("Cache-Control", "no-store")
+            .post(OneShotJsonRequestBody(claimBytes, jsonMediaType))
+            .build()
+
+        val singleShotClient = selectTransportClient(winner.endpoint, noRetry = true)
+        val startNs = System.nanoTime()
+        try {
+            singleShotClient.newCall(claimReq).execute().use { resp ->
+                val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                if (resp.code in 300..399) {
+                    return@withContext AccountSyncClaimOutcome.Rejected("服务端返回重定向响应，已按安全策略拦截")
+                }
+                val respText = resp.body?.string().orEmpty()
+                if (resp.code == 401) {
+                    val serverErr = runCatching {
+                        json.decodeFromString(AccountSyncClaimResponse.serializer(), respText).error
+                    }.getOrDefault("")
+                    return@withContext AccountSyncClaimOutcome.Rejected(
+                        serverErr.ifBlank { "同步码已过期、已使用或校验失败，请在电脑端重新生成同步二维码" }
+                    )
+                }
+                if (resp.code == 403) {
+                    return@withContext AccountSyncClaimOutcome.Rejected("服务端拒绝了当前 Host 校验，请检查服务端允许访问的主机设置")
+                }
+                if (resp.code != 200) {
+                    return@withContext AccountSyncClaimOutcome.Rejected("拉取加密同步包失败 (HTTP ${resp.code})")
+                }
+                val claimResp = json.decodeFromString(AccountSyncClaimResponse.serializer(), respText)
+                if (claimResp.alg != "A256GCM" || claimResp.syncId != qr.syncId.trim()) {
+                    return@withContext AccountSyncClaimOutcome.Rejected("加密同步包元数据不匹配，请在电脑端重新生成")
+                }
+                val bundle = AccountSyncProtocol.decryptBundle(
+                    syncId = qr.syncId,
+                    keyBase64Url = qr.key,
+                    nonceBase64Url = claimResp.nonce,
+                    ciphertextBase64Url = claimResp.ciphertext,
+                ).getOrElse { err ->
+                    return@withContext AccountSyncClaimOutcome.Rejected(err.message ?: "解密同步数据失败")
+                }
+                AccountSyncClaimOutcome.Success(
+                    bundle = bundle,
+                    origin = winner.endpoint.origin,
+                    latencyMs = latencyMs,
+                )
+            }
+        } catch (e: IOException) {
+            val isTimeout = e is SocketTimeoutException ||
+                (e is java.io.InterruptedIOException && e.message?.contains("timeout", ignoreCase = true) == true)
+            if (isTimeout) {
+                AccountSyncClaimOutcome.UncertainTimeout(
+                    "同步响应超时，一次性同步码可能已被消耗；请在电脑端重新生成同步二维码后再扫"
+                )
+            } else {
+                AccountSyncClaimOutcome.Rejected(diagnoseOrHumanizeError(winner.endpoint, e))
+            }
+        } catch (e: Exception) {
+            AccountSyncClaimOutcome.Rejected(diagnoseOrHumanizeError(winner.endpoint, e))
         }
     }
 

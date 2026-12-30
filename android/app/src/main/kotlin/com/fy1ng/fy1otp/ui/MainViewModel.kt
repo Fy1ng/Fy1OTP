@@ -12,6 +12,7 @@ import com.fy1ng.fy1otp.alerts.LiveUpdateCapabilitySnapshot
 import com.fy1ng.fy1otp.alerts.LiveUpdateSupportStatus
 import com.fy1ng.fy1otp.alerts.OtpAlertSettings
 import com.fy1ng.fy1otp.alerts.SensitiveClipboard
+import com.fy1ng.fy1otp.core.AccountSyncClaimOutcome
 import com.fy1ng.fy1otp.core.AppPreferences
 import com.fy1ng.fy1otp.core.ClaimOutcome
 import com.fy1ng.fy1otp.core.DiscoveredLanServer
@@ -33,10 +34,16 @@ import com.fy1ng.fy1otp.core.RomTroubleshootingGuide
 import com.fy1ng.fy1otp.core.RuntimeLifecyclePolicy
 import com.fy1ng.fy1otp.core.ServerSyncConnectionState
 import com.fy1ng.fy1otp.core.SmsIngestRequest
+import com.fy1ng.fy1otp.imap.AccountSyncBundle
+import com.fy1ng.fy1otp.imap.AccountSyncCommitResult
+import com.fy1ng.fy1otp.imap.AccountSyncDecision
+import com.fy1ng.fy1otp.imap.AccountSyncPlanner
+import com.fy1ng.fy1otp.imap.AccountSyncPreviewEntry
 import com.fy1ng.fy1otp.imap.CoexistenceStatus
 import com.fy1ng.fy1otp.imap.DeviceCodePollOutcome
 import com.fy1ng.fy1otp.imap.ImapProviderPreset
 import com.fy1ng.fy1otp.imap.ImapProviderPresets
+import com.fy1ng.fy1otp.imap.MicrosoftOAuthClient
 import com.fy1ng.fy1otp.service.RelayForegroundService
 import com.fy1ng.fy1otp.service.SmsNotificationListenerService
 import kotlinx.coroutines.Job
@@ -354,19 +361,29 @@ data class LocalImapEditorState(
             val sameExistingOAuth = existingAccount != null &&
                 existingAccount.authType == LocalImapAuthType.OAUTH_MICROSOFT &&
                 existingAccount.email.equals(cleanEmail, ignoreCase = true) &&
-                existingAccount.oauthClientId.trim() == cleanClientId
+                MicrosoftOAuthClient.effectiveClientId(existingAccount.oauthClientId) ==
+                MicrosoftOAuthClient.effectiveClientId(cleanClientId)
 
             val accessTok: String
             val refreshTok: String
             val expiresAt: Long
+            val effectiveEnabled: Boolean
             if (oauthFlow.authorized && oauthFlow.accessToken.isNotBlank()) {
                 accessTok = oauthFlow.accessToken
                 refreshTok = oauthFlow.refreshToken
                 expiresAt = oauthFlow.expiresAtWallMs
+                // If this account was previously disabled solely awaiting initial independent OAuth
+                // (e.g., synced from PC), automatically enable it upon completing Device Code auth.
+                effectiveEnabled = if (existingAccount != null && !existingAccount.hasOAuthCredentials && !enabled) {
+                    true
+                } else {
+                    enabled
+                }
             } else if (sameExistingOAuth && existingAccount!!.hasOAuthCredentials) {
                 accessTok = existingAccount.oauthAccessToken
                 refreshTok = existingAccount.oauthRefreshToken
                 expiresAt = existingAccount.oauthTokenExpiresAtMs
+                effectiveEnabled = enabled
             } else {
                 return Result.failure(IllegalArgumentException("请先点击「获取微软设备码授权」完成登录授权"))
             }
@@ -390,7 +407,7 @@ data class LocalImapEditorState(
                     monitorSpam = monitorSpam,
                     sendImapId = ImapProviderPresets.shouldSendImapId(cleanHost, sendImapId),
                     markReadOnCopy = markReadOnCopy,
-                    enabled = enabled,
+                    enabled = effectiveEnabled,
                 )
             )
         }
@@ -502,6 +519,11 @@ data class MainUiState(
     val localImapEditor: LocalImapEditorState? = null,
     val deleteLocalImapConfirm: LocalImapAccountConfig? = null,
     val testingImapAccountId: String? = null,
+    val accountSyncScannerOpen: Boolean = false,
+    val accountSyncPasteDialogOpen: Boolean = false,
+    val accountSyncBusy: Boolean = false,
+    val accountSyncPreview: List<AccountSyncPreviewEntry>? = null,
+    val accountSyncErrorNotice: InlineNotice? = null,
 ) {
     val draftServerUrl: String get() = draft.url
     val draftBearerToken: String get() = draft.bearerToken
@@ -540,6 +562,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // cancelled on dialog dismiss, step-back, provider/auth switch, or ViewModel teardown.
     private val oauthFlowSeq = AtomicLong(0L)
     private var oauthPollJob: Job? = null
+
+    // One-time PC-to-Android encrypted account sync state (strictly RAM-only, cleared on finish/dismiss).
+    private val accountSyncSeq = AtomicLong(0L)
+    private var accountSyncJob: Job? = null
+    private var accountSyncSourceBundle: AccountSyncBundle? = null
 
     // Monotonic version & commit lock serializing QR pairing, manual save, and unpair
     // so an in-flight pairing response can NEVER resurrect credentials after unpair!
@@ -1698,6 +1725,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         cancelActiveOAuthFlow()
+        accountSyncJob?.cancel()
+        accountSyncSourceBundle = null
         super.onCleared()
     }
 
@@ -1807,6 +1836,233 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 c.reportDevicePresence(st)
             }
+        }
+    }
+
+    fun openAccountSyncScanner(open: Boolean) {
+        _uiState.update {
+            it.copy(
+                accountSyncScannerOpen = open,
+                accountSyncPasteDialogOpen = if (open) false else it.accountSyncPasteDialogOpen,
+            )
+        }
+    }
+
+    fun openAccountSyncPasteDialog(open: Boolean) {
+        _uiState.update {
+            it.copy(
+                accountSyncPasteDialogOpen = open,
+                accountSyncScannerOpen = if (open) false else it.accountSyncScannerOpen,
+            )
+        }
+    }
+
+    fun claimAccountSyncFromQr(rawQrText: String) {
+        val c = container ?: return
+        if (c.localImapStore.keystoreError.value != null) {
+            _uiState.update {
+                it.copy(
+                    accountSyncScannerOpen = false,
+                    accountSyncPasteDialogOpen = false,
+                    notice = InlineNotice(
+                        BannerTone.ERROR,
+                        "本地邮箱加密存储当前异常，已中止扫码导入以防覆盖原有配置",
+                    ),
+                )
+            }
+            return
+        }
+
+        val seq = accountSyncSeq.incrementAndGet()
+        accountSyncJob?.cancel()
+        accountSyncSourceBundle = null
+
+        _uiState.update {
+            it.copy(
+                accountSyncScannerOpen = false,
+                accountSyncPasteDialogOpen = false,
+                accountSyncBusy = true,
+                accountSyncPreview = null,
+                accountSyncErrorNotice = null,
+                notice = null,
+            )
+        }
+
+        accountSyncJob = viewModelScope.launch {
+            val prefs = c.credentialStore.preferences.value
+            val preferredOrigin = c.credentialStore.credentials.value?.origin
+            val outcome = c.apiClient.claimAccountSyncFromQrJson(
+                rawQrJson = rawQrText,
+                deviceId = prefs.deviceId,
+                deviceName = prefs.deviceName,
+                preferredOrigin = preferredOrigin,
+            )
+            if (accountSyncSeq.get() != seq) return@launch
+
+            when (outcome) {
+                is AccountSyncClaimOutcome.Success -> {
+                    val liveAccounts = c.localImapStore.accounts.value
+                    val planned = AccountSyncPlanner.plan(outcome.bundle.accounts, liveAccounts)
+                    accountSyncSourceBundle = outcome.bundle
+                    _uiState.update {
+                        it.copy(
+                            accountSyncBusy = false,
+                            accountSyncPreview = planned,
+                            accountSyncErrorNotice = null,
+                            activeTab = NavTab.EMAIL,
+                        )
+                    }
+                }
+
+                is AccountSyncClaimOutcome.UncertainTimeout -> {
+                    _uiState.update {
+                        it.copy(
+                            accountSyncBusy = false,
+                            notice = InlineNotice(BannerTone.WARN, outcome.message),
+                        )
+                    }
+                }
+
+                is AccountSyncClaimOutcome.Rejected -> {
+                    _uiState.update {
+                        it.copy(
+                            accountSyncBusy = false,
+                            notice = InlineNotice(BannerTone.ERROR, outcome.message),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun setAccountSyncEntryDecision(
+        index: Int,
+        decision: AccountSyncDecision,
+        targetId: String?,
+    ) {
+        _uiState.update { prev ->
+            val current = prev.accountSyncPreview ?: return@update prev
+            val updated = current.map { entry ->
+                if (entry.index != index) {
+                    entry
+                } else {
+                    val resolvedTargetId = when (decision) {
+                        AccountSyncDecision.OVERWRITE_EXISTING -> targetId ?: entry.selectedTargetId
+                        AccountSyncDecision.SKIP -> entry.selectedTargetId
+                        AccountSyncDecision.IMPORT_NEW -> null
+                    }
+                    entry.copy(
+                        decision = decision,
+                        selectedTargetId = resolvedTargetId,
+                    )
+                }
+            }
+            prev.copy(accountSyncPreview = updated, accountSyncErrorNotice = null)
+        }
+    }
+
+    fun applyAccountSyncBatchConflicts(overwriteAll: Boolean) {
+        _uiState.update { prev ->
+            val current = prev.accountSyncPreview ?: return@update prev
+            prev.copy(
+                accountSyncPreview = AccountSyncPlanner.applyBatchConflictPolicy(current, overwriteAll),
+                accountSyncErrorNotice = null,
+            )
+        }
+    }
+
+    fun confirmAccountSyncImport() {
+        val c = container ?: return
+        val entries = _uiState.value.accountSyncPreview ?: return
+        val ops = AccountSyncPlanner.buildCommitOperations(entries).getOrElse { err ->
+            _uiState.update {
+                it.copy(
+                    accountSyncErrorNotice = InlineNotice(
+                        BannerTone.ERROR,
+                        err.message ?: "请检查冲突项选择",
+                    )
+                )
+            }
+            return
+        }
+        if (ops.isEmpty()) {
+            _uiState.update {
+                it.copy(accountSyncErrorNotice = InlineNotice(BannerTone.WARN, "请至少选择 1 个要导入或覆盖的邮箱"))
+            }
+            return
+        }
+
+        when (val res = c.localImapStore.importSyncedAccounts(ops)) {
+            is AccountSyncCommitResult.Committed -> {
+                accountSyncSourceBundle = null
+                Fy1OtpApp.syncMonitoringRuntime(appContext)
+                val parts = mutableListOf<String>()
+                if (res.addedCount > 0) parts.add("新增 ${res.addedCount} 个")
+                if (res.updatedCount > 0) parts.add("覆盖更新 ${res.updatedCount} 个")
+                val tail = buildString {
+                    if (res.preservedOAuthCount > 0) {
+                        append("（已保留 ${res.preservedOAuthCount} 个手机端微软授权）")
+                    }
+                    if (res.pendingOAuthCount > 0) {
+                        append("，另有 ${res.pendingOAuthCount} 个微软邮箱请点「去设备码授权」后自动启用")
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        accountSyncPreview = null,
+                        accountSyncErrorNotice = null,
+                        notice = InlineNotice(
+                            BannerTone.SUCCESS,
+                            "同步导入完成：${parts.joinToString("、")}$tail",
+                        ),
+                    )
+                }
+            }
+
+            is AccountSyncCommitResult.StalePreview -> {
+                val bundle = accountSyncSourceBundle
+                val replanned = bundle?.let {
+                    AccountSyncPlanner.plan(it.accounts, c.localImapStore.accounts.value)
+                }
+                _uiState.update {
+                    it.copy(
+                        accountSyncPreview = replanned ?: it.accountSyncPreview,
+                        accountSyncErrorNotice = InlineNotice(BannerTone.WARN, res.message),
+                    )
+                }
+            }
+
+            is AccountSyncCommitResult.KeystoreUnavailable -> {
+                _uiState.update {
+                    it.copy(accountSyncErrorNotice = InlineNotice(BannerTone.ERROR, res.message))
+                }
+            }
+
+            is AccountSyncCommitResult.InvalidBatch -> {
+                _uiState.update {
+                    it.copy(accountSyncErrorNotice = InlineNotice(BannerTone.ERROR, res.message))
+                }
+            }
+
+            is AccountSyncCommitResult.PersistFailed -> {
+                _uiState.update {
+                    it.copy(accountSyncErrorNotice = InlineNotice(BannerTone.ERROR, res.message))
+                }
+            }
+        }
+    }
+
+    fun dismissAccountSyncImport() {
+        accountSyncSeq.incrementAndGet()
+        accountSyncJob?.cancel()
+        accountSyncJob = null
+        accountSyncSourceBundle = null
+        _uiState.update {
+            it.copy(
+                accountSyncBusy = false,
+                accountSyncPreview = null,
+                accountSyncErrorNotice = null,
+            )
         }
     }
 

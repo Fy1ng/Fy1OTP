@@ -137,6 +137,24 @@ export interface PairingSession {
   authRequired: boolean;
 }
 
+export interface AccountSyncSession {
+  syncId: string;
+  endpoints: string[];
+  expiresAt: string;
+  ttlSeconds: number;
+  accountCount: number;
+  passwordCount: number;
+  oauthMicrosoftCount: number;
+  oauthGoogleCount: number;
+  qrPayload: string;
+}
+
+export interface AccountSyncClaimedEvent {
+  syncId: string;
+  deviceName: string;
+  claimedAt?: string;
+}
+
 export type DevicePresenceStatus = 'online' | 'sleeping' | 'paused' | 'offline';
 
 export interface PairedDevice {
