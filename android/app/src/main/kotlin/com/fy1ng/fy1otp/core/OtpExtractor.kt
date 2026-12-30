@@ -33,26 +33,41 @@ object OtpExtractor {
 
     private val reStrongDirectPatterns = listOf(
         Regex(
-            """(?i)(?:验证码|校验码|动态码|安全码|确认码|登录码|注册码|动态密码|一次性密码|一次性代码|验证代码|安全代码|确认代码|登录代码|注册代码|动态代码|认证码|认证代码|身份验证码|双重验证码|短信码|口令|驗證碼|校驗碼|動態碼|安全碼|確認碼|登入碼|註冊碼|動態密碼|一次性密碼|驗證代碼|安全代碼|確認代碼|認證碼|確認用コード|確認コード|認証コード|セキュリティコード|ワンタイムパスコード|ワンタイムコード)\s*(?:(?:为|是|為)\s*)?(?:[:：=]\s*)?[「【\["'（(]?\s*$DIRECT_CODE_GROUP(?![A-Za-z0-9_])"""
+            """(?i)(?:验证码|校验码|动态码|安全码|确认码|授权码|登录码|登陆码|注册码|动态密码|一次性密码|一次性代码|验证代码|安全代码|确认代码|授权代码|登录代码|登陆代码|登入代码|双重登入代码|双重登录代码|临时验证码|临时登录代码|临时代码|注册代码|动态代码|动态口令|认证码|认证代码|身份验证码|双重验证码|短信码|口令|驗證碼|校驗碼|動態碼|安全碼|確認碼|授權碼|登入碼|註冊碼|動態密碼|一次性密碼|驗證代碼|安全代碼|確認代碼|授權代碼|登入代碼|雙重登入代碼|認證碼|確認用コード|確認コード|認証コード|セキュリティコード|ワンタイムパスコード|ワンタイムコード)\s*(?:(?:为|是|為|如下)\s*)?(?:[:：=]\s*)?[「【\["'（(*]?\s*$DIRECT_CODE_GROUP(?![A-Za-z0-9_])"""
         ),
         Regex(
-            """(?i)(?<![A-Za-z0-9_])(?:verification|verify|security|login|log[- ]?in|sign[- ]?in|signin|confirmation|confirm|authentication|auth|one[- ]?time|onetime|access|account|identity|temporary|temp|single[- ]?use|email|sms|two[- ]?factor|two[- ]?step|2[- ]?step|mfa)\s+(?:code|pin|password|passcode|token|number)\s*(?:is(?![A-Za-z0-9_])\s*)?(?:[:：=]\s*)?[「【\["'(]?\s*$DIRECT_CODE_GROUP(?![A-Za-z0-9_])"""
+            """(?:请)?(?:使用|输入|填入|填写|請使用|請輸入)(?:此|以下|下方|该|这[个组条])?(?:[0-9一二三四五六七八]\s*位)?(?:一次性|临时|动态|登录|登陆|登入|安全|验证|确认|授权|双重|身份)?(?:验证码|校验码|动态码|安全码|确认码|授权码|登录码|注册码|认证码|验证代码|安全代码|确认代码|授权代码|登录代码|登入代码|动态代码|一次性代码|代码|口令|驗證碼|確認碼|授權碼|驗證代碼|代碼)\s*(?:(?:为|是|為|如下)\s*)?(?:[:：=]\s*)[「【\["'（(*]?\s*$DIRECT_CODE_GROUP(?![A-Za-z0-9_])"""
         ),
         Regex(
-            """(?i)(?<![A-Za-z0-9_])(?:2fa|otp|passcode)\s*(?:code|pin|password|token)?\s*(?:is(?![A-Za-z0-9_])\s*)?(?:[:：=]\s*)?[「【\["'(]?\s*$DIRECT_CODE_GROUP(?![A-Za-z0-9_])"""
+            """(?:请)?(?:使用|输入|填入|請使用|請輸入)\s*([A-Za-z]{1,2}-[0-9]{4,8}|[A-Za-z0-9]{3,4}-[A-Za-z0-9]{3,4}|[0-9]{3,4}[ \t]+[0-9]{3,4}|[0-9]{4,8})\s*(?:以|来|來)?(?:确认|验证|更改|登录|登入|登陆|设置|重设|重置|完成|绑定|激活|解绑|繼續|確認|驗證|登入)"""
         ),
         Regex(
-            """(?i)(?<![A-Za-z0-9_])([A-Za-z]{1,2}-[0-9]{4,8}|[0-9]{3,4}[ \t]+[0-9]{3,4}|[0-9]{4,8})\s*(?:is your|is the)\s*(?:[a-z0-9-]+\s+){0,4}(?:(?:verification|security|login|log[- ]?in|sign[- ]?in|signin|confirmation|authentication|auth|one[- ]?time|onetime|access|identity|temporary|single[- ]?use)\s+(?:code|pin|password|passcode|token)|otp(?:\s+code)?|passcode)(?![A-Za-z0-9_])"""
+            """(?i)(?<![A-Za-z0-9_])(?:verification|verify|security|login|log[- ]?in|sign[- ]?in|signin|confirmation|confirm|authentication|authorization|authorisation|auth|one[- ]?time|onetime|access|account|identity|temporary|temp|single[- ]?use|email|sms|two[- ]?factor|two[- ]?step|2[- ]?step|mfa)\s+(?:code|pin|password|passcode|token|number)\s*(?:is(?![A-Za-z0-9_])\s*)?(?:[:：=]\s*)?[「【\["'(*]?\s*$DIRECT_CODE_GROUP(?![A-Za-z0-9_])"""
         ),
         Regex(
-            """([A-Za-z]{1,2}-[0-9]{4,8}|[0-9]{3,4}[ \t]+[0-9]{3,4}|[0-9]{4,8})\s*(?:是|为|為)(?:您|你)?(?:的)?(?:[^\n。，,.]{0,16}?)(?:验证码|校验码|动态码|安全码|确认码|登录码|注册码|动态密码|一次性密码|验证代码|安全代码|一次性代码|确认代码|登录代码|認證碼|驗證碼|驗證代碼)"""
+            """(?i)(?<![A-Za-z0-9_])(?:2fa|otp|passcode)\s*(?:code|pin|password|token)?\s*(?:is(?![A-Za-z0-9_])\s*)?(?:[:：=]\s*)?[「【\["'(*]?\s*$DIRECT_CODE_GROUP(?![A-Za-z0-9_])"""
+        ),
+        Regex(
+            """(?i)(?<![A-Za-z0-9_])(?:use|enter|input|copy)\s+(?:this\s+|the\s+)?(?:following\s+)?(?:code|pin|passcode)\s+$DIRECT_CODE_GROUP\s+to\s+(?:log\s*in|sign\s*in|verify|confirm|continue|authenticate|complete|reset|access)(?![A-Za-z0-9_])"""
+        ),
+        Regex(
+            """(?i)(?<![A-Za-z0-9_])(?:confirm|verify)\s+(?:your\s+)?(?:payment|transaction|login|sign[- ]?in|identity|account|email|action)[^\n.]{0,60}?(?<![A-Za-z0-9_])(?:using|with)\s+(?:the\s+|this\s+)?(?:code|pin)\s*[:：]?\s*$DIRECT_CODE_GROUP(?![A-Za-z0-9_])"""
+        ),
+        Regex(
+            """(?i)(?:(?<![A-Za-z0-9_])(?:pin\s+kod(?:unuz|u)?|doğrulama\s+kod(?:unuz|u)?|güvenlik\s+kod(?:unuz|u)?|giriş\s+kod(?:unuz|u)?|código\s+de\s+(?:verificación|seguridad|acceso|verificação|segurança)|code\s+de\s+(?:vérification|sécurité|connexion|confirmation)|bestätigungscode|sicherheitscode|verifizierungscode|einmalcode|einmalpasswort)(?![A-Za-z0-9_])|인증\s*번호|인증\s*코드|보안\s*코드|확인\s*코드)[^\n:：]{0,40}[:：]\s*[「【\["'（(*]?\s*$DIRECT_CODE_GROUP(?![A-Za-z0-9_])"""
+        ),
+        Regex(
+            """(?i)(?<![A-Za-z0-9_])([A-Za-z]{1,2}-[0-9]{4,8}|[0-9]{3,4}[ \t]+[0-9]{3,4}|[0-9]{4,8})\s*(?:is your|is the)\s*(?:[a-z0-9-]+\s+){0,4}(?:(?:verification|security|login|log[- ]?in|sign[- ]?in|signin|confirmation|authentication|authorization|authorisation|auth|one[- ]?time|onetime|access|identity|temporary|single[- ]?use)\s+(?:code|pin|password|passcode|token)|otp(?:\s+code)?|passcode)(?![A-Za-z0-9_])"""
+        ),
+        Regex(
+            """([A-Za-z]{1,2}-[0-9]{4,8}|[0-9]{3,4}[ \t]+[0-9]{3,4}|[0-9]{4,8})\s*(?:是|为|為)(?:您|你)?(?:的)?(?:[^\n。，,.]{0,16}?)(?:验证码|校验码|动态码|安全码|确认码|授权码|登录码|注册码|动态密码|一次性密码|验证代码|安全代码|一次性代码|确认代码|授权代码|登录代码|認證碼|驗證碼|驗證代碼|授權碼)"""
         ),
     )
 
     private val reGenericDirectPatterns = listOf(
         Regex("""(?i)(?<![A-Za-z0-9_])(?:code|pin|pass|confirmation)\s*(?:is(?![A-Za-z0-9_])\s*)?(?:[:：=]\s*|\s+is\s+)([0-9]{3,4}[ \t]+[0-9]{3,4}|[0-9]{4,8})(?![A-Za-z0-9_])"""),
         Regex("""(?i)(?<![A-Za-z0-9_])([0-9]{4,8})\s*(?:is your|is the)\s*(?:[a-z0-9-]+\s+){0,3}code(?![A-Za-z0-9_])"""),
-        Regex("""(?:代码|代碼|コード)\s*(?:(?:为|是|為)\s*)?(?:[:：=]\s*)[「【\["'（(]?\s*([0-9]{3,4}[ \t]+[0-9]{3,4}|[0-9]{4,8})(?![A-Za-z0-9_])"""),
+        Regex("""(?:代码|代碼|コード)\s*(?:(?:为|是|為|如下)\s*)?(?:[:：=]\s*)[「【\["'（(*]?\s*([0-9]{3,4}[ \t]+[0-9]{3,4}|[0-9]{4,8})(?![A-Za-z0-9_])"""),
     )
 
     private val reCandidateToken = Regex(
@@ -61,19 +76,68 @@ object OtpExtractor {
     private val reNonOtpUnit = Regex(
         """(?i)^\d+(?:min|mins|minute|minutes|sec|secs|second|seconds|hr|hrs|hour|hours|h|m|s|d|day|days|st|nd|rd|th|px|em|rem|pt|mb|kb|gb|tb|usd|cny|rmb|eur|gbp|jpy|inr|hkd|twd|fa|ds|g|k|w|x)$"""
     )
+    private val reDetachedYearId = Regex("""^[A-Za-z]{2,4}-(?:19[89]\d|20\d{2})$""")
     private val reUrl = Regex("""https?://[^\s<>"]+""")
     private val reHexColor = Regex("""(?i)#[0-9a-f]{3,8}(?![A-Za-z0-9_])""")
     private val reDateLike = Regex("""(?<![0-9])(?:19|20)\d{2}[-/.]\d{1,2}[-/.]\d{1,2}(?![0-9])""")
+    private val reYearRange = Regex("""(?<![0-9])(?:19|20)\d{2}\s*[-–—]\s*(?:19|20)\d{2}(?![0-9])""")
     private val reTimeLike = Regex("""(?<![0-9])\d{1,2}:\d{2}(?::\d{2})?(?![0-9])""")
+    private val reIpv4 = Regex("""(?<![0-9])\d{1,3}(?:\.\d{1,3}){3}(?![0-9])""")
+    private val reIpv6 = Regex("""(?i)(?<![A-Za-z0-9])(?:[0-9a-f]{1,4}:){3,}[0-9a-f:]+(?![A-Za-z0-9])""")
+    private val reMaskedCard = Regex("""(?<![0-9])\d{4,6}\*{4,8}\d{4}(?![0-9])""")
     private val rePhoneCn = Regex("""(?<![0-9])1[3-9]\d{9}(?![0-9])""")
+    private val rePhoneDashed = Regex("""(?:\+?\d{1,3}[-.\s])?(?:\(\d{3}\)\s*\d{3}[-.\s]\d{4}|\d{3}[-.]\d{3}[-.]\d{4})(?![0-9])""")
+    private val rePhoneE164 = Regex("""\+\d{7,15}(?![0-9])""")
     private val reZeroWidth = Regex("""[\u200B\u200C\u200D\u2060\uFEFF\u00AD\u034F]""")
-    private val reWhitespace = Regex("""[ \t\r\f\v]+""")
+    private val reWhitespace = Regex("""[ \t\r\f\u000B]+""")
     private val reMultiNewline = Regex("""\n{2,}""")
     private val reOpacityCss = Regex("""(?i)(?:^|;)\s*opacity\s*:\s*([^;]+)""")
     private val reDisplayCss = Regex("""(?i)(?:^|;)\s*display\s*:\s*none(?:\s|!|;|$)""")
     private val reVisibilityCss = Regex("""(?i)(?:^|;)\s*visibility\s*:\s*hidden(?:\s|!|;|$)""")
+    private val reFontSizeCss = Regex("""(?i)(?:^|;)\s*font-size\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(px|pt|em|rem)(?![A-Za-z0-9_])""")
+    private val reLetterSpaceCss = Regex("""(?i)(?:^|;)\s*letter-spacing\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(px|pt|em|rem)(?![A-Za-z0-9_])""")
+    private val reRawHtmlTag = Regex("""(?i)</?(?:html|head|body|div|p|span|a|table|tbody|tr|td|th|h[1-6]|br|style|script|img|meta)\b[^>]*>""")
     private val reEmailAddr = Regex("""[a-zA-Z0-9._%+-]+@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})""")
     private val reHtmlEntity = Regex("""&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[A-Za-z][A-Za-z0-9]{1,15});""")
+
+    private val reContextHomonyms = listOf(
+        Regex("""(?i)(?:银行)?卡\s*安全(?:代码|码)(?:\s*[（(]\s*(?:CSC|CVV|CVC|CID)\s*[）)])?"""),
+        Regex("""(?i)安全(?:代码|码)\s*[（(]\s*(?:CSC|CVV|CVC|CID)\s*[）)]"""),
+        Regex("""(?i)\b(?:card|credit\s+card|debit\s+card)\s+security\s+(?:code|number)\b"""),
+        Regex("""(?i)\bsecurity\s+code\s*\(\s*(?:CSC|CVV|CVC|CID)\s*\)"""),
+        Regex("""(?i)(?:防钓鱼码|防釣魚碼|anti-?phishing\s+code)"""),
+        Regex("""(?i)(?:备用验证码|備用驗證碼|备份码|備份碼|恢复码|恢復碼|backup\s+(?:verification\s+)?codes?|recovery\s+codes?)"""),
+        Regex("""(?i)\byour\s+code\s+(?:stays|remains|works|runs|compiles|ships|lives|doesn'?t|will\s+continue)\b"""),
+        Regex("""(?i)\b(?:source|remote|vb|malicious|arbitrary)\s+code\b|远程代码执行|代码注入"""),
+    )
+
+    private val reNonOtpLabeledNumbers = listOf(
+        Regex("""(?i)\b(?:case|ticket|request|incident|complaint|support|registered|registration|company|order|invoice|tracking|policy|claim|patent|license|licence|permit|vat|tax|abn|acn|frn)\s*(?:\(\s*)?(?:number|no\.?|id|#)?\s*[:：#=]?\s*[A-Za-z0-9-]{4,16}\)?"""),
+        Regex("""(?:票据编号|工单编号|工单号|案件编号|案件号|订单编号|订单号|运单号|快递单号|注册号|注册编号|备案号|尾号(?:为|是)?)\s*(?:[（(][^）)\n]{1,12}[）)])?\s*[:：#=]?\s*[A-Za-z0-9-]{3,16}"""),
+        Regex("""(?i)\b(?:card\s+(?:ending\s+(?:in\s+)?|number\s+)?|ending\s+in\s+)[0-9]{4,8}\b"""),
+    )
+
+    private val reFooterStartLine = Regex(
+        """(?i)(?:^|\s)(?:copyright\s*(?:©|\(c\))?|©\s*\d{4}|\(c\)\s*\d{4}|版权所有|保留所有权利|all\s+rights\s+reserved|unsubscribe|manage\s+(?:email\s+|subscription\s+)?preferences|email\s+preferences|取消订阅|退订此邮件|why\s+(?:am\s+i|did\s+i)\s+receiv|为什么我会收到这封|you\s+(?:are\s+receiving|received)\s+this\s+(?:email|message)\s+because|您收到此(?:邮件|消息)是因为|我们向您发送这封电子邮件|金融行为监管局|电子货币法规|洗钱条例|法律披露|注册办公地址|registered\s+office|authorized\s+and\s+regulated\s+by)|^-{3,}\s*(?:original\s+message|aws\s+托管通知详情)|^prior\s+message$"""
+    )
+
+    private val reUsStateZip = Regex("""\b(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC),?\s+\d{5}(?:-\d{4})?\b""")
+    private val reCaPostal = Regex("""\b[ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z][ -]?\d[ABCEGHJ-NPRSTV-Z]\d\b""")
+    private val reUkPostal = Regex("""\b[A-Z]{1,2}\d[A-Z\d]?\s+\d[A-Z]{2}\b""")
+    private val reStreetWord = Regex("""(?i)\b(?:street|st\.|avenue|ave\.|parkway|pkwy\.?|boulevard|blvd\.?|road|rd\.|drive|dr\.|lane|ln\.|suite|ste\.?|floor|bahnhofsplatz|straße|strasse|allee|rue)\b""")
+    private val reGeoOrCorpWord = Regex("""(?i)\b(?:usa|united\s+states|canada|germany|deutschland|france|united\s+kingdom|london|toronto|ontario|san\s+francisco|new\s+york|austin|seattle|mountain\s+view|redwood\s+city|beverly\s+hills|spokane|california|gmbh|inc\.|llc|ltd\.|corp\.|pte\.)\b""")
+    private val reEuPostalCity = Regex("""\b\d{5}\s+[A-Za-zÀ-ÖØ-öø-ÿ]+,\s*(?:Germany|Deutschland|France|Italy|Spain|Netherlands|Austria|Switzerland)\b""")
+
+    private val reStatusNoticeCue = Regex("""(?i)(?:已开启|已启用|已关闭|已更改|已完成|验证完成|新登录|成功登录|安全提醒|账户被停用|已过期|即将过期|new\s+login|new\s+sign[- ]?in|has\s+been\s+(?:enabled|changed|updated|verified|activated)|two-step.*enabled|2fa.*enabled|security\s+alert|account\s+on\s+hold|password\s+reset\s+request)""")
+    private val reImperativeCue = Regex("""(?i)(?:请输入|请使用|输入此|输入以下|输入下方|使用此|使用以下|使用下方|验证码\s*[:：]|授权码|安全码\s*[:：]|验证代码\s*[:：]|双重登入代码|enter\s+(?:this|the)\s+(?:[a-z0-9-]+\s+){0,2}(?:code|pin)|use\s+(?:this|the)\s+(?:[a-z0-9-]+\s+){0,2}(?:code|pin)|(?:verification|security|login|sign[- ]?in|one[- ]?time)\s+code\s+below|copy\s+this\s+(?:one[- ]?time\s+)?code|expires?\s+in\s+\d+|valid\s+for\s+\d+|\d+\s*分钟内有效|有效期|pin\s+kod)""")
+    private val rePromoDiscountCue = Regex("""(?i)\b\d{1,2}%\s*off\b|exclusive\s+discount""")
+
+    private val genericBracketActionTags = setOf(
+        "确认", "需要操作", "重要提醒", "安全提醒", "安全动态",
+        "提醒", "通知", "警告", "验证", "系統通知", "重要通知",
+        "action required", "confirmation", "confirmed", "alert",
+        "notice", "warning", "reminder", "important", "security",
+    )
 
     private val relaySubdomains = setOf(
         "mail", "email", "noreply", "no-reply", "notify",
@@ -140,43 +204,53 @@ object OtpExtractor {
 
     private val contextKeywords = listOf(
         // Simplified Chinese
-        "验证码", "校验码", "动态码", "安全码", "确认码", "登录码", "注册码", "一次性密码", "动态密码", "短信码",
-        "验证代码", "安全代码", "确认代码", "登录代码", "注册代码", "动态代码", "一次性代码", "认证码", "认证代码",
+        "验证码", "校验码", "动态码", "安全码", "确认码", "授权码", "登录码", "登陆码", "注册码", "一次性密码", "动态密码", "动态口令", "短信码",
+        "验证代码", "安全代码", "确认代码", "授权代码", "登录代码", "登陆代码", "登入代码", "双重登入代码", "双重登录代码",
+        "临时验证码", "临时登录代码", "临时代码", "注册代码", "动态代码", "一次性代码", "认证码", "认证代码",
         "身份验证码", "双重验证码", "登录验证", "身份验证", "安全验证", "邮箱验证", "手机验证",
         "输入此代码", "输入以下代码", "使用此代码", "使用以下代码", "验证您的", "确认您的",
         // Traditional Chinese
-        "驗證碼", "校驗碼", "動態碼", "安全碼", "確認碼", "登入碼", "註冊碼", "一次性密碼", "動態密碼",
-        "驗證代碼", "安全代碼", "確認代碼", "一次性代碼", "認證碼", "身份驗證", "雙重驗證", "驗證您的",
+        "驗證碼", "校驗碼", "動態碼", "安全碼", "確認碼", "授權碼", "登入碼", "註冊碼", "一次性密碼", "動態密碼",
+        "驗證代碼", "安全代碼", "確認代碼", "授權代碼", "登入代碼", "雙重登入代碼", "一次性代碼", "認證碼", "身份驗證", "雙重驗證", "驗證您的",
         // Japanese
         "確認用コード", "確認コード", "認証コード", "セキュリティコード", "ワンタイムパスコード", "ワンタイムコード",
+        // Korean
+        "인증번호", "인증 번호", "인증코드", "인증 코드", "보안코드", "보안 코드",
+        // Turkish / European
+        "pin kodunuz", "pin kodu", "doğrulama kodu", "güvenlik kodu", "código de verificación", "code de vérification", "bestätigungscode", "sicherheitscode",
         // English
         "verification", "verify", "security code", "security pin", "passcode",
         "one-time code", "one-time password", "one-time passcode", "one-time pin", "one-time token",
         "onetime code", "onetime password", "onetime passcode", "onetime pin",
         "otp", "2fa", "two-factor", "two-step verification", "2-step verification",
         "login code", "log-in code", "log in code", "sign-in code", "sign in code", "signin code",
-        "confirmation code", "authentication code", "auth code", "access code", "temporary code", "single-use code",
+        "confirmation code", "authentication code", "authorization code", "authorisation code", "auth code", "access code", "temporary code", "single-use code",
         "confirm your", "verify your", "your code", "enter this code", "enter the code", "use code", "use this code",
         "complete your sign", "to sign in",
     )
 
     private val strongOtpKeywords = listOf(
         // Simplified Chinese
-        "验证码", "校验码", "动态码", "安全码", "确认码", "登录码", "注册码", "一次性密码", "动态密码", "短信码",
-        "验证代码", "安全代码", "确认代码", "登录代码", "注册代码", "动态代码", "一次性代码", "认证码", "认证代码",
+        "验证码", "校验码", "动态码", "安全码", "确认码", "授权码", "登录码", "登陆码", "注册码", "一次性密码", "动态密码", "动态口令", "短信码",
+        "验证代码", "安全代码", "确认代码", "授权代码", "登录代码", "登陆代码", "登入代码", "双重登入代码", "双重登录代码",
+        "临时验证码", "临时登录代码", "临时代码", "注册代码", "动态代码", "一次性代码", "认证码", "认证代码",
         "身份验证码", "双重验证码", "身份认证", "身份验证", "二次验证", "登录验证", "安全验证", "邮箱验证", "手机验证",
         // Traditional Chinese
-        "驗證碼", "校驗碼", "動態碼", "安全碼", "確認碼", "登入碼", "註冊碼", "一次性密碼", "動態密碼",
-        "驗證代碼", "安全代碼", "確認代碼", "一次性代碼", "認證碼", "身份驗證", "雙重驗證",
+        "驗證碼", "校驗碼", "動態碼", "安全碼", "確認碼", "授權碼", "登入碼", "註冊碼", "一次性密碼", "動態密碼",
+        "驗證代碼", "安全代碼", "確認代碼", "授權代碼", "登入代碼", "雙重登入代碼", "一次性代碼", "認證碼", "身份驗證", "雙重驗證",
         // Japanese
         "確認用コード", "確認コード", "認証コード", "セキュリティコード", "ワンタイムパスコード", "ワンタイムコード",
+        // Korean
+        "인증번호", "인증 번호", "인증코드", "인증 코드", "보안코드", "보안 코드",
+        // Turkish / European
+        "pin kodunuz", "pin kodu", "doğrulama kodu", "güvenlik kodu", "código de verificación", "code de vérification", "bestätigungscode", "sicherheitscode",
         // English
         "verification code", "verify your", "security code", "security pin", "passcode",
         "one-time code", "one-time password", "one-time passcode", "one-time pin", "one-time token",
         "onetime code", "onetime password", "onetime passcode", "onetime pin",
         "2fa", "two-factor", "two-step verification", "2-step verification",
         "login code", "log-in code", "log in code", "sign-in code", "sign in code", "signin code",
-        "confirmation code", "authentication code", "auth code", "access code", "temporary code", "single-use code",
+        "confirmation code", "authentication code", "authorization code", "authorisation code", "auth code", "access code", "temporary code", "single-use code",
         "confirm your email", "confirm your identity", "otp",
     )
 
@@ -260,7 +334,7 @@ object OtpExtractor {
         val issuer = extractIssuer(sender, plain)
         val parsedTtl = extractTtlSeconds(plain)
 
-        val direct = matchDirect(plain)
+        val direct = matchDirect(plain, isEmail = false)
         if (direct != null) {
             val (code, strong) = direct
             val eligible = isOutboundEligible(plain, plain, code, strong) && validateClientCode(code)
@@ -273,10 +347,11 @@ object OtpExtractor {
             )
         }
 
-        if (!hasOtpContext(plain)) {
+        val purifiedSms = purifyContextText(plain)
+        if (!hasOtpContext(purifiedSms)) {
             return OtpExtractResult(found = false, outboundEligible = false)
         }
-        val candidate = scoreBestCandidate(plain)
+        val candidate = scoreBestCandidate(plain, isEmail = false, prominentTokens = emptySet())
         if (candidate.isNotEmpty()) {
             val eligible = isOutboundEligible(plain, plain, candidate, strongDirectMatch = false) &&
                 validateClientCode(candidate)
@@ -292,19 +367,35 @@ object OtpExtractor {
         return OtpExtractResult(found = false, outboundEligible = false)
     }
 
-    /**
-     * Converts HTML email markup to clean readable plain text without external HTML parser deps:
-     * - Drops `<style>`, `<script>`, `<head>`, `<noscript>`, `<template>`, `<title>`, `<svg>` subtrees.
-     * - Drops genuinely hidden inline elements (`display:none`, `visibility:hidden`, exact zero `opacity`,
-     *   `hidden`, `aria-hidden="true"`) while handling HTML5 void tags (`<img>`, `<input>`, `<br>`) cleanly
-     *   so tracking pixels never swallow subsequent visible content.
-     * - Decodes HTML entities, strips zero-width layout characters, preserves block/cell boundaries,
-     *   and collapses 4..8 stacked single-digit lines (`4\n8\n2\n9\n1\n0` -> `4 8 2 9 1 0`).
-     */
-    fun cleanHtml(raw: String): String {
-        if (raw.isEmpty()) return ""
+    private fun looksLikeRawHtml(s: String): Boolean {
+        if (!s.contains('<') || !s.contains('>')) return false
+        return reRawHtmlTag.findAll(s).take(2).count() >= 2
+    }
+
+    private fun isProminentHtmlTag(tag: String, attrs: Map<String, String>): Boolean {
+        if (tag == "code" || tag == "pre" || tag == "h1" || tag == "h2" || tag == "h3") return true
+        val style = attrs["style"] ?: return false
+        reFontSizeCss.find(style)?.let { m ->
+            val v = m.groupValues[1].toDoubleOrNull()
+            val u = m.groupValues[2].lowercase()
+            if (v != null && ((u == "px" && v >= 20.0) || (u == "pt" && v >= 15.0) || ((u == "em" || u == "rem") && v >= 1.25))) {
+                return true
+            }
+        }
+        reLetterSpaceCss.find(style)?.let { m ->
+            val v = m.groupValues[1].toDoubleOrNull()
+            if (v != null && v >= 1.5) return true
+        }
+        return false
+    }
+
+    fun cleanHtml(raw: String): String = cleanHtmlWithProminentTokens(raw).first
+
+    private fun cleanHtmlWithProminentTokens(raw: String): Pair<String, Set<String>> {
+        if (raw.isEmpty()) return "" to emptySet()
 
         val out = StringBuilder(minOf(raw.length, 16 * 1024))
+        val prominent = HashSet<String>()
         val len = raw.length
 
         fun writeSpaceIfNeeded() {
@@ -322,8 +413,19 @@ object OtpExtractor {
             }
         }
 
-        // Stack of open non-void tags: (tagName, isHiddenOrSkippedSubtree)
-        val openStack = ArrayList<Pair<String, Boolean>>(16)
+        fun recordProminent(chunk: String) {
+            val c = reWhitespace.replace(cleanInvisibleChars(chunk), " ").trim()
+            if (c.length !in 4..20 || c.contains('\n')) return
+            val m = reCandidateToken.find(c) ?: return
+            val g = m.groups[1] ?: return
+            if (g.range.first == 0 && g.range.last + 1 == c.length) {
+                val norm = normalizeExtractedCode(c).lowercase()
+                if (norm.isNotEmpty()) prominent.add(norm)
+            }
+        }
+
+        // Stack of open non-void tags: (tagName, isHiddenOrSkippedSubtree, prominentStartPos or -1)
+        val openStack = ArrayList<Triple<String, Boolean, Int>>(16)
         var hiddenDepth = 0
         var i = 0
 
@@ -342,14 +444,12 @@ object OtpExtractor {
                 if (decoded.isNotBlank()) out.append(decoded)
             }
 
-            // HTML comment <!-- ... -->
             if (raw.startsWith("<!--", lt)) {
                 val endComment = raw.indexOf("-->", lt + 4)
                 i = if (endComment < 0) len else endComment + 3
                 continue
             }
 
-            // CDATA <![CDATA[ ... ]]>
             if (raw.startsWith("<![CDATA[", lt)) {
                 val endCdata = raw.indexOf("]]>", lt + 9)
                 if (hiddenDepth == 0) {
@@ -361,7 +461,6 @@ object OtpExtractor {
                 continue
             }
 
-            // Doctype or processing instruction <! ... > / <? ... >
             if (lt + 1 < len && (raw[lt + 1] == '!' || raw[lt + 1] == '?')) {
                 val gt = raw.indexOf('>', lt + 2)
                 i = if (gt < 0) len else gt + 1
@@ -370,7 +469,6 @@ object OtpExtractor {
 
             val parsedTag = parseHtmlTag(raw, lt)
             if (parsedTag == null) {
-                // Lone '<' in text (e.g. "a < b")
                 if (hiddenDepth == 0) out.append('<')
                 i = lt + 1
                 continue
@@ -389,8 +487,12 @@ object OtpExtractor {
                 }
                 if (matchIdx >= 0) {
                     while (openStack.size > matchIdx) {
-                        val (_, wasHidden) = openStack.removeAt(openStack.lastIndex)
-                        if (wasHidden) hiddenDepth = (hiddenDepth - 1).coerceAtLeast(0)
+                        val (_, wasHidden, promStart) = openStack.removeAt(openStack.lastIndex)
+                        if (wasHidden) {
+                            hiddenDepth = (hiddenDepth - 1).coerceAtLeast(0)
+                        } else if (hiddenDepth == 0 && promStart >= 0 && out.length > promStart && out.length - promStart <= 32) {
+                            recordProminent(out.substring(promStart))
+                        }
                     }
                 }
                 if (hiddenDepth == 0) {
@@ -403,8 +505,6 @@ object OtpExtractor {
                 continue
             }
 
-            // Raw-text skip tags (<style>, <script>): scan directly for matching close tag
-            // so CSS/JS containing '<' or '>' cannot desync the tag walker.
             if (tag in htmlRawTextSkipTags) {
                 if (!parsedTag.selfClosing) {
                     i = skipRawTextElement(raw, i, tag)
@@ -423,8 +523,14 @@ object OtpExtractor {
                 }
             }
 
+            val promStart = if (hiddenDepth == 0 && !isHiddenElement && isProminentHtmlTag(tag, parsedTag.attrs)) {
+                out.length
+            } else {
+                -1
+            }
+
             if (!isVoidOrSelfClosing) {
-                openStack.add(tag to isHiddenElement)
+                openStack.add(Triple(tag, isHiddenElement, promStart))
                 if (isHiddenElement) {
                     hiddenDepth++
                 }
@@ -438,16 +544,9 @@ object OtpExtractor {
         s = s.split('\n').joinToString("\n") { it.trim() }
         s = reMultiNewline.replace(s, "\n")
         s = collapseSingleDigitLines(s)
-        return s.trim()
+        return s.trim() to prominent
     }
 
-    /**
-     * 1:1 Kotlin port of `server/internal/otp/extract.go` for Email OTP extraction:
-     * - Falls back from plain text to `cleanHtml(htmlBody)` when plain text yields no OTP.
-     * - Evaluates hard non-OTP disqualifiers across ALL representations (subject + plain + cleaned HTML).
-     * - Sets `autoMarkEligible = true` ONLY on unambiguous strong OTP match (or strong OTP keyword
-     *   within 160 UTF-8 bytes of the extracted code) with zero non-OTP disqualifiers.
-     */
     fun extractEmail(
         sender: String,
         senderName: String = "",
@@ -455,9 +554,21 @@ object OtpExtractor {
         textBody: String = "",
         htmlBody: String = "",
     ): EmailOtpExtractResult {
-        val plain = cleanInvisibleChars(textBody).trim()
+        var plain = cleanInvisibleChars(textBody).trim()
         val cleanSubject = cleanInvisibleChars(subject).trim()
-        val cleanedHtml = if (htmlBody.isNotBlank()) cleanHtml(htmlBody) else ""
+        val prominentTokens = HashSet<String>()
+        if (looksLikeRawHtml(plain)) {
+            val (cleaned, prom) = cleanHtmlWithProminentTokens(plain)
+            plain = cleaned
+            prominentTokens.addAll(prom)
+        }
+        val cleanedHtml = if (htmlBody.isNotBlank()) {
+            val (cleaned, prom) = cleanHtmlWithProminentTokens(htmlBody)
+            prominentTokens.addAll(prom)
+            cleaned
+        } else {
+            ""
+        }
         val allRepresentations = listOf(cleanSubject, plain, cleanedHtml)
             .filter { it.isNotEmpty() }
             .joinToString("\n")
@@ -468,6 +579,7 @@ object OtpExtractor {
             subject = cleanSubject,
             body = plain,
             allRepresentations = allRepresentations,
+            prominentTokens = prominentTokens,
         )
         if (fromPlain.found) return fromPlain
 
@@ -478,6 +590,7 @@ object OtpExtractor {
                 subject = cleanSubject,
                 body = cleanedHtml,
                 allRepresentations = allRepresentations,
+                prominentTokens = prominentTokens,
             )
             if (fromHtml.found) return fromHtml
         }
@@ -490,9 +603,11 @@ object OtpExtractor {
         subject: String,
         body: String,
         allRepresentations: String,
+        prominentTokens: Set<String>,
     ): EmailOtpExtractResult {
         val combined = listOf(subject, body).filter { it.isNotEmpty() }.joinToString("\n").trim()
         if (combined.isEmpty()) return EmailOtpExtractResult(found = false)
+        val hasDisqualifier = hasHardNonOtpDisqualifier(allRepresentations)
 
         fun resolveTtl(): Int? {
             return extractTtlSeconds(combined)
@@ -501,23 +616,23 @@ object OtpExtractor {
 
         // 1. Check subject first if it contains a clear direct match.
         if (subject.isNotEmpty()) {
-            matchDirect(subject)?.let { (code, strong) ->
-                if (validateClientCode(code)) {
+            matchDirect(subject, isEmail = true)?.let { (code, strong) ->
+                if ((strong || !hasDisqualifier) && validateClientCode(code)) {
                     return EmailOtpExtractResult(
                         found = true,
                         code = code,
                         issuer = extractEmailIssuer(sender, senderName, combined, code),
                         snippet = makeSnippet(subject, body),
                         ttlSeconds = resolveTtl(),
-                        autoMarkEligible = isAutoMarkEligible(allRepresentations, subject, code, strong),
+                        autoMarkEligible = isAutoMarkEligible(allRepresentations, combined, code, strong),
                     )
                 }
             }
         }
 
         // 2. Check combined text with direct keyword-anchored patterns.
-        matchDirect(combined)?.let { (code, strong) ->
-            if (validateClientCode(code)) {
+        matchDirect(combined, isEmail = true)?.let { (code, strong) ->
+            if ((strong || !hasDisqualifier) && validateClientCode(code)) {
                 return EmailOtpExtractResult(
                     found = true,
                     code = code,
@@ -529,9 +644,12 @@ object OtpExtractor {
             }
         }
 
-        // 3. Fallback: context-scored candidate search (requires OTP context cues).
-        if (!hasOtpContext(combined)) return EmailOtpExtractResult(found = false)
-        val candidate = scoreBestCandidate(combined)
+        // 3. Fallback: context-scored candidate search (requires genuine OTP context cues and no promo/order disqualifier).
+        if (hasDisqualifier) return EmailOtpExtractResult(found = false)
+        val fallbackZone = stripFooterForFallback(combined, isEmail = true)
+        val purifiedZone = purifyContextText(fallbackZone)
+        if (!hasOtpContext(purifiedZone)) return EmailOtpExtractResult(found = false)
+        val candidate = scoreBestCandidate(fallbackZone, isEmail = true, prominentTokens = prominentTokens)
         if (candidate.isNotEmpty() && validateClientCode(candidate)) {
             return EmailOtpExtractResult(
                 found = true,
@@ -539,7 +657,7 @@ object OtpExtractor {
                 issuer = extractEmailIssuer(sender, senderName, combined, candidate),
                 snippet = makeSnippet(subject, body),
                 ttlSeconds = resolveTtl(),
-                autoMarkEligible = isAutoMarkEligible(allRepresentations, combined, candidate, strongDirectMatch = false),
+                autoMarkEligible = isAutoMarkEligible(allRepresentations, fallbackZone, candidate, strongDirectMatch = false),
             )
         }
         return EmailOtpExtractResult(found = false)
@@ -557,7 +675,8 @@ object OtpExtractor {
         if (strongDirectMatch) {
             return true
         }
-        return hasStrongOtpKeywordNearCode(matchedText, code, maxByteDist = 160)
+        val cleanScope = purifyContextText(stripFooterForFallback(matchedText, isEmail = true))
+        return hasStrongOtpKeywordNearCode(cleanScope, code, maxByteDist = 160)
     }
 
     private fun extractEmailIssuer(
@@ -569,12 +688,12 @@ object OtpExtractor {
         val cleanName = senderName.trim().trim('"', '\'', '<', '>').trim()
 
         // 1. Bracketed brand tag in subject/body (e.g. 【Cloudflare】 or [GitHub]),
-        // guarded so bracketed OTP codes never leak as issuer.
+        // guarded so bracketed OTP codes and generic action tags ([需要操作]/[确认]) never override brand.
         reSmsBracketCn.find(combined)?.groupValues?.getOrNull(1)?.trim()
-            ?.takeIf { it.isNotEmpty() && isSafeBrandIssuer(it, extractedCode) }
+            ?.takeIf { it.isNotEmpty() && !isGenericBracketActionTag(it) && isSafeBrandIssuer(it, extractedCode) }
             ?.let { return it }
         reSmsBracketENMatch(combined)
-            ?.takeIf { it.isNotEmpty() && isSafeBrandIssuer(it, extractedCode) }
+            ?.takeIf { it.isNotEmpty() && !isGenericBracketActionTag(it) && isSafeBrandIssuer(it, extractedCode) }
             ?.let { return it }
 
         // 2. Clean email display name.
@@ -592,6 +711,9 @@ object OtpExtractor {
 
         return sender.trim().takeIf { !containsCodeLeak(it, extractedCode) }.orEmpty()
     }
+
+    private fun isGenericBracketActionTag(tag: String): Boolean =
+        genericBracketActionTags.contains(tag.trim().lowercase())
 
     private fun reSmsBracketENMatch(text: String): String? =
         reSmsBracketEn.find(text)?.groupValues?.getOrNull(1)?.trim()
@@ -1046,20 +1168,50 @@ object OtpExtractor {
         return trimmed
     }
 
-    private fun matchDirect(text: String): Pair<String, Boolean>? {
+    private fun hasCleanTokenBoundaries(text: String, start: Int, end: Int): Boolean {
+        if (start < 0 || end > text.length || start >= end) return false
+        if (start > 0) {
+            when (val prev = text[start - 1]) {
+                '$', '#', '+', '¥', '￥', '€', '£', '/' -> return false
+                '-', '_', '.' -> {
+                    if (start >= 2 && isAsciiWordChar(text[start - 2])) {
+                        return false
+                    }
+                }
+            }
+        }
+        if (end < text.length) {
+            val next = text[end]
+            if ((next == '-' || next == '/' || next == '_') && end + 1 < text.length && isAsciiWordChar(text[end + 1])) {
+                return false
+            }
+            if (next == '.' && end + 1 < text.length && text[end + 1] in '0'..'9') {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun matchDirect(text: String, isEmail: Boolean): Pair<String, Boolean>? {
         val sanitized = stripNoiseForExtraction(text)
         for (re in reStrongDirectPatterns) {
             for (m in re.findAll(sanitized)) {
-                val token = m.groupValues.getOrNull(1).orEmpty()
-                if (isPlausibleOtp(token, sanitized, strongAnchor = true)) {
+                val g = m.groups[1] ?: continue
+                if (!hasCleanTokenBoundaries(sanitized, g.range.first, g.range.last + 1)) continue
+                val token = g.value
+                if (isPlausibleOtp(token, sanitized, strongAnchor = true, standaloneOrProminent = false)) {
                     return normalizeExtractedCode(token) to true
                 }
             }
         }
+        val genericText = stripNonOtpLabeledNumbers(purifyContextText(stripFooterForFallback(sanitized, isEmail)))
         for (re in reGenericDirectPatterns) {
-            for (m in re.findAll(sanitized)) {
-                val token = m.groupValues.getOrNull(1).orEmpty()
-                if (isPlausibleOtp(token, sanitized, strongAnchor = false)) {
+            for (m in re.findAll(genericText)) {
+                val g = m.groups[1] ?: continue
+                if (!hasCleanTokenBoundaries(genericText, g.range.first, g.range.last + 1)) continue
+                if (isPostalAddressLine(lineSpanAt(genericText, g.range.first, g.range.last + 1))) continue
+                val token = g.value
+                if (isPlausibleOtp(token, genericText, strongAnchor = false, standaloneOrProminent = false)) {
                     return normalizeExtractedCode(token) to false
                 }
             }
@@ -1079,21 +1231,83 @@ object OtpExtractor {
         if (strongDirectMatch) {
             return true
         }
-        val nearStrong = hasStrongOtpKeywordNearCode(matchedText, code, maxByteDist = 160)
+        val purified = purifyContextText(matchedText)
+        val nearStrong = hasStrongOtpKeywordNearCode(purified, code, maxByteDist = 160)
         if (!nearStrong) {
             return false
         }
         // If message has soft financial-notice cues (e.g. debit/balance receipt) without a direct strong match,
         // require the strong OTP keyword to be closely anchored (<= 90 bytes) to avoid mistaking card tail digits for OTP.
         if (hasSoftFinancialNoticeCue(allRepresentations)) {
-            return hasStrongOtpKeywordNearCode(matchedText, code, maxByteDist = 90)
+            return hasStrongOtpKeywordNearCode(purified, code, maxByteDist = 90)
         }
         return true
     }
 
     private fun hasHardNonOtpDisqualifier(text: String): Boolean {
         val lower = text.lowercase()
-        return hardNonOtpDisqualifiers.any { kw -> containsKeyword(lower, kw) }
+        if (hardNonOtpDisqualifiers.any { kw -> containsKeyword(lower, kw) }) {
+            return true
+        }
+        return rePromoDiscountCue.containsMatchIn(text)
+    }
+
+    private fun purifyContextText(text: String): String {
+        var s = text
+        for (re in reContextHomonyms) {
+            s = re.replace(s) { m -> " ".repeat(m.value.length) }
+        }
+        return s
+    }
+
+    private fun stripNonOtpLabeledNumbers(text: String): String {
+        var s = text
+        for (re in reNonOtpLabeledNumbers) {
+            s = re.replace(s) { m -> " ".repeat(m.value.length) }
+        }
+        return s
+    }
+
+    private fun stripFooterForFallback(text: String, isEmail: Boolean): String {
+        if (!isEmail || !text.contains('\n')) return text
+        val lines = text.split('\n')
+        var cut = lines.size
+        for (idx in lines.indices) {
+            val trimmed = lines[idx].trim()
+            if (trimmed.isEmpty()) continue
+            if (reFooterStartLine.containsMatchIn(trimmed)) {
+                cut = idx
+                break
+            }
+        }
+        return if (cut == lines.size) text else lines.subList(0, cut).joinToString("\n")
+    }
+
+    private fun isPostalAddressLine(line: String): Boolean {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return false
+        if (reUsStateZip.containsMatchIn(trimmed) || reCaPostal.containsMatchIn(trimmed) ||
+            reUkPostal.containsMatchIn(trimmed) || reEuPostalCity.containsMatchIn(trimmed)
+        ) {
+            return true
+        }
+        if (reStreetWord.containsMatchIn(trimmed) &&
+            (reGeoOrCorpWord.containsMatchIn(trimmed) || trimmed.contains('•') || trimmed.contains(','))
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private fun lineSpanAt(text: String, start: Int, end: Int): String {
+        val lo = text.lastIndexOf('\n', (start - 1).coerceAtLeast(0)).let { if (it < 0 || start == 0) 0 else it + 1 }
+        val hi = text.indexOf('\n', end).let { if (it < 0) text.length else it }
+        return text.substring(lo, hi)
+    }
+
+    private fun isStatusNotificationWithoutPrompt(text: String): Boolean {
+        if (!reStatusNoticeCue.containsMatchIn(text)) return false
+        return !reImperativeCue.containsMatchIn(text)
     }
 
     private fun hasSoftFinancialNoticeCue(text: String): Boolean {
@@ -1113,24 +1327,24 @@ object OtpExtractor {
         val lowerCode = code.lowercase()
         val byteOffsets = utf8ByteOffsets(lower)
 
-        val codeBytePositions = mutableListOf<Int>()
+        val codePositions = mutableListOf<Pair<Int, Int>>() // (charIdx, byteIdx)
         var searchIdx = 0
         while (true) {
             val pos = lower.indexOf(lowerCode, searchIdx)
             if (pos < 0) break
-            codeBytePositions.add(byteOffsets[pos])
+            codePositions.add(pos to byteOffsets[pos])
             searchIdx = pos + lowerCode.length
         }
-        if (codeBytePositions.isEmpty()) {
+        if (codePositions.isEmpty()) {
             val sanitizedBytes = utf8ByteOffsets(sanitized)
             for (m in reCandidateToken.findAll(sanitized)) {
                 val g = m.groups[1] ?: continue
                 if (normalizeExtractedCode(g.value).equals(code, ignoreCase = true)) {
-                    codeBytePositions.add(sanitizedBytes[g.range.first])
+                    codePositions.add(g.range.first to sanitizedBytes[g.range.first])
                 }
             }
         }
-        if (codeBytePositions.isEmpty()) return false
+        if (codePositions.isEmpty()) return false
 
         for (kw in strongOtpKeywords) {
             var idx = 0
@@ -1142,8 +1356,16 @@ object OtpExtractor {
                     continue
                 }
                 val kwBytePos = byteOffsets[pos]
-                for (cp in codeBytePositions) {
-                    val dist = kotlin.math.abs(cp - kwBytePos)
+                for ((codeCharPos, codeBytePos) in codePositions) {
+                    val dist = if (kwBytePos > codeBytePos) {
+                        val d = kwBytePos - codeBytePos
+                        if (d > 80 || countNewlines(lower, codeCharPos, pos) > 1) {
+                            continue
+                        }
+                        d
+                    } else {
+                        codeBytePos - kwBytePos
+                    }
                     if (dist <= maxByteDist) return true
                 }
                 idx = pos + kw.length
@@ -1152,12 +1374,15 @@ object OtpExtractor {
         return false
     }
 
-    private fun scoreBestCandidate(text: String): String {
-        val sanitized = stripNoiseForExtraction(text)
-        val lower = sanitized.lowercase()
+    private fun scoreBestCandidate(text: String, isEmail: Boolean, prominentTokens: Set<String>): String {
+        val cleaned = stripNonOtpLabeledNumbers(stripNoiseForExtraction(text))
+        val purified = purifyContextText(cleaned)
+        if (isEmail && isStatusNotificationWithoutPrompt(purified)) return ""
+
+        val lower = purified.lowercase()
         val byteOffsets = utf8ByteOffsets(lower)
 
-        val kwBytePositions = mutableListOf<Int>()
+        val kwPositions = mutableListOf<Pair<Int, Int>>() // (charIdx, byteIdx)
         for (kw in contextKeywords) {
             var idx = 0
             while (true) {
@@ -1167,46 +1392,50 @@ object OtpExtractor {
                     idx = pos + 1
                     continue
                 }
-                kwBytePositions.add(byteOffsets[pos])
+                kwPositions.add(pos to byteOffsets[pos])
                 idx = pos + kw.length
             }
         }
-        if (kwBytePositions.isEmpty()) return ""
+        if (kwPositions.isEmpty()) return ""
 
-        val sanitizedBytes = utf8ByteOffsets(sanitized)
+        val requireIsolation = isEmail && (cleaned.contains('\n') || cleaned.length > 180)
+        val cleanedBytes = utf8ByteOffsets(cleaned)
         var bestCode = ""
         var bestScore = -1000
 
-        for (m in reCandidateToken.findAll(sanitized)) {
+        for (m in reCandidateToken.findAll(cleaned)) {
             val group = m.groups[1] ?: continue
-            val rawToken = group.value
-            if (!isPlausibleOtp(rawToken, sanitized, strongAnchor = false)) continue
-
             val startChar = group.range.first
-            if (startChar > 0) {
-                val prev = sanitized[startChar - 1]
-                if (prev == '$' || prev == '#' || prev == '+' || prev == '/' || prev == '.' ||
-                    prev == '¥' || prev == '￥' || prev == '€'
-                ) {
-                    continue
-                }
-            }
-            if (startChar >= 2) {
-                val prev2 = sanitized.substring(maxOf(0, startChar - 2), startChar)
-                if (prev2.contains('¥') || prev2.contains('￥') || prev2.contains('€')) {
-                    continue
-                }
-            }
+            val endChar = group.range.last + 1
+            if (!hasCleanTokenBoundaries(cleaned, startChar, endChar)) continue
+            if (isPostalAddressLine(lineSpanAt(cleaned, startChar, endChar))) continue
 
-            val tokenByteStart = sanitizedBytes[startChar]
+            val rawToken = group.value
+            val token = normalizeExtractedCode(rawToken)
+            val standalone = isStandaloneOnLine(cleaned, startChar, endChar)
+            val prominent = prominentTokens.contains(token.lowercase())
+            val isolated = standalone || prominent
+
+            if (requireIsolation && !isolated) continue
+            if (!isPlausibleOtp(rawToken, cleaned, strongAnchor = false, standaloneOrProminent = isolated)) continue
+
+            val tokenByteStart = cleanedBytes[startChar]
+            val tokenByteEnd = cleanedBytes[endChar]
             var minDist = 1 shl 20
-            for (kp in kwBytePositions) {
-                val d = kotlin.math.abs(tokenByteStart - kp)
+            for ((kpChar, kpByte) in kwPositions) {
+                if (kpByte > tokenByteEnd) {
+                    val d = kpByte - tokenByteEnd
+                    if (isEmail && (d > 80 || countNewlines(purified, endChar, kpChar) > 1)) {
+                        continue
+                    }
+                    if (d < minDist) minDist = d
+                    continue
+                }
+                val d = (tokenByteStart - kpByte).coerceAtLeast(0)
                 if (d < minDist) minDist = d
             }
             if (minDist > 600) continue
 
-            val token = normalizeExtractedCode(rawToken)
             var score = 100 - minDist / 8
             val digitsOnly = token.all { it in '0'..'9' }
             score += when {
@@ -1216,8 +1445,11 @@ object OtpExtractor {
                 token.contains('-') -> 28
                 else -> 18
             }
-            if (isStandaloneOnLine(sanitized, startChar, group.range.last + 1)) {
-                score += 18
+            if (standalone) {
+                score += 22
+            }
+            if (prominent) {
+                score += 35
             }
             if (isLikelyYear(token)) {
                 score -= 80
@@ -1236,15 +1468,27 @@ object OtpExtractor {
         s = reUrl.replace(s, " ")
         s = reHexColor.replace(s, " ")
         s = reDateLike.replace(s, " ")
+        s = reYearRange.replace(s, " ")
         s = reTimeLike.replace(s, " ")
+        s = reIpv6.replace(s, " ")
+        s = reIpv4.replace(s, " ")
+        s = reMaskedCard.replace(s, " ")
         s = rePhoneCn.replace(s, " ")
+        s = rePhoneDashed.replace(s, " ")
+        s = rePhoneE164.replace(s, " ")
         return s
     }
 
-    private fun isPlausibleOtp(rawToken: String, context: String, strongAnchor: Boolean): Boolean {
+    private fun isPlausibleOtp(
+        rawToken: String,
+        context: String,
+        strongAnchor: Boolean,
+        standaloneOrProminent: Boolean,
+    ): Boolean {
         val token = normalizeExtractedCode(rawToken)
         if (token.length !in 4..12) return false
         if (reNonOtpUnit.matches(token)) return false
+        if (!strongAnchor && reDetachedYearId.matches(token)) return false
         if (isLikelyYear(token) &&
             !context.lowercase().contains("code is $token") &&
             !context.lowercase().contains("code is: $token") &&
@@ -1269,6 +1513,8 @@ object OtpExtractor {
             if (token.length !in 5..8) return false
             if (strongAnchor) {
                 if (digits < 2 && lowers > 0) return false
+            } else if (standaloneOrProminent && token.length == 6 && lowers == 0 && uppers >= 1 && digits >= 1) {
+                return true
             } else {
                 if (lowers > 0 || digits < 2 || uppers < 1 || token.length < 6) return false
             }
@@ -1306,6 +1552,16 @@ object OtpExtractor {
             j++
         }
         return leftOk && rightOk
+    }
+
+    private fun countNewlines(text: String, start: Int, end: Int): Int {
+        val lo = start.coerceIn(0, text.length)
+        val hi = end.coerceIn(lo, text.length)
+        var count = 0
+        for (i in lo until hi) {
+            if (text[i] == '\n') count++
+        }
+        return count
     }
 
     private fun isLikelyYear(token: String): Boolean {
