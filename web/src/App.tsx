@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
-  Bell,
   Check,
   ChevronDown,
   Copy,
@@ -55,6 +54,17 @@ import {
   nextNotifyModeByKey,
 } from './components/notifyPrefsUtils';
 import { ProviderLogo } from './components/ProviderLogos';
+import {
+  RUNTIME_MODE_OPTIONS,
+  getRuntimeModeIndex,
+  getRuntimeModeOption,
+  isDesktopRuntimeDirty,
+  isLoopbackListenAddr,
+  isServerSettingsDirty,
+  nextRuntimeModeByKey,
+  toggleLanListenAddr,
+  type RuntimeMode,
+} from './components/settingsUtils';
 import { WindowControls } from './components/WindowControls';
 import type {
   AccountStatus,
@@ -228,9 +238,20 @@ export function App() {
     notifyHideCodeInNative: true,
   });
   const [lastTimedDurationSec, setLastTimedDurationSec] = useState<number>(NOTIFY_DURATION_DEFAULT_SEC);
-  const [notifySaveBusy, setNotifySaveBusy] = useState(false);
   const [notifyTestBusy, setNotifyTestBusy] = useState(false);
+  const [runtimeSaveBusy, setRuntimeSaveBusy] = useState(false);
+  const [serverSaveBusy, setServerSaveBusy] = useState(false);
+  const [autosaveBadge, setAutosaveBadge] = useState<{ visible: boolean; text: string }>({
+    visible: false,
+    text: '已自动保存',
+  });
   const notifyModeBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const runtimeModeBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const bootstrapRef = useRef<DesktopBootstrap | null>(bootstrap);
+  bootstrapRef.current = bootstrap;
+  const autosaveTimerRef = useRef<number | null>(null);
+  const instantSaveSeqRef = useRef<number>(0);
+  const durationCommitTimerRef = useRef<number | null>(null);
   const [lanScanBusy, setLanScanBusy] = useState(false);
   const [lanScanStatus, setLanScanStatus] = useState('');
   const [lanScanItems, setLanScanItems] = useState<DiscoveredLANServer[]>([]);
@@ -306,6 +327,28 @@ export function App() {
         noticeTimerRef.current = null;
       }, 3500);
     }
+  }, []);
+
+  const flashAutosave = useCallback((text = '已自动保存') => {
+    setAutosaveBadge({ visible: true, text });
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+    }
+    autosaveTimerRef.current = window.setTimeout(() => {
+      setAutosaveBadge((prev) => ({ ...prev, visible: false }));
+      autosaveTimerRef.current = null;
+    }, 1900);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (autosaveTimerRef.current !== null) {
+        window.clearTimeout(autosaveTimerRef.current);
+      }
+      if (durationCommitTimerRef.current !== null) {
+        window.clearTimeout(durationCommitTimerRef.current);
+      }
+    };
   }, []);
 
   const switchTab = useCallback((next: Tab) => {
@@ -1437,8 +1480,10 @@ export function App() {
     }
   }
 
-  async function handleSaveSettings(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleSaveSettings(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (!settings || serverSaveBusy) return;
+    setServerSaveBusy(true);
     try {
       const hosts = settingsForm.allowedHostsText
         .split(',')
@@ -1453,15 +1498,21 @@ export function App() {
         monitorSpam: settingsForm.monitorSpam,
         allowedHosts: hosts,
         authEnabled: settingsForm.authEnabled,
-        newSharedSecret: settingsForm.newSharedSecret.trim() || undefined,
+        newSharedSecret: settingsForm.authEnabled
+          ? settingsForm.newSharedSecret.trim() || undefined
+          : undefined,
       });
       setSettings(updated);
-      setSettingsForm((prev) => ({
-        ...prev,
-        listenAddr: updated.listenAddr,
+      setSettingsForm({
         lanEnabled: updated.lanEnabled,
+        listenAddr: updated.listenAddr,
+        otpTtlSeconds: updated.otpTtlSeconds,
+        globalProxy: updated.globalProxy,
+        monitorSpam: updated.monitorSpam ?? true,
+        allowedHostsText: (updated.allowedHosts ?? []).join(', '),
+        authEnabled: updated.authEnabled,
         newSharedSecret: '',
-      }));
+      });
       const [freshInfo, freshBoot] = await Promise.all([
         api.info().catch(() => null),
         bootstrap?.isDesktop ? api.getDesktopBootstrap() : Promise.resolve(null),
@@ -1470,16 +1521,32 @@ export function App() {
       if (freshBoot) setBootstrap(freshBoot);
 
       const isLocalDesktop = Boolean(bootstrap?.isDesktop && bootstrap.prefs.mode === 'local');
-      flashNotice(
-        'success',
-        isLocalDesktop
-          ? '服务配置已保存并即时生效.'
-          : '服务配置已保存 (无头服务端修改监听地址或端口需重启服务生效).'
-      );
+      if (isLocalDesktop) {
+        flashAutosave('服务配置已保存并生效');
+      } else {
+        flashAutosave('服务配置已保存');
+        flashNotice('success', '服务配置已保存 (无头服务端修改监听地址或端口需重启服务生效).');
+      }
     } catch (err) {
       flashNotice('error', err instanceof Error ? err.message : '保存设置失败');
+    } finally {
+      setServerSaveBusy(false);
     }
   }
+
+  const revertServerSettingsDraft = useCallback(() => {
+    if (!settings) return;
+    setSettingsForm({
+      lanEnabled: settings.lanEnabled,
+      listenAddr: settings.listenAddr,
+      otpTtlSeconds: settings.otpTtlSeconds,
+      globalProxy: settings.globalProxy,
+      monitorSpam: settings.monitorSpam ?? true,
+      allowedHostsText: (settings.allowedHosts ?? []).join(', '),
+      authEnabled: settings.authEnabled,
+      newSharedSecret: '',
+    });
+  }, [settings]);
 
   const canonicalRemoteOrigin = useCallback((raw: string): string => {
     try {
@@ -1546,8 +1613,8 @@ export function App() {
       const authLabel = item.authRequired ? '需访问密钥' : '免鉴权';
       setLanScanStatus(
         autoSelected
-          ? `已自动选中 ${item.url} (${authLabel}), 点击「应用桌面设置」后连接.`
-          : `已选中 ${item.url} (${authLabel}), 点击「应用桌面设置」后连接.`
+          ? `已自动选中 ${item.url} (${authLabel}), 点击下方确认按钮即可连接.`
+          : `已选中 ${item.url} (${authLabel}), 点击下方确认按钮即可连接.`
       );
     },
     [canonicalRemoteOrigin]
@@ -1612,12 +1679,123 @@ export function App() {
     }
   }, [bootstrap?.isDesktop, tab, desktopForm.mode, runDesktopLANScan]);
 
-  async function handleSaveDesktopPrefs(e: React.FormEvent) {
-    e.preventDefault();
+  const saveDesktopInstantPatch = useCallback(
+    async (
+      patch: Partial<{
+        notifyMode: DesktopNotifyMode;
+        notifyTrigger: DesktopNotifyTrigger;
+        notifyDurationSec: number;
+        notifySound: boolean;
+        autoStart: boolean;
+        startHidden: boolean;
+      }>,
+      successLabel = '已自动保存'
+    ) => {
+      const seq = ++instantSaveSeqRef.current;
+      try {
+        const boot = await api.updateDesktopPrefs(patch);
+        if (seq !== instantSaveSeqRef.current) return;
+        setBootstrap(boot);
+        setDesktopForm((prev) => ({
+          ...prev,
+          autoStart: boot.prefs.autoStart,
+          startHidden: boot.prefs.startHidden,
+        }));
+        const savedDuration = clampNotifyDurationSec(
+          boot.prefs.notifyDurationSec ?? NOTIFY_DURATION_DEFAULT_SEC
+        );
+        setNotifyForm({
+          notifyMode: boot.prefs.notifyMode ?? 'custom',
+          notifyTrigger: boot.prefs.notifyTrigger ?? 'when_no_otp_input',
+          notifyDurationSec: savedDuration,
+          notifySound: boot.prefs.notifySound ?? true,
+          notifyHideCodeInNative: boot.prefs.notifyHideCodeInNative ?? true,
+        });
+        if (savedDuration > 0) {
+          setLastTimedDurationSec(savedDuration);
+        }
+        flashAutosave(successLabel);
+      } catch (err) {
+        if (seq !== instantSaveSeqRef.current) return;
+        const saved = bootstrapRef.current?.prefs;
+        if (saved) {
+          if (patch.autoStart !== undefined || patch.startHidden !== undefined) {
+            setDesktopForm((prev) => ({
+              ...prev,
+              autoStart: saved.autoStart,
+              startHidden: saved.startHidden,
+            }));
+          }
+          if (
+            patch.notifyMode !== undefined ||
+            patch.notifyTrigger !== undefined ||
+            patch.notifyDurationSec !== undefined ||
+            patch.notifySound !== undefined
+          ) {
+            const restoredDuration = clampNotifyDurationSec(
+              saved.notifyDurationSec ?? NOTIFY_DURATION_DEFAULT_SEC
+            );
+            setNotifyForm({
+              notifyMode: saved.notifyMode ?? 'custom',
+              notifyTrigger: saved.notifyTrigger ?? 'when_no_otp_input',
+              notifyDurationSec: restoredDuration,
+              notifySound: saved.notifySound ?? true,
+              notifyHideCodeInNative: saved.notifyHideCodeInNative ?? true,
+            });
+            if (restoredDuration > 0) {
+              setLastTimedDurationSec(restoredDuration);
+            }
+          }
+        }
+        flashNotice('error', err instanceof Error ? err.message : '自动保存桌面偏好失败');
+      }
+    },
+    [flashAutosave, flashNotice]
+  );
+
+  const commitNotifyDuration = useCallback(
+    (sec: number, immediate: boolean) => {
+      if (durationCommitTimerRef.current !== null) {
+        window.clearTimeout(durationCommitTimerRef.current);
+        durationCommitTimerRef.current = null;
+      }
+      const clamped = clampNotifyDurationSec(sec);
+      const label = clamped === 0 ? '已切换为手动关闭' : `停留时长已保存 (${clamped} 秒)`;
+      if (immediate) {
+        void saveDesktopInstantPatch({ notifyDurationSec: clamped }, label);
+        return;
+      }
+      durationCommitTimerRef.current = window.setTimeout(() => {
+        durationCommitTimerRef.current = null;
+        void saveDesktopInstantPatch({ notifyDurationSec: clamped }, label);
+      }, 320);
+    },
+    [saveDesktopInstantPatch]
+  );
+
+  const revertDesktopRuntimeDraft = useCallback(() => {
+    cancelDesktopLANScan(false);
+    setLanScanItems([]);
+    setLanScanStatus('');
+    remoteTokenOriginRef.current = '';
+    const saved = bootstrapRef.current?.prefs;
+    if (!saved) return;
+    setDesktopForm((prev) => ({
+      ...prev,
+      mode: saved.mode,
+      remoteUrl: saved.remoteUrl,
+      newRemoteToken: '',
+    }));
+  }, [cancelDesktopLANScan]);
+
+  async function handleSaveDesktopPrefs(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (runtimeSaveBusy) return;
     if (desktopForm.mode === 'remote' && !desktopForm.remoteUrl.trim()) {
       flashNotice('error', '远程模式需要填写目标主机地址 (例如 http://192.168.1.10:18492).');
       return;
     }
+    setRuntimeSaveBusy(true);
     try {
       // Tear down old target transport & state BEFORE switching so stale remote events cannot leak in.
       epochRef.current++;
@@ -1628,11 +1806,18 @@ export function App() {
         mode: desktopForm.mode,
         remoteUrl: desktopForm.remoteUrl.trim(),
         newRemoteToken: desktopForm.newRemoteToken.trim() || undefined,
-        startHidden: desktopForm.startHidden,
-        autoStart: desktopForm.autoStart,
       });
       setBootstrap(boot);
-      setDesktopForm((prev) => ({ ...prev, newRemoteToken: '' }));
+      remoteTokenOriginRef.current = '';
+      setLanScanItems([]);
+      setLanScanStatus('');
+      setDesktopForm((prev) => ({
+        ...prev,
+        mode: boot.prefs.mode,
+        remoteUrl: boot.prefs.remoteUrl,
+        newRemoteToken: '',
+      }));
+      flashAutosave(boot.prefs.mode === 'remote' ? '已切换为远程面板模式' : '已切换为本机独立运行');
       flashNotice(
         'success',
         boot.prefs.mode === 'remote'
@@ -1641,41 +1826,10 @@ export function App() {
       );
       await reconnectFresh();
     } catch (err) {
-      flashNotice('error', err instanceof Error ? err.message : '保存桌面偏好失败');
+      flashNotice('error', err instanceof Error ? err.message : '保存运行模式失败');
       await reconnectFresh();
-    }
-  }
-
-  async function handleSaveNotifyPrefs(e: React.FormEvent) {
-    e.preventDefault();
-    setNotifySaveBusy(true);
-    try {
-      const boot = await api.updateDesktopPrefs({
-        notifyMode: notifyForm.notifyMode,
-        notifyTrigger: notifyForm.notifyTrigger,
-        notifyDurationSec: clampNotifyDurationSec(notifyForm.notifyDurationSec),
-        notifySound: notifyForm.notifySound,
-        notifyHideCodeInNative: notifyForm.notifyHideCodeInNative,
-      });
-      setBootstrap(boot);
-      const savedDuration = clampNotifyDurationSec(
-        boot.prefs.notifyDurationSec ?? NOTIFY_DURATION_DEFAULT_SEC
-      );
-      setNotifyForm({
-        notifyMode: boot.prefs.notifyMode ?? 'custom',
-        notifyTrigger: boot.prefs.notifyTrigger ?? 'when_no_otp_input',
-        notifyDurationSec: savedDuration,
-        notifySound: boot.prefs.notifySound ?? true,
-        notifyHideCodeInNative: boot.prefs.notifyHideCodeInNative ?? true,
-      });
-      if (savedDuration > 0) {
-        setLastTimedDurationSec(savedDuration);
-      }
-      flashNotice('success', '桌面通知设置已保存.');
-    } catch (err) {
-      flashNotice('error', err instanceof Error ? err.message : '保存桌面通知设置失败');
     } finally {
-      setNotifySaveBusy(false);
+      setRuntimeSaveBusy(false);
     }
   }
 
@@ -1692,7 +1846,7 @@ export function App() {
         notifyDurationSec: notifyForm.notifyDurationSec,
         notifySound: notifyForm.notifySound,
       });
-      flashNotice('success', '已按当前选择发送测试通知 (不修改已保存配置).');
+      flashNotice('success', '已发送测试通知.');
     } catch (err) {
       flashNotice('error', err instanceof Error ? err.message : '发送测试通知失败');
     } finally {
@@ -1839,7 +1993,7 @@ export function App() {
             onClick={() => switchTab('settings')}
           >
             <Settings size={16} aria-hidden="true" />
-            <span>设置与模式</span>
+            <span>设置</span>
           </button>
         </nav>
 
@@ -1884,7 +2038,7 @@ export function App() {
             {tab === 'otps' && '实时验证码'}
             {tab === 'accounts' && '多邮箱监听'}
             {tab === 'pairing' && '手机配对'}
-            {tab === 'settings' && '系统设置与运行模式'}
+            {tab === 'settings' && '设置'}
           </h2>
           {hasTopbarActions && (
             <div className="page-header-actions">
@@ -1906,6 +2060,16 @@ export function App() {
                 </button>
               )}
             </div>
+          )}
+          {tab === 'settings' && (
+            <span
+              className={`autosave-badge ${autosaveBadge.visible ? 'visible' : ''}`}
+              role="status"
+              aria-live="polite"
+            >
+              <Check size={13} aria-hidden="true" />
+              <span>{autosaveBadge.text}</span>
+            </span>
           )}
         </header>
 
@@ -2556,456 +2720,570 @@ export function App() {
             );
           })()}
 
-          {tab === 'settings' && (
-            <>
-              {bootstrap?.isDesktop && (
-                <form className="card" onSubmit={handleSaveDesktopPrefs}>
-                  <div className="card-header">
-                    <h3 className="card-title">桌面端运行模式 (仅保存在本机)</h3>
-                    <span className="pill blue">
-                      <Wifi size={12} aria-hidden="true" />
-                      {bootstrap.prefs.mode === 'local' ? '本机独立运行' : '远程面板模式'}
-                    </span>
-                  </div>
-                  <div className="form-grid">
-                    <div className="field">
-                      <label htmlFor="desk-mode">运行模式</label>
-                      <CustomSelect
-                        id="desk-mode"
-                        ariaLabel="运行模式"
-                        value={desktopForm.mode}
-                        options={[
-                          { value: 'local', label: '本机独立运行 (内嵌后台核心)' },
-                          { value: 'remote', label: '远程控制面板 (连接家庭主机 / 无头服务)' },
-                        ]}
-                        onChange={(val) => {
-                          const nextMode = val as 'local' | 'remote';
-                          cancelDesktopLANScan(false);
-                          setLanScanItems([]);
-                          setLanScanStatus('');
-                          setDesktopForm((prev) => ({ ...prev, mode: nextMode }));
-                        }}
-                      />
-                    </div>
-                    {desktopForm.mode === 'remote' && (
-                      <>
-                        <div className="field">
-                          <label htmlFor="desk-remote-url">远程服务地址</label>
-                          <div className="inline-input-row">
-                            <input
-                              id="desk-remote-url"
-                              type="text"
-                              placeholder="http://192.168.1.10:18492"
-                              value={desktopForm.remoteUrl}
-                              onChange={(e) => {
-                                lanAutoScannedRef.current = true;
-                                cancelDesktopLANScan(false);
-                                updateRemoteUrlDraft(e.target.value);
-                              }}
-                            />
-                            <button
-                              type="button"
-                              className="btn"
-                              onClick={() => (lanScanBusy ? cancelDesktopLANScan(true) : void runDesktopLANScan(false))}
-                            >
-                              {lanScanBusy ? '取消' : '扫描局域网'}
-                            </button>
-                          </div>
-                          {lanScanStatus && <span className="field-hint">{lanScanStatus}</span>}
-                          {lanScanItems.length > 1 && (
-                            <div className="lan-candidates" role="list" aria-label="局域网发现的 Fy1OTP 服务">
-                              {lanScanItems.map((item) => (
-                                <button
-                                  key={item.url}
-                                  type="button"
-                                  className={`lan-cand-btn ${desktopForm.remoteUrl.trim().replace(/\/+$/, '') === item.url ? 'active' : ''}`}
-                                  onClick={() => selectDiscoveredLAN(item, false)}
-                                >
-                                  <span className="mono">{item.url}</span>
-                                  <span className="pill">{item.authRequired ? '需密钥' : '免鉴权'}</span>
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                        <div className="field full">
-                          <label htmlFor="desk-remote-tok">
-                            远程访问密钥 (选填{bootstrap.prefs.hasRemoteToken ? ', 已加密保存, 留空保持不变' : ''})
-                          </label>
-                          <input
-                            id="desk-remote-tok"
-                            type="password"
-                            placeholder="若远程主机未开启密钥保护请留空"
-                            value={desktopForm.newRemoteToken}
-                            onChange={(e) => {
-                              remoteTokenOriginRef.current = canonicalRemoteOrigin(desktopForm.remoteUrl);
-                              setDesktopForm((p) => ({ ...p, newRemoteToken: e.target.value }));
-                            }}
-                          />
-                        </div>
-                      </>
-                    )}
-                    <div className="field full" style={{ flexDirection: 'row', gap: 20, flexWrap: 'wrap' }}>
-                      <label className="checkbox-row">
-                        <input
-                          type="checkbox"
-                          checked={desktopForm.autoStart}
-                          onChange={(e) => setDesktopForm((p) => ({ ...p, autoStart: e.target.checked }))}
-                        />
-                        <span>开机静默自启动到系统托盘</span>
-                      </label>
-                      <label className="checkbox-row">
-                        <input
-                          type="checkbox"
-                          checked={desktopForm.startHidden}
-                          onChange={(e) => setDesktopForm((p) => ({ ...p, startHidden: e.target.checked }))}
-                        />
-                        <span>手动启动时默认隐藏主窗口</span>
-                      </label>
-                    </div>
-                  </div>
-                  <div style={{ marginTop: 14 }}>
-                    <button type="submit" className="btn btn-primary">
-                      应用桌面设置
+          {tab === 'settings' &&
+            (() => {
+              const isRemoteConnected = Boolean(bootstrap?.isDesktop && bootstrap.prefs.mode === 'remote');
+              const activeNotifyIdx = getNotifyModeIndex(notifyForm.notifyMode);
+              const activeNotifyMeta = getNotifyModeOption(notifyForm.notifyMode);
+              const isManualClose = notifyForm.notifyDurationSec === 0;
+              const sliderDurationSec = isManualClose
+                ? lastTimedDurationSec
+                : clampNotifyDurationSec(notifyForm.notifyDurationSec);
+              const sliderPct = durationSliderPercent(sliderDurationSec);
+
+              const activeRuntimeIdx = getRuntimeModeIndex(desktopForm.mode);
+              const activeRuntimeMeta = getRuntimeModeOption(desktopForm.mode);
+              const runtimeDirty = isDesktopRuntimeDirty(desktopForm, bootstrap?.prefs);
+              const runtimeModeChanging = Boolean(
+                bootstrap?.prefs && desktopForm.mode !== bootstrap.prefs.mode
+              );
+              const runtimeDirtyText = runtimeModeChanging
+                ? desktopForm.mode === 'remote'
+                  ? '确认后将停止本机监听并连接到上方远程服务'
+                  : '确认后将断开远程面板并恢复本机独立服务'
+                : '远程服务配置有未保存的更改';
+              const runtimeApplyLabel = runtimeSaveBusy
+                ? runtimeModeChanging
+                  ? '切换中…'
+                  : '保存中…'
+                : runtimeModeChanging
+                  ? desktopForm.mode === 'remote'
+                    ? '连接并切换'
+                    : '切换回本机运行'
+                  : '保存远程配置';
+
+              const serverDirty = isServerSettingsDirty(settingsForm, settings);
+              const showFirewallPrompt = Boolean(
+                bootstrap?.isDesktop &&
+                  bootstrap.prefs.mode === 'local' &&
+                  info?.lanEnabled &&
+                  (bootstrap.firewallStatus === 'missing' ||
+                    bootstrap.firewallStatus === 'declined' ||
+                    bootstrap.firewallStatus === 'blocked_by_policy')
+              );
+
+              const selectNotifyMode = (nextMode: DesktopNotifyMode) => {
+                if (nextMode === notifyForm.notifyMode) return;
+                setNotifyForm((prev) => ({ ...prev, notifyMode: nextMode }));
+                void saveDesktopInstantPatch({ notifyMode: nextMode }, '提醒方式已自动保存');
+              };
+
+              const selectRuntimeMode = (nextMode: RuntimeMode) => {
+                cancelDesktopLANScan(false);
+                setLanScanItems([]);
+                setLanScanStatus('');
+                setDesktopForm((prev) => ({ ...prev, mode: nextMode }));
+              };
+
+              const serverDirtyBar = serverDirty ? (
+                <div className="dirty-bar" role="region" aria-label="未保存的服务配置">
+                  <span className="dirty-bar-text">服务配置有未保存的更改</span>
+                  <div className="dirty-bar-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      disabled={serverSaveBusy}
+                      onClick={revertServerSettingsDraft}
+                    >
+                      还原
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={!settings || serverSaveBusy}
+                      onClick={() => void handleSaveSettings()}
+                    >
+                      {serverSaveBusy ? '保存中…' : '保存服务配置'}
                     </button>
                   </div>
-                </form>
-              )}
+                </div>
+              ) : null;
 
-              {bootstrap?.isDesktop && (() => {
-                const activeModeIdx = getNotifyModeIndex(notifyForm.notifyMode);
-                const activeModeMeta = getNotifyModeOption(notifyForm.notifyMode);
-                const isManualClose = notifyForm.notifyDurationSec === 0;
-                const sliderDurationSec = isManualClose
-                  ? lastTimedDurationSec
-                  : clampNotifyDurationSec(notifyForm.notifyDurationSec);
-                const sliderPct = durationSliderPercent(sliderDurationSec);
-                return (
-                <form className="card" onSubmit={handleSaveNotifyPrefs}>
-                  <div className="card-header">
-                    <h3 className="card-title">桌面通知与提醒 (仅保存在本机)</h3>
-                    <span className={`pill ${notifyForm.notifyMode === 'off' ? '' : 'blue'}`}>
-                      <Bell size={12} aria-hidden="true" />
-                      {activeModeMeta.badgeLabel}
-                    </span>
-                  </div>
-                  <div className="form-grid">
-                    <div className="field full">
-                      <span id="desk-notify-mode-label" className="field-label">
-                        提醒方式
-                      </span>
-                      <div
-                        className="seg-slider"
-                        role="radiogroup"
-                        aria-labelledby="desk-notify-mode-label"
-                        style={
-                          {
-                            '--seg-count': NOTIFY_MODE_OPTIONS.length,
-                            '--seg-index': activeModeIdx,
-                          } as React.CSSProperties
-                        }
-                      >
-                        <span className="seg-slider-thumb" aria-hidden="true" />
-                        {NOTIFY_MODE_OPTIONS.map((opt, idx) => {
-                          const selected = notifyForm.notifyMode === opt.value;
-                          return (
-                            <button
-                              key={opt.value}
-                              ref={(el) => {
-                                notifyModeBtnRefs.current[idx] = el;
-                              }}
-                              type="button"
-                              role="radio"
-                              aria-checked={selected}
-                              tabIndex={selected ? 0 : -1}
-                              className={`seg-slider-btn ${selected ? 'active' : ''}`}
-                              onClick={() =>
-                                setNotifyForm((prev) => ({ ...prev, notifyMode: opt.value }))
-                              }
-                              onKeyDown={(e) => {
-                                const nextMode = nextNotifyModeByKey(notifyForm.notifyMode, e.key);
-                                if (!nextMode) return;
-                                e.preventDefault();
-                                setNotifyForm((prev) => ({ ...prev, notifyMode: nextMode }));
-                                const nextIdx = getNotifyModeIndex(nextMode);
-                                notifyModeBtnRefs.current[nextIdx]?.focus();
-                              }}
-                            >
-                              {opt.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <span className="field-hint">{activeModeMeta.hint}</span>
-                    </div>
-                    {notifyForm.notifyMode !== 'off' && (
-                      <div className={notifyForm.notifyMode === 'custom' ? 'field' : 'field full'}>
-                        <label htmlFor="desk-notify-trigger">触发时机</label>
-                        <CustomSelect
-                          id="desk-notify-trigger"
-                          ariaLabel="触发时机"
-                          value={notifyForm.notifyTrigger}
-                          options={[
-                            { value: 'when_no_otp_input', label: '仅当前页存在验证码输入框时静默 (推荐)' },
-                            { value: 'always', label: '始终提醒 (桌面主窗口未在前台时)' },
-                          ]}
-                          onChange={(val) =>
-                            setNotifyForm((prev) => ({
-                              ...prev,
-                              notifyTrigger: val as DesktopNotifyTrigger,
-                            }))
-                          }
-                        />
-                      </div>
-                    )}
-                    {notifyForm.notifyMode === 'custom' && (
-                      <div className="field">
-                        <div className="slider-field-head">
-                          <label htmlFor="desk-notify-dur">自动停留时长</label>
-                          <div className="slider-value-group">
-                            <span className="slider-value-text tabular">
-                              {formatNotifyDurationLabel(notifyForm.notifyDurationSec)}
-                            </span>
-                            <button
-                              type="button"
-                              className={`slider-manual-toggle ${isManualClose ? 'active' : ''}`}
-                              aria-pressed={isManualClose}
-                              onClick={() => {
-                                if (isManualClose) {
-                                  const restored = clampNotifyDurationSec(lastTimedDurationSec);
-                                  setNotifyForm((prev) => ({
-                                    ...prev,
-                                    notifyDurationSec: restored > 0 ? restored : NOTIFY_DURATION_DEFAULT_SEC,
-                                  }));
-                                } else {
-                                  if (notifyForm.notifyDurationSec > 0) {
-                                    setLastTimedDurationSec(clampNotifyDurationSec(notifyForm.notifyDurationSec));
-                                  }
-                                  setNotifyForm((prev) => ({ ...prev, notifyDurationSec: 0 }));
-                                }
-                              }}
-                            >
-                              手动关闭
-                            </button>
-                          </div>
+              return (
+                <>
+                  {/* Card 1: Desktop Notifications (instant auto-save) */}
+                  {bootstrap?.isDesktop && (
+                    <section className="card" aria-labelledby="card-notify-title">
+                      <div className="card-header">
+                        <div className="card-title-wrap">
+                          <h3 className="card-title" id="card-notify-title">
+                            桌面通知与提醒
+                          </h3>
+                          {isRemoteConnected && <span className="scope-tag">仅本机生效</span>}
                         </div>
-                        <div className="range-slider-wrap">
-                          <input
-                            id="desk-notify-dur"
-                            type="range"
-                            className={`range-slider ${isManualClose ? 'is-manual' : ''}`}
-                            min={NOTIFY_DURATION_MIN_SEC}
-                            max={NOTIFY_DURATION_MAX_SEC}
-                            step={1}
-                            value={sliderDurationSec}
-                            aria-label="自动停留时长"
-                            aria-valuetext={formatNotifyDurationLabel(notifyForm.notifyDurationSec)}
-                            style={{ '--range-pct': `${sliderPct}%` } as React.CSSProperties}
-                            onPointerDown={() => {
-                              if (isManualClose) {
-                                const restored = clampNotifyDurationSec(lastTimedDurationSec);
-                                setNotifyForm((prev) => ({
-                                  ...prev,
-                                  notifyDurationSec: restored > 0 ? restored : NOTIFY_DURATION_DEFAULT_SEC,
-                                }));
-                              }
-                            }}
-                            onKeyDown={(e) => {
-                              if (
-                                isManualClose &&
-                                (e.key === 'ArrowLeft' ||
-                                  e.key === 'ArrowRight' ||
-                                  e.key === 'ArrowUp' ||
-                                  e.key === 'ArrowDown' ||
-                                  e.key === 'Home' ||
-                                  e.key === 'End')
-                              ) {
-                                const restored = clampNotifyDurationSec(lastTimedDurationSec);
-                                setNotifyForm((prev) => ({
-                                  ...prev,
-                                  notifyDurationSec: restored > 0 ? restored : NOTIFY_DURATION_DEFAULT_SEC,
-                                }));
-                              }
-                            }}
-                            onChange={(e) => {
-                              const nextSec = clampNotifyDurationSec(Number(e.target.value));
-                              const timedSec = nextSec > 0 ? nextSec : NOTIFY_DURATION_DEFAULT_SEC;
-                              setLastTimedDurationSec(timedSec);
-                              setNotifyForm((prev) => ({ ...prev, notifyDurationSec: timedSec }));
-                            }}
-                          />
-                          <div className="range-scale">
-                            <span className="tabular">{NOTIFY_DURATION_MIN_SEC} 秒</span>
-                            <span>{isManualClose ? '验证码过期时仍会自动关闭' : '鼠标悬停时暂停倒计时'}</span>
-                            <span className="tabular">{NOTIFY_DURATION_MAX_SEC} 秒</span>
-                          </div>
-                        </div>
+                        {notifyForm.notifyMode !== 'off' && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={notifyTestBusy}
+                            onClick={() => void handleTestDesktopNotify()}
+                          >
+                            {notifyTestBusy ? '发送中…' : '发送测试通知'}
+                          </button>
+                        )}
                       </div>
-                    )}
-                    {notifyForm.notifyMode !== 'off' && (
-                      <div className="field full" style={{ gap: 10 }}>
-                        <label className="checkbox-row">
-                          <input
-                            type="checkbox"
-                            checked={notifyForm.notifySound}
-                            onChange={(e) =>
-                              setNotifyForm((prev) => ({ ...prev, notifySound: e.target.checked }))
+
+                      <div className="form-grid">
+                        <div className="field full">
+                          <span id="desk-notify-mode-label" className="field-label">
+                            提醒方式
+                          </span>
+                          <div
+                            className="seg-slider"
+                            role="radiogroup"
+                            aria-labelledby="desk-notify-mode-label"
+                            style={
+                              {
+                                '--seg-count': NOTIFY_MODE_OPTIONS.length,
+                                '--seg-index': activeNotifyIdx,
+                              } as React.CSSProperties
                             }
-                          />
-                          <span>弹出提醒时播放轻提示音</span>
-                        </label>
-                        {notifyForm.notifyMode === 'native' && bootstrap.nativeNotifyAvailable === false && (
-                          <div className="notify-status-note">
-                            {bootstrap.nativeNotifyError || '当前实例未启用 Windows 原生通知，建议改用「自绘制悬浮通知」。'}
+                          >
+                            <span className="seg-slider-thumb" aria-hidden="true" />
+                            {NOTIFY_MODE_OPTIONS.map((opt, idx) => {
+                              const selected = notifyForm.notifyMode === opt.value;
+                              return (
+                                <button
+                                  key={opt.value}
+                                  ref={(el) => {
+                                    notifyModeBtnRefs.current[idx] = el;
+                                  }}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={selected}
+                                  tabIndex={selected ? 0 : -1}
+                                  className={`seg-slider-btn ${selected ? 'active' : ''}`}
+                                  onClick={() => selectNotifyMode(opt.value)}
+                                  onKeyDown={(e) => {
+                                    const nextMode = nextNotifyModeByKey(notifyForm.notifyMode, e.key);
+                                    if (!nextMode) return;
+                                    e.preventDefault();
+                                    selectNotifyMode(nextMode);
+                                    notifyModeBtnRefs.current[getNotifyModeIndex(nextMode)]?.focus();
+                                  }}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <span className="field-hint">{activeNotifyMeta.hint}</span>
+                        </div>
+
+                        {notifyForm.notifyMode !== 'off' && (
+                          <div className={notifyForm.notifyMode === 'custom' ? 'field' : 'field full'}>
+                            <label htmlFor="desk-notify-trigger">触发时机</label>
+                            <CustomSelect
+                              id="desk-notify-trigger"
+                              ariaLabel="触发时机"
+                              value={notifyForm.notifyTrigger}
+                              options={[
+                                { value: 'when_no_otp_input', label: '仅当前页存在验证码输入框时静默 (推荐)' },
+                                { value: 'always', label: '始终提醒 (桌面主窗口未在前台时)' },
+                              ]}
+                              onChange={(val) => {
+                                const nextTrigger = val as DesktopNotifyTrigger;
+                                setNotifyForm((prev) => ({ ...prev, notifyTrigger: nextTrigger }));
+                                void saveDesktopInstantPatch({ notifyTrigger: nextTrigger }, '触发时机已自动保存');
+                              }}
+                            />
+                          </div>
+                        )}
+
+                        {notifyForm.notifyMode === 'custom' && (
+                          <div className="field">
+                            <div className="slider-field-head">
+                              <label htmlFor="desk-notify-dur">自动停留时长</label>
+                              <div className="slider-value-group">
+                                <span className="slider-value-text tabular">
+                                  {formatNotifyDurationLabel(notifyForm.notifyDurationSec)}
+                                </span>
+                                <button
+                                  type="button"
+                                  className={`slider-manual-toggle ${isManualClose ? 'active' : ''}`}
+                                  aria-pressed={isManualClose}
+                                  onClick={() => {
+                                    if (isManualClose) {
+                                      const restored = clampNotifyDurationSec(lastTimedDurationSec);
+                                      const nextSec = restored > 0 ? restored : NOTIFY_DURATION_DEFAULT_SEC;
+                                      setNotifyForm((prev) => ({ ...prev, notifyDurationSec: nextSec }));
+                                      commitNotifyDuration(nextSec, true);
+                                    } else {
+                                      if (notifyForm.notifyDurationSec > 0) {
+                                        setLastTimedDurationSec(clampNotifyDurationSec(notifyForm.notifyDurationSec));
+                                      }
+                                      setNotifyForm((prev) => ({ ...prev, notifyDurationSec: 0 }));
+                                      commitNotifyDuration(0, true);
+                                    }
+                                  }}
+                                >
+                                  手动关闭
+                                </button>
+                              </div>
+                            </div>
+                            <div className="range-slider-wrap">
+                              <input
+                                id="desk-notify-dur"
+                                type="range"
+                                className={`range-slider ${isManualClose ? 'is-manual' : ''}`}
+                                min={NOTIFY_DURATION_MIN_SEC}
+                                max={NOTIFY_DURATION_MAX_SEC}
+                                step={1}
+                                value={sliderDurationSec}
+                                aria-label="自动停留时长"
+                                aria-valuetext={formatNotifyDurationLabel(notifyForm.notifyDurationSec)}
+                                style={{ '--range-pct': `${sliderPct}%` } as React.CSSProperties}
+                                onPointerDown={() => {
+                                  if (isManualClose) {
+                                    const restored = clampNotifyDurationSec(lastTimedDurationSec);
+                                    const nextSec = restored > 0 ? restored : NOTIFY_DURATION_DEFAULT_SEC;
+                                    setNotifyForm((prev) => ({ ...prev, notifyDurationSec: nextSec }));
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (
+                                    isManualClose &&
+                                    (e.key === 'ArrowLeft' ||
+                                      e.key === 'ArrowRight' ||
+                                      e.key === 'ArrowUp' ||
+                                      e.key === 'ArrowDown' ||
+                                      e.key === 'Home' ||
+                                      e.key === 'End')
+                                  ) {
+                                    const restored = clampNotifyDurationSec(lastTimedDurationSec);
+                                    const nextSec = restored > 0 ? restored : NOTIFY_DURATION_DEFAULT_SEC;
+                                    setNotifyForm((prev) => ({ ...prev, notifyDurationSec: nextSec }));
+                                  }
+                                }}
+                                onChange={(e) => {
+                                  const nextSec = clampNotifyDurationSec(Number(e.target.value));
+                                  const timedSec = nextSec > 0 ? nextSec : NOTIFY_DURATION_DEFAULT_SEC;
+                                  setLastTimedDurationSec(timedSec);
+                                  setNotifyForm((prev) => ({ ...prev, notifyDurationSec: timedSec }));
+                                  commitNotifyDuration(timedSec, false);
+                                }}
+                                onPointerUp={(e) => {
+                                  const nextSec = clampNotifyDurationSec(Number(e.currentTarget.value));
+                                  const timedSec = nextSec > 0 ? nextSec : NOTIFY_DURATION_DEFAULT_SEC;
+                                  commitNotifyDuration(timedSec, true);
+                                }}
+                                onKeyUp={(e) => {
+                                  if (
+                                    e.key === 'ArrowLeft' ||
+                                    e.key === 'ArrowRight' ||
+                                    e.key === 'ArrowUp' ||
+                                    e.key === 'ArrowDown' ||
+                                    e.key === 'Home' ||
+                                    e.key === 'End'
+                                  ) {
+                                    const nextSec = clampNotifyDurationSec(Number(e.currentTarget.value));
+                                    const timedSec = nextSec > 0 ? nextSec : NOTIFY_DURATION_DEFAULT_SEC;
+                                    commitNotifyDuration(timedSec, true);
+                                  }
+                                }}
+                              />
+                              <div className="range-scale">
+                                <span className="tabular">{NOTIFY_DURATION_MIN_SEC} 秒</span>
+                                <span>{isManualClose ? '验证码过期时仍会自动关闭' : '鼠标悬停时暂停倒计时'}</span>
+                                <span className="tabular">{NOTIFY_DURATION_MAX_SEC} 秒</span>
+                              </div>
+                            </div>
                           </div>
                         )}
                       </div>
-                    )}
-                  </div>
-                  <div style={{ marginTop: 14, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                    <button type="submit" className="btn btn-primary" disabled={notifySaveBusy}>
-                      {notifySaveBusy ? '保存中…' : '保存通知设置'}
-                    </button>
-                    {notifyForm.notifyMode !== 'off' && (
-                      <button
-                        type="button"
-                        className="btn"
-                        disabled={notifyTestBusy}
-                        onClick={() => void handleTestDesktopNotify()}
-                      >
-                        {notifyTestBusy ? '发送中…' : '发送测试通知'}
-                      </button>
-                    )}
-                  </div>
-                </form>
-                );
-              })()}
 
-              <form className="card" onSubmit={handleSaveSettings}>
-                <div className="card-header">
-                  <h3 className="card-title">核心服务配置</h3>
-                </div>
-                <div className="form-grid">
-                  <div className="field">
-                    <label htmlFor="set-listen">监听地址与端口</label>
-                    <input
-                      id="set-listen"
-                      type="text"
-                      value={settingsForm.listenAddr}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        const trimmed = raw.trim();
-                        setSettingsForm((p) => {
-                          if (!trimmed) return { ...p, listenAddr: raw };
-                          const colon = trimmed.lastIndexOf(':');
-                          const hostPart = (colon >= 0 ? trimmed.slice(0, colon) : trimmed)
-                            .replace(/^\[|\]$/g, '')
-                            .toLowerCase();
-                          const isIpv4Loopback = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(hostPart);
-                          const isLoopback =
-                            isIpv4Loopback ||
-                            hostPart === 'localhost' ||
-                            hostPart === '::1' ||
-                            hostPart === '0:0:0:0:0:0:0:1';
-                          return {
-                            ...p,
-                            listenAddr: raw,
-                            lanEnabled: !isLoopback,
-                          };
-                        });
-                      }}
-                    />
-                    <span className="field-hint">
-                      {bootstrap?.isDesktop && bootstrap.prefs.mode === 'local'
-                        ? '桌面端本机模式下保存后即时热切换, 无需重启'
-                        : '无头服务端修改监听地址或端口需重启服务生效'}
-                    </span>
-                  </div>
-                  <div className="field">
-                    <label htmlFor="set-ttl">默认验证码有效期 (正文未注明时生效, 60~900 秒)</label>
-                    <input
-                      id="set-ttl"
-                      type="number"
-                      min={60}
-                      max={900}
-                      value={settingsForm.otpTtlSeconds}
-                      onChange={(e) =>
-                        setSettingsForm((p) => ({ ...p, otpTtlSeconds: Number(e.target.value) || 300 }))
-                      }
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="set-proxy">全局网络代理 (可选)</label>
-                    <input
-                      id="set-proxy"
-                      type="text"
-                      placeholder="留空自动感知系统代理; 或填 http://127.0.0.1:7890"
-                      value={settingsForm.globalProxy}
-                      onChange={(e) => setSettingsForm((p) => ({ ...p, globalProxy: e.target.value }))}
-                    />
-                    <span className="field-hint">留空时自动感知系统代理并按国内外邮箱智能回退; 填写后严格仅走该代理</span>
-                  </div>
-                  <div className="field">
-                    <label htmlFor="set-hosts">额外信任主机名 (逗号分隔)</label>
-                    <input
-                      id="set-hosts"
-                      type="text"
-                      placeholder="例如 otp.myhome.ts.net"
-                      value={settingsForm.allowedHostsText}
-                      onChange={(e) => setSettingsForm((p) => ({ ...p, allowedHostsText: e.target.value }))}
-                    />
-                    <span className="field-hint">用于 Tailscale 或反向代理域名访问</span>
-                  </div>
-                  <div className="field full">
-                    <label className="checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={settingsForm.monitorSpam}
-                        onChange={(e) => setSettingsForm((p) => ({ ...p, monitorSpam: e.target.checked }))}
-                      />
-                      <span>同时监测各邮箱垃圾邮件文件夹 (自动识别各平台垃圾箱, 遵循各邮箱已读策略)</span>
-                    </label>
-                  </div>
-                  <div className="field full">
-                    <label className="checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={settingsForm.lanEnabled}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
-                          setSettingsForm((p) => {
-                            const lastColon = p.listenAddr.lastIndexOf(':');
-                            const rawPort = lastColon >= 0 ? Number(p.listenAddr.slice(lastColon + 1)) : 0;
-                            const port = rawPort >= 1 && rawPort <= 65535 ? rawPort : 18492;
-                            return {
-                              ...p,
-                              lanEnabled: checked,
-                              listenAddr: checked ? `0.0.0.0:${port}` : `127.0.0.1:${port}`,
-                            };
-                          });
-                        }}
-                      />
-                      <span>允许局域网设备接入 (供手机 Wi-Fi 推码与局域网 Web 访问)</span>
-                    </label>
-                    {bootstrap?.isDesktop &&
-                      bootstrap.prefs.mode === 'local' &&
-                      info?.lanEnabled &&
-                      (bootstrap.firewallStatus === 'missing' ||
-                        bootstrap.firewallStatus === 'declined' ||
-                        bootstrap.firewallStatus === 'blocked_by_policy') && (
+                      {notifyForm.notifyMode !== 'off' && (
+                        <>
+                          <div className="section-divider" />
+                          <div className="setting-list">
+                            <div className="setting-row">
+                              <div className="setting-row-copy">
+                                <span className="setting-row-title">弹出提醒时播放轻提示音</span>
+                                <span className="setting-row-desc">收到新验证码并展示提醒时播放短促柔和提示音</span>
+                              </div>
+                              <button
+                                type="button"
+                                className={`toggle-switch ${notifyForm.notifySound ? 'is-on' : ''}`}
+                                role="switch"
+                                aria-checked={notifyForm.notifySound}
+                                aria-label="弹出提醒时播放轻提示音"
+                                onClick={() => {
+                                  const next = !notifyForm.notifySound;
+                                  setNotifyForm((prev) => ({ ...prev, notifySound: next }));
+                                  void saveDesktopInstantPatch({ notifySound: next }, '提示音设置已保存');
+                                }}
+                              >
+                                <span className="toggle-switch-thumb" />
+                              </button>
+                            </div>
+                          </div>
+                          {notifyForm.notifyMode === 'native' && bootstrap.nativeNotifyAvailable === false && (
+                            <div className="notify-status-note">
+                              {bootstrap.nativeNotifyError || '当前实例未启用 Windows 原生通知，建议改用「自绘制悬浮通知」。'}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </section>
+                  )}
+
+                  {/* Card 2: Startup & Runtime Mode (desktop only, Plan A) */}
+                  {bootstrap?.isDesktop && (
+                    <form className="card" onSubmit={handleSaveDesktopPrefs} aria-labelledby="card-mode-title">
+                      <div className="card-header">
+                        <div className="card-title-wrap">
+                          <h3 className="card-title" id="card-mode-title">
+                            启动与运行模式
+                          </h3>
+                          {isRemoteConnected && <span className="scope-tag">仅本机生效</span>}
+                        </div>
+                      </div>
+
+                      <div className="setting-list">
+                        <div className="setting-row">
+                          <div className="setting-row-copy">
+                            <span className="setting-row-title">开机静默自启动</span>
+                            <span className="setting-row-desc">登录 Windows 后自动在系统托盘后台静默启动</span>
+                          </div>
+                          <button
+                            type="button"
+                            className={`toggle-switch ${desktopForm.autoStart ? 'is-on' : ''}`}
+                            role="switch"
+                            aria-checked={desktopForm.autoStart}
+                            aria-label="开机静默自启动"
+                            onClick={() => {
+                              const next = !desktopForm.autoStart;
+                              setDesktopForm((prev) => ({ ...prev, autoStart: next }));
+                              void saveDesktopInstantPatch(
+                                { autoStart: next },
+                                next ? '已开启开机自启动' : '已关闭开机自启动'
+                              );
+                            }}
+                          >
+                            <span className="toggle-switch-thumb" />
+                          </button>
+                        </div>
+                        <div className="setting-row">
+                          <div className="setting-row-copy">
+                            <span className="setting-row-title">手动启动时隐藏主窗口</span>
+                            <span className="setting-row-desc">双击桌面图标打开时直接最小化到系统托盘</span>
+                          </div>
+                          <button
+                            type="button"
+                            className={`toggle-switch ${desktopForm.startHidden ? 'is-on' : ''}`}
+                            role="switch"
+                            aria-checked={desktopForm.startHidden}
+                            aria-label="手动启动时隐藏主窗口"
+                            onClick={() => {
+                              const next = !desktopForm.startHidden;
+                              setDesktopForm((prev) => ({ ...prev, startHidden: next }));
+                              void saveDesktopInstantPatch({ startHidden: next }, '启动窗口偏好已保存');
+                            }}
+                          >
+                            <span className="toggle-switch-thumb" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="section-divider" />
+
+                      <div className="field">
+                        <span id="desk-runtime-mode-label" className="field-label">
+                          运行模式
+                        </span>
                         <div
-                          className="field-hint"
-                          style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}
+                          className="seg-slider"
+                          role="radiogroup"
+                          aria-labelledby="desk-runtime-mode-label"
+                          style={
+                            {
+                              '--seg-count': RUNTIME_MODE_OPTIONS.length,
+                              '--seg-index': activeRuntimeIdx,
+                            } as React.CSSProperties
+                          }
                         >
-                          <span>
-                            {bootstrap.firewallStatus === 'blocked_by_policy'
+                          <span className="seg-slider-thumb" aria-hidden="true" />
+                          {RUNTIME_MODE_OPTIONS.map((opt, idx) => {
+                            const selected = desktopForm.mode === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                ref={(el) => {
+                                  runtimeModeBtnRefs.current[idx] = el;
+                                }}
+                                type="button"
+                                role="radio"
+                                aria-checked={selected}
+                                tabIndex={selected ? 0 : -1}
+                                className={`seg-slider-btn ${selected ? 'active' : ''}`}
+                                onClick={() => selectRuntimeMode(opt.value)}
+                                onKeyDown={(e) => {
+                                  const nextMode = nextRuntimeModeByKey(desktopForm.mode, e.key);
+                                  if (!nextMode) return;
+                                  e.preventDefault();
+                                  selectRuntimeMode(nextMode);
+                                  runtimeModeBtnRefs.current[getRuntimeModeIndex(nextMode)]?.focus();
+                                }}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <span className="field-hint">{activeRuntimeMeta.hint}</span>
+
+                        {desktopForm.mode === 'remote' && (
+                          <div className="inline-reveal">
+                            <div className="field">
+                              <label htmlFor="desk-remote-url">远程服务地址</label>
+                              <div className="inline-input-row">
+                                <input
+                                  id="desk-remote-url"
+                                  type="text"
+                                  placeholder="http://192.168.1.10:18492"
+                                  value={desktopForm.remoteUrl}
+                                  onChange={(e) => {
+                                    lanAutoScannedRef.current = true;
+                                    cancelDesktopLANScan(false);
+                                    updateRemoteUrlDraft(e.target.value);
+                                  }}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => (lanScanBusy ? cancelDesktopLANScan(true) : void runDesktopLANScan(false))}
+                                >
+                                  {lanScanBusy ? '取消' : '扫描局域网'}
+                                </button>
+                              </div>
+                              {lanScanStatus && <span className="field-hint">{lanScanStatus}</span>}
+                              {lanScanItems.length > 1 && (
+                                <div className="lan-candidates" role="list" aria-label="局域网发现的 Fy1OTP 服务">
+                                  {lanScanItems.map((item) => (
+                                    <button
+                                      key={item.url}
+                                      type="button"
+                                      className={`lan-cand-btn ${desktopForm.remoteUrl.trim().replace(/\/+$/, '') === item.url ? 'active' : ''}`}
+                                      onClick={() => selectDiscoveredLAN(item, false)}
+                                    >
+                                      <span className="mono">{item.url}</span>
+                                      <span className="pill">{item.authRequired ? '需密钥' : '免鉴权'}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                            <div className="field">
+                              <label htmlFor="desk-remote-tok">
+                                远程访问密钥 (选填{bootstrap.prefs.hasRemoteToken ? ', 已加密保存, 留空保持不变' : ''})
+                              </label>
+                              <input
+                                id="desk-remote-tok"
+                                type="password"
+                                placeholder="若远程主机未开启密钥保护请留空"
+                                value={desktopForm.newRemoteToken}
+                                onChange={(e) => {
+                                  remoteTokenOriginRef.current = canonicalRemoteOrigin(desktopForm.remoteUrl);
+                                  setDesktopForm((p) => ({ ...p, newRemoteToken: e.target.value }));
+                                }}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {runtimeDirty && (
+                          <div className="dirty-bar" role="region" aria-label="未保存的运行模式变更">
+                            <span className="dirty-bar-text">{runtimeDirtyText}</span>
+                            <div className="dirty-bar-actions">
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-ghost"
+                                disabled={runtimeSaveBusy}
+                                onClick={revertDesktopRuntimeDraft}
+                              >
+                                取消
+                              </button>
+                              <button type="submit" className="btn btn-sm btn-primary" disabled={runtimeSaveBusy}>
+                                {runtimeApplyLabel}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Card 3: Core Service & Security */}
+                  <form className="card" onSubmit={handleSaveSettings} aria-labelledby="card-service-title">
+                    <div className="card-header">
+                      <div className="card-title-wrap">
+                        <h3 className="card-title" id="card-service-title">
+                          服务与安全
+                        </h3>
+                      </div>
+                    </div>
+
+                    <div className="setting-list">
+                      <div className="setting-row">
+                        <div className="setting-row-copy">
+                          <span className="setting-row-title">同时监测各邮箱垃圾邮件文件夹</span>
+                          <span className="setting-row-desc">自动识别各平台垃圾箱，遵循各邮箱已读策略</span>
+                        </div>
+                        <button
+                          type="button"
+                          className={`toggle-switch ${settingsForm.monitorSpam ? 'is-on' : ''}`}
+                          role="switch"
+                          aria-checked={settingsForm.monitorSpam}
+                          aria-label="同时监测各邮箱垃圾邮件文件夹"
+                          disabled={!settings}
+                          onClick={() => setSettingsForm((p) => ({ ...p, monitorSpam: !p.monitorSpam }))}
+                        >
+                          <span className="toggle-switch-thumb" />
+                        </button>
+                      </div>
+
+                      <div className="setting-row">
+                        <div className="setting-row-copy">
+                          <span className="setting-row-title">允许局域网设备接入</span>
+                          <span className="setting-row-desc">
+                            {settingsForm.lanEnabled
+                              ? `供手机 Wi-Fi 推码与局域网 Web 访问 · 当前监听 ${settingsForm.listenAddr || '0.0.0.0:18492'}`
+                              : `仅本机回环访问 (${settingsForm.listenAddr || '127.0.0.1:18492'})，外部设备无法连接`}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className={`toggle-switch ${settingsForm.lanEnabled ? 'is-on' : ''}`}
+                          role="switch"
+                          aria-checked={settingsForm.lanEnabled}
+                          aria-label="允许局域网设备接入"
+                          disabled={!settings}
+                          onClick={() => {
+                            setSettingsForm((p) => {
+                              const nextLan = !p.lanEnabled;
+                              return {
+                                ...p,
+                                lanEnabled: nextLan,
+                                listenAddr: toggleLanListenAddr(p.listenAddr, nextLan),
+                              };
+                            });
+                          }}
+                        >
+                          <span className="toggle-switch-thumb" />
+                        </button>
+                      </div>
+
+                      {showFirewallPrompt && (
+                        <div className="setting-firewall-alert">
+                          <span className="field-hint">
+                            {bootstrap?.firewallStatus === 'blocked_by_policy'
                               ? '系统防火墙存在阻止规则或组策略限制, 请在 Windows 防火墙中手动放行.'
                               : 'Windows 防火墙尚未添加局域网子网放行规则.'}
                           </span>
-                          {bootstrap.firewallStatus !== 'blocked_by_policy' && (
+                          {bootstrap?.firewallStatus !== 'blocked_by_policy' && (
                             <button
                               type="button"
-                              className="btn"
+                              className="btn btn-sm"
                               disabled={firewallBusy}
                               onClick={handleEnsureDesktopFirewall}
                             >
@@ -3014,123 +3292,231 @@ export function App() {
                           )}
                         </div>
                       )}
-                  </div>
-                  <div className="field full" style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
-                    <label className="checkbox-row" style={{ marginBottom: 8 }}>
-                      <input
-                        type="checkbox"
-                        checked={settingsForm.authEnabled}
-                        onChange={(e) => setSettingsForm((p) => ({ ...p, authEnabled: e.target.checked }))}
-                      />
-                      <span>开启访问密钥保护 (家庭纯内网默认可关闭; 若对外网/组网暴露建议开启)</span>
-                    </label>
-                    <input
-                      type="password"
-                      placeholder={
-                        settings?.hasSecret ? '已设置密钥, 输入新密钥可轮换 (将使旧会话失效)' : '输入新的访问密钥'
-                      }
-                      value={settingsForm.newSharedSecret}
-                      onChange={(e) => setSettingsForm((p) => ({ ...p, newSharedSecret: e.target.value }))}
-                    />
-                  </div>
-                </div>
-                <div style={{ marginTop: 16, display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <button type="submit" className="btn btn-primary" disabled={!settings}>
-                    保存服务配置
-                  </button>
-                  {!settings && <span className="field-hint">尚未成功连接目标服务, 暂不可保存服务配置</span>}
-                </div>
-              </form>
 
-              <details className="card advanced-card">
-                <summary className="advanced-summary">
-                  <div className="advanced-summary-copy">
-                    <span className="card-title">高级设置</span>
-                    <span className="field-hint">模拟验证码投递测试与第三方 Webhook 接入协议</span>
-                  </div>
-                  <ChevronDown size={16} className="advanced-chevron" aria-hidden="true" />
-                </summary>
-                <div className="advanced-body">
-                  <section className="advanced-section">
-                    <h4 className="advanced-section-title">模拟验证码投递测试</h4>
-                    <div className="form-grid">
-                      <div className="field">
-                        <label htmlFor="sim-channel">来源渠道</label>
-                        <CustomSelect
-                          id="sim-channel"
-                          ariaLabel="来源渠道"
-                          value={simChannel}
-                          options={[
-                            { value: 'sms', label: '手机短信' },
-                            { value: 'email', label: '电子邮件' },
-                          ]}
-                          onChange={(val) => setSimChannel(val as 'sms' | 'email')}
-                        />
-                      </div>
-                      <div className="field">
-                        <label htmlFor="sim-sender">发件号码 / 邮箱</label>
-                        <input
-                          id="sim-sender"
-                          type="text"
-                          value={simSender}
-                          onChange={(e) => setSimSender(e.target.value)}
-                        />
-                      </div>
-                      <div className="field full">
-                        <label htmlFor="sim-body">测试文本内容</label>
-                        <textarea
-                          id="sim-body"
-                          rows={3}
-                          value={simBody}
-                          onChange={(e) => setSimBody(e.target.value)}
-                        />
+                      <div className="setting-row">
+                        <div className="setting-row-copy">
+                          <span className="setting-row-title">开启访问密钥保护</span>
+                          <span className="setting-row-desc">家庭纯内网默认可关闭；若对外网或组网暴露建议开启</span>
+                        </div>
+                        <button
+                          type="button"
+                          className={`toggle-switch ${settingsForm.authEnabled ? 'is-on' : ''}`}
+                          role="switch"
+                          aria-checked={settingsForm.authEnabled}
+                          aria-label="开启访问密钥保护"
+                          disabled={!settings}
+                          onClick={() =>
+                            setSettingsForm((p) => {
+                              const nextAuth = !p.authEnabled;
+                              return {
+                                ...p,
+                                authEnabled: nextAuth,
+                                newSharedSecret: nextAuth ? p.newSharedSecret : '',
+                              };
+                            })
+                          }
+                        >
+                          <span className="toggle-switch-thumb" />
+                        </button>
                       </div>
                     </div>
-                    <div style={{ marginTop: 12 }}>
-                      <button type="button" className="btn btn-primary" onClick={handleQuickSimulate} disabled={simBusy}>
-                        <Send size={14} aria-hidden="true" />
-                        <span>{simBusy ? '发送中…' : '立即投递并实时推送'}</span>
-                      </button>
-                    </div>
-                  </section>
 
-                  <section className="advanced-section">
-                    <h4 className="advanced-section-title">
-                      Webhook 短信接入协议 (兼容 SmsForwarder / 自研 Android 端)
-                    </h4>
-                    <div className="field-hint" translate="no">
-                      POST {info?.lanEndpoints?.[0] ?? 'http://127.0.0.1:18492'}/api/v1/ingest/sms
+                    {settingsForm.authEnabled && (
+                      <div className="inline-reveal">
+                        <div className="field">
+                          <label htmlFor="set-shared-secret">访问密钥</label>
+                          <input
+                            id="set-shared-secret"
+                            type="password"
+                            disabled={!settings}
+                            placeholder={
+                              settings?.hasSecret
+                                ? '已设置密钥，输入新密钥可轮换 (将使旧会话失效)'
+                                : '输入新的访问密钥，保存后所有终端需凭此密钥访问'
+                            }
+                            value={settingsForm.newSharedSecret}
+                            onChange={(e) => setSettingsForm((p) => ({ ...p, newSharedSecret: e.target.value }))}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {!settings && (
+                      <div className="field-hint" style={{ marginTop: 10 }}>
+                        尚未成功连接目标服务，暂不可修改服务配置。
+                      </div>
+                    )}
+
+                    {serverDirtyBar}
+                  </form>
+
+                  {/* Card 4: Advanced Settings (Collapsed by default) */}
+                  <details className="card advanced-card">
+                    <summary className="advanced-summary">
+                      <div className="advanced-summary-copy">
+                        <span className="card-title">高级设置</span>
+                        <span className="field-hint">监听端口、网络代理、信任域名、默认有效期与联调工具</span>
+                      </div>
+                      <ChevronDown size={16} className="advanced-chevron" aria-hidden="true" />
+                    </summary>
+                    <div className="advanced-body">
+                      <form className="advanced-section" onSubmit={handleSaveSettings}>
+                        <h4 className="advanced-section-title">网络与服务进阶</h4>
+                        <div className="form-grid">
+                          <div className="field">
+                            <label htmlFor="set-listen">监听地址与端口</label>
+                            <input
+                              id="set-listen"
+                              type="text"
+                              disabled={!settings}
+                              value={settingsForm.listenAddr}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                const trimmed = raw.trim();
+                                setSettingsForm((p) => {
+                                  if (!trimmed) return { ...p, listenAddr: raw };
+                                  return {
+                                    ...p,
+                                    listenAddr: raw,
+                                    lanEnabled: !isLoopbackListenAddr(trimmed),
+                                  };
+                                });
+                              }}
+                            />
+                            <span className="field-hint">
+                              {bootstrap?.isDesktop && bootstrap.prefs.mode === 'local'
+                                ? '本机模式下保存后即时热切换，无需重启'
+                                : '无头服务端修改监听地址或端口需重启服务生效'}
+                            </span>
+                          </div>
+                          <div className="field">
+                            <label htmlFor="set-ttl">默认验证码有效期 (60~900 秒)</label>
+                            <input
+                              id="set-ttl"
+                              type="number"
+                              min={60}
+                              max={900}
+                              disabled={!settings}
+                              value={settingsForm.otpTtlSeconds}
+                              onChange={(e) =>
+                                setSettingsForm((p) => ({ ...p, otpTtlSeconds: Number(e.target.value) || 300 }))
+                              }
+                            />
+                            <span className="field-hint">仅短信或邮件正文未注明有效期时生效</span>
+                          </div>
+                          <div className="field">
+                            <label htmlFor="set-proxy">全局网络代理 (可选)</label>
+                            <input
+                              id="set-proxy"
+                              type="text"
+                              disabled={!settings}
+                              placeholder="留空自动感知系统代理; 或填 http://127.0.0.1:7890"
+                              value={settingsForm.globalProxy}
+                              onChange={(e) => setSettingsForm((p) => ({ ...p, globalProxy: e.target.value }))}
+                            />
+                            <span className="field-hint">留空时自动感知系统代理并按国内外邮箱智能回退；填写后严格仅走该代理</span>
+                          </div>
+                          <div className="field">
+                            <label htmlFor="set-hosts">额外信任主机名 (逗号分隔)</label>
+                            <input
+                              id="set-hosts"
+                              type="text"
+                              disabled={!settings}
+                              placeholder="例如 otp.myhome.ts.net"
+                              value={settingsForm.allowedHostsText}
+                              onChange={(e) => setSettingsForm((p) => ({ ...p, allowedHostsText: e.target.value }))}
+                            />
+                            <span className="field-hint">用于 Tailscale 或反向代理域名访问</span>
+                          </div>
+                        </div>
+                        {serverDirtyBar}
+                      </form>
+
+                      <section className="advanced-section">
+                        <h4 className="advanced-section-title">模拟验证码投递测试</h4>
+                        <div className="form-grid">
+                          <div className="field">
+                            <label htmlFor="sim-channel">来源渠道</label>
+                            <CustomSelect
+                              id="sim-channel"
+                              ariaLabel="来源渠道"
+                              value={simChannel}
+                              options={[
+                                { value: 'sms', label: '手机短信' },
+                                { value: 'email', label: '电子邮件' },
+                              ]}
+                              onChange={(val) => setSimChannel(val as 'sms' | 'email')}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="sim-sender">发件号码 / 邮箱</label>
+                            <input
+                              id="sim-sender"
+                              type="text"
+                              value={simSender}
+                              onChange={(e) => setSimSender(e.target.value)}
+                            />
+                          </div>
+                          <div className="field full">
+                            <label htmlFor="sim-body">测试文本内容</label>
+                            <textarea
+                              id="sim-body"
+                              rows={3}
+                              value={simBody}
+                              onChange={(e) => setSimBody(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                        <div style={{ marginTop: 4 }}>
+                          <button type="button" className="btn btn-primary btn-sm" onClick={handleQuickSimulate} disabled={simBusy}>
+                            <Send size={14} aria-hidden="true" />
+                            <span>{simBusy ? '发送中…' : '立即投递并实时推送'}</span>
+                          </button>
+                        </div>
+                      </section>
+
+                      <section className="advanced-section">
+                        <h4 className="advanced-section-title">
+                          Webhook 短信接入协议 (兼容 SmsForwarder / iOS 快捷指令)
+                        </h4>
+                        <span className="field-hint">
+                          无需安装安卓端时，可在 SmsForwarder 或 iOS 快捷指令自动化中配置 HTTP POST 推送到下方接口（开启访问密钥时需在请求头附带{' '}
+                          <code className="mono" translate="no">Authorization: Bearer &lt;密钥&gt;</code>）。
+                        </span>
+                        <div className="field-hint mono" translate="no">
+                          POST {info?.lanEndpoints?.[0] ?? 'http://127.0.0.1:18492'}/api/v1/ingest/sms
+                        </div>
+                        <CustomScrollArea
+                          axis="x"
+                          className="code-block-host"
+                          viewportClassName="code-block-viewport"
+                          contentClassName="code-block-inner"
+                          trackInset={6}
+                          minThumbSize={28}
+                          compact
+                        >
+                          <pre className="code-block" translate="no">
+                            {JSON.stringify(
+                              {
+                                deviceId: 'iqoo-neo7',
+                                deviceName: 'iQOO Neo 7',
+                                simSlot: 1,
+                                messageId: 'unique-msg-id',
+                                sender: '10690012345',
+                                body: '【Cloudflare】您的验证码是 482910，5分钟内有效。',
+                                redacted: false,
+                              },
+                              null,
+                              2
+                            )}
+                          </pre>
+                        </CustomScrollArea>
+                      </section>
                     </div>
-                    <CustomScrollArea
-                      axis="x"
-                      className="code-block-host"
-                      viewportClassName="code-block-viewport"
-                      contentClassName="code-block-inner"
-                      trackInset={6}
-                      minThumbSize={28}
-                      compact
-                    >
-                      <pre className="code-block" translate="no">
-                        {JSON.stringify(
-                          {
-                            deviceId: 'iqoo-neo7',
-                            deviceName: 'iQOO Neo 7',
-                            simSlot: 1,
-                            messageId: 'unique-msg-id',
-                            sender: '10690012345',
-                            body: '【Cloudflare】您的验证码是 482910，5分钟内有效。',
-                            redacted: false,
-                          },
-                          null,
-                          2
-                        )}
-                      </pre>
-                    </CustomScrollArea>
-                  </section>
-                </div>
-              </details>
-            </>
-          )}
+                  </details>
+                </>
+              );
+            })()}
         </CustomScrollArea>
       </div>
 

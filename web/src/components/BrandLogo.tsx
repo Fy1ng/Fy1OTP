@@ -35,7 +35,6 @@ export function BrandLogo({ size = 32, className }: BrandLogoProps) {
       </defs>
       <g clipPath={`url(#${clipId})`}>
         <rect width="128" height="128" fill={`url(#${bgId})`} />
-        <path d={SQUIRCLE_PATH} stroke="#FFFFFF" strokeOpacity="0.30" strokeWidth="3.2" />
         <g transform="translate(-15.23 -14.03) scale(1.1959)">
           <path
             d="M 32 45 C 32 39 36.8 34 43 34 H 88 C 93 34 95.8 39.8 92.6 43.7 L 83.2 55 H 43 C 36.8 55 32 50.6 32 45 Z"

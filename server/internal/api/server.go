@@ -299,6 +299,40 @@ func (s *Server) SubscribeEvents() (<-chan hub.Event, func()) {
 	return s.hub.SubscribeLocal()
 }
 
+// TrayStatusSnapshot returns the current active unread OTP count, earliest unread expiry time,
+// and whether any enabled mailbox worker is currently in a warning/error state.
+func (s *Server) TrayStatusSnapshot(now time.Time) (unreadCount int, nextExpiry time.Time, hasWarning bool) {
+	if s.otpStore != nil {
+		items, _ := s.otpStore.List("", false)
+		for _, item := range items {
+			if item.UsedAt != nil {
+				continue
+			}
+			if !item.ExpiresAt.IsZero() && !now.Before(item.ExpiresAt) {
+				continue
+			}
+			unreadCount++
+			if !item.ExpiresAt.IsZero() && (nextExpiry.IsZero() || item.ExpiresAt.Before(nextExpiry)) {
+				nextExpiry = item.ExpiresAt
+			}
+		}
+	}
+	if s.cfgStore != nil && s.mailMgr != nil {
+		cfg := s.cfgStore.Get()
+		for _, acc := range cfg.Accounts {
+			if !acc.Enabled {
+				continue
+			}
+			st := s.mailMgr.StatusOf(acc.ID).State
+			if st == mail.StateAuthError || st == mail.StateReconnecting {
+				hasWarning = true
+				break
+			}
+		}
+	}
+	return unreadCount, nextExpiry, hasWarning
+}
+
 // ConfigStore exposes the server config store.
 func (s *Server) ConfigStore() *config.Store {
 	return s.cfgStore

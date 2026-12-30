@@ -80,23 +80,29 @@ type Controller struct {
 	webFS        fs.FS
 	prefsStore   *config.DesktopPrefsStore
 	lanScanner   *discovery.CoalescedScanner
-	onNewOTP     func(otp.Entry)
-	onOTPEvent   func(OTPEvent)
-	onTestNotify func(*TestNotifyPreviewPrefs) error
-	openURL        func(string) error
-	winCtrl        WindowControls
-	opts           ControllerOptions
+	onNewOTP      func(otp.Entry)
+	onOTPEvent    func(OTPEvent)
+	onTrayStatus  func(TrayStatus)
+	onTestNotify  func(*TestNotifyPreviewPrefs) error
+	openURL       func(string) error
+	winCtrl       WindowControls
+	opts          ControllerOptions
 
-	modeMu          sync.Mutex // serializes mode/target transitions, start/stop, and listener hot-rebind commits
-	mu              sync.Mutex
-	localCore       *api.Server
-	localLn         net.Listener
-	localHTTP       *http.Server
-	localListen     string
-	localErr        string
-	localSubCancel  func()
-	remoteObsCancel context.CancelFunc
-	firewallState   FirewallStatus
+	modeMu                sync.Mutex // serializes mode/target transitions, start/stop, and listener hot-rebind commits
+	mu                    sync.Mutex
+	localCore             *api.Server
+	localLn               net.Listener
+	localHTTP             *http.Server
+	localListen           string
+	localErr              string
+	localSubCancel        func()
+	remoteObsCancel       context.CancelFunc
+	remoteConnState       string // "" | "connecting" | "connected" | "disconnected"
+	remoteActiveOTPs      map[string]time.Time
+	remoteAccountWarnings map[string]bool
+	trayStatus            TrayStatus
+	trayExpiryTimer       *time.Timer
+	firewallState         FirewallStatus
 	firewallErr     string
 	uacDeclined     bool
 	nativeNotifyOK  bool
@@ -130,16 +136,19 @@ func NewControllerWithOptions(dataDir string, webFS fs.FS, onNewOTP func(otp.Ent
 	}
 
 	c := &Controller{
-		dataDir:        dataDir,
-		webFS:          webFS,
-		prefsStore:     prefsStore,
-		lanScanner:     discovery.NewCoalescedScanner(discovery.ScanOptions{}),
-		onNewOTP:       onNewOTP,
-		onOTPEvent:     opts.OnOTPEvent,
-		opts:           opts,
-		firewallState:  FirewallNotNeeded,
-		nativeNotifyOK: true,
-		proxyConns:     make(map[*websocket.Conn]struct{}),
+		dataDir:               dataDir,
+		webFS:                 webFS,
+		prefsStore:            prefsStore,
+		lanScanner:            discovery.NewCoalescedScanner(discovery.ScanOptions{}),
+		onNewOTP:              onNewOTP,
+		onOTPEvent:            opts.OnOTPEvent,
+		opts:                  opts,
+		trayStatus:            TrayStatusOnline,
+		remoteActiveOTPs:      make(map[string]time.Time),
+		remoteAccountWarnings: make(map[string]bool),
+		firewallState:         FirewallNotNeeded,
+		nativeNotifyOK:        true,
+		proxyConns:            make(map[*websocket.Conn]struct{}),
 	}
 
 	// Start loopback-only desktop bridge server on an ephemeral port.
@@ -166,6 +175,7 @@ func NewControllerWithOptions(dataDir string, webFS fs.FS, onNewOTP func(otp.Ent
 		c.localErr = applyErr.Error()
 		c.mu.Unlock()
 	}
+	c.recomputeTrayStatus()
 	return c, nil
 }
 
@@ -188,6 +198,116 @@ func (c *Controller) SetOTPEventHandler(fn func(OTPEvent)) {
 	c.mu.Lock()
 	c.onOTPEvent = fn
 	c.mu.Unlock()
+}
+
+// SetTrayStatusHandler registers the callback fired whenever the computed system tray dot status changes.
+func (c *Controller) SetTrayStatusHandler(fn func(TrayStatus)) {
+	c.mu.Lock()
+	c.onTrayStatus = fn
+	cur := c.trayStatus
+	c.mu.Unlock()
+	if fn != nil {
+		fn(cur)
+	}
+}
+
+// CurrentTrayStatus returns the latest computed system tray status.
+func (c *Controller) CurrentTrayStatus() TrayStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.trayStatus
+}
+
+func (c *Controller) recomputeTrayStatus() {
+	prefs := c.prefsStore.Get()
+	now := time.Now().UTC()
+
+	c.mu.Lock()
+	if c.closed {
+		if c.trayExpiryTimer != nil {
+			c.trayExpiryTimer.Stop()
+			c.trayExpiryTimer = nil
+		}
+		c.mu.Unlock()
+		return
+	}
+	mode := prefs.Mode
+	core := c.localCore
+	localErr := c.localErr
+	remoteState := c.remoteConnState
+	var (
+		nextStatus TrayStatus
+		nextExpiry time.Time
+	)
+	if mode == "remote" {
+		unread := 0
+		for id, exp := range c.remoteActiveOTPs {
+			if !exp.IsZero() && !now.Before(exp) {
+				delete(c.remoteActiveOTPs, id)
+				continue
+			}
+			unread++
+			if !exp.IsZero() && (nextExpiry.IsZero() || exp.Before(nextExpiry)) {
+				nextExpiry = exp
+			}
+		}
+		hasWarn := remoteState == "connecting" || remoteState == ""
+		if !hasWarn {
+			for _, w := range c.remoteAccountWarnings {
+				if w {
+					hasWarn = true
+					break
+				}
+			}
+		}
+		disconnected := remoteState == "disconnected" || strings.TrimSpace(prefs.RemoteURL) == ""
+		nextStatus = ComputeTrayStatus(TrayStatusInput{
+			Disconnected: disconnected,
+			UnreadCount:  unread,
+			HasWarning:   hasWarn,
+		})
+	} else {
+		c.mu.Unlock()
+		if core == nil || strings.TrimSpace(localErr) != "" {
+			nextStatus = TrayStatusDisconnected
+		} else {
+			unread, exp, warn := core.TrayStatusSnapshot(now)
+			nextExpiry = exp
+			nextStatus = ComputeTrayStatus(TrayStatusInput{
+				Disconnected: false,
+				UnreadCount:  unread,
+				HasWarning:   warn,
+			})
+		}
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return
+		}
+	}
+
+	if c.trayExpiryTimer != nil {
+		c.trayExpiryTimer.Stop()
+		c.trayExpiryTimer = nil
+	}
+	if !nextExpiry.IsZero() {
+		delay := time.Until(nextExpiry) + 50*time.Millisecond
+		if delay < 50*time.Millisecond {
+			delay = 50 * time.Millisecond
+		}
+		c.trayExpiryTimer = time.AfterFunc(delay, func() {
+			c.recomputeTrayStatus()
+		})
+	}
+
+	changed := c.trayStatus != nextStatus
+	c.trayStatus = nextStatus
+	cb := c.onTrayStatus
+	c.mu.Unlock()
+
+	if changed && cb != nil {
+		cb(nextStatus)
+	}
 }
 
 // SetTestNotifyHandler registers the callback executed when the user clicks "发送测试通知" in Settings.
@@ -454,6 +574,10 @@ func (c *Controller) Close() {
 	c.modeMu.Lock()
 	c.mu.Lock()
 	c.closed = true
+	if c.trayExpiryTimer != nil {
+		c.trayExpiryTimer.Stop()
+		c.trayExpiryTimer = nil
+	}
 	oldRemoteTr := c.remoteTr
 	c.remoteTr = nil
 	c.remoteTrFor = ""
@@ -548,11 +672,26 @@ func (c *Controller) applyCurrentModeLocked() error {
 		c.localErr = ""
 		c.firewallState = FirewallNotNeeded
 		c.firewallErr = ""
+		c.remoteActiveOTPs = make(map[string]time.Time)
+		c.remoteAccountWarnings = make(map[string]bool)
+		if strings.TrimSpace(prefs.RemoteURL) == "" {
+			c.remoteConnState = "disconnected"
+		} else {
+			c.remoteConnState = "connecting"
+		}
 		c.mu.Unlock()
 		c.startRemoteObserverLocked(epoch, prefs.RemoteURL, prefs.RemoteToken)
+		c.recomputeTrayStatus()
 		return nil
 	}
-	return c.startLocalLocked(epoch)
+	err := c.startLocalLocked(epoch)
+	if err != nil {
+		c.mu.Lock()
+		c.localErr = err.Error()
+		c.mu.Unlock()
+	}
+	c.recomputeTrayStatus()
+	return err
 }
 
 func buildRemoteWSURL(rawBase string) (string, *url.URL, error) {
@@ -612,6 +751,7 @@ func (c *Controller) runRemoteObserver(ctx context.Context, epoch uint64, remote
 	activeRemoteIDs := make(map[string]struct{})
 	backoff := 2 * time.Second
 	const maxBackoff = 30 * time.Second
+	consecutiveFails := 0
 
 	for {
 		if ctx.Err() != nil || c.currentTargetEpoch() != epoch {
@@ -634,6 +774,17 @@ func (c *Controller) runRemoteObserver(ctx context.Context, epoch uint64, remote
 		}
 		conn, _, err := wsDialer.DialContext(ctx, wsURL, hdr)
 		if err != nil {
+			consecutiveFails++
+			c.mu.Lock()
+			if c.targetEpoch == epoch {
+				if consecutiveFails >= 2 {
+					c.remoteConnState = "disconnected"
+				} else {
+					c.remoteConnState = "connecting"
+				}
+			}
+			c.mu.Unlock()
+			c.recomputeTrayStatus()
 			select {
 			case <-ctx.Done():
 				return
@@ -648,7 +799,14 @@ func (c *Controller) runRemoteObserver(ctx context.Context, epoch uint64, remote
 			}
 		}
 
+		consecutiveFails = 0
 		backoff = 2 * time.Second
+		c.mu.Lock()
+		if c.targetEpoch == epoch {
+			c.remoteConnState = "connected"
+		}
+		c.mu.Unlock()
+		c.recomputeTrayStatus()
 		stopConn := make(chan struct{})
 		go func() {
 			select {
@@ -702,6 +860,7 @@ func (c *Controller) runRemoteObserver(ctx context.Context, epoch uint64, remote
 				if json.Unmarshal(env.Data, &snap) == nil {
 					nowUTC := time.Now().UTC()
 					liveInSnap := make(map[string]struct{}, len(snap.OTPs))
+					nextRemoteMap := make(map[string]time.Time, len(snap.OTPs))
 					for _, it := range snap.OTPs {
 						if it.ID == "" {
 							continue
@@ -709,6 +868,7 @@ func (c *Controller) runRemoteObserver(ctx context.Context, epoch uint64, remote
 						seenIDs[it.ID] = struct{}{}
 						if it.UsedAt == nil && (it.ExpiresAt.IsZero() || nowUTC.Before(it.ExpiresAt)) {
 							liveInSnap[it.ID] = struct{}{}
+							nextRemoteMap[it.ID] = it.ExpiresAt
 						}
 					}
 					for prevID := range activeRemoteIDs {
@@ -717,6 +877,29 @@ func (c *Controller) runRemoteObserver(ctx context.Context, epoch uint64, remote
 						}
 					}
 					activeRemoteIDs = liveInSnap
+					c.mu.Lock()
+					if c.targetEpoch == epoch {
+						c.remoteActiveOTPs = nextRemoteMap
+					}
+					c.mu.Unlock()
+					c.recomputeTrayStatus()
+				}
+			case "account.status":
+				var st struct {
+					AccountID string `json:"accountId"`
+					State     string `json:"state"`
+				}
+				if json.Unmarshal(env.Data, &st) == nil && st.AccountID != "" {
+					c.mu.Lock()
+					if c.targetEpoch == epoch {
+						if st.State == "auth_error" || st.State == "reconnecting" {
+							c.remoteAccountWarnings[st.AccountID] = true
+						} else {
+							delete(c.remoteAccountWarnings, st.AccountID)
+						}
+					}
+					c.mu.Unlock()
+					c.recomputeTrayStatus()
 				}
 			case "otp.new":
 				var entry otp.Entry
@@ -729,6 +912,16 @@ func (c *Controller) runRemoteObserver(ctx context.Context, epoch uint64, remote
 					if len(seenIDs) > 256 {
 						seenIDs = map[string]struct{}{entry.ID: {}}
 					}
+					c.mu.Lock()
+					if c.targetEpoch == epoch {
+						if entry.UsedAt == nil {
+							c.remoteActiveOTPs[entry.ID] = entry.ExpiresAt
+						} else {
+							delete(c.remoteActiveOTPs, entry.ID)
+						}
+					}
+					c.mu.Unlock()
+					c.recomputeTrayStatus()
 					cp := entry
 					c.emitOTPEvent(OTPEvent{
 						Epoch:    epoch,
@@ -744,6 +937,12 @@ func (c *Controller) runRemoteObserver(ctx context.Context, epoch uint64, remote
 				}
 				if json.Unmarshal(env.Data, &d) == nil && d.ID != "" {
 					delete(activeRemoteIDs, d.ID)
+					c.mu.Lock()
+					if c.targetEpoch == epoch {
+						delete(c.remoteActiveOTPs, d.ID)
+					}
+					c.mu.Unlock()
+					c.recomputeTrayStatus()
 					c.emitOTPEvent(OTPEvent{Epoch: epoch, Kind: OTPEventUsed, ID: d.ID})
 				}
 			case "otp.deleted":
@@ -752,11 +951,23 @@ func (c *Controller) runRemoteObserver(ctx context.Context, epoch uint64, remote
 				}
 				if json.Unmarshal(env.Data, &d) == nil && d.ID != "" {
 					delete(activeRemoteIDs, d.ID)
+					c.mu.Lock()
+					if c.targetEpoch == epoch {
+						delete(c.remoteActiveOTPs, d.ID)
+					}
+					c.mu.Unlock()
+					c.recomputeTrayStatus()
 					c.emitOTPEvent(OTPEvent{Epoch: epoch, Kind: OTPEventDeleted, ID: d.ID})
 				}
 			case "otp.cleared":
 				seenIDs = make(map[string]struct{})
 				activeRemoteIDs = make(map[string]struct{})
+				c.mu.Lock()
+				if c.targetEpoch == epoch {
+					c.remoteActiveOTPs = make(map[string]time.Time)
+				}
+				c.mu.Unlock()
+				c.recomputeTrayStatus()
 				c.emitOTPEvent(OTPEvent{Epoch: epoch, Kind: OTPEventCleared})
 			}
 		}
@@ -764,6 +975,13 @@ func (c *Controller) runRemoteObserver(ctx context.Context, epoch uint64, remote
 		close(pingDone)
 		close(stopConn)
 		_ = conn.Close()
+
+		c.mu.Lock()
+		if c.targetEpoch == epoch {
+			c.remoteConnState = "connecting"
+		}
+		c.mu.Unlock()
+		c.recomputeTrayStatus()
 
 		select {
 		case <-ctx.Done():
@@ -899,6 +1117,8 @@ func (c *Controller) forwardLocalHubEvents(epoch uint64, ch <-chan hub.Event) {
 			continue
 		}
 		switch ev.Type {
+		case "account.status":
+			c.recomputeTrayStatus()
 		case "otp.new":
 			if entry, ok := ev.Data.(otp.Entry); ok && entry.ID != "" {
 				_, alreadySeen := seenIDs[entry.ID]
@@ -906,6 +1126,7 @@ func (c *Controller) forwardLocalHubEvents(epoch uint64, ch <-chan hub.Event) {
 				if len(seenIDs) > 256 {
 					seenIDs = map[string]struct{}{entry.ID: {}}
 				}
+				c.recomputeTrayStatus()
 				cp := entry
 				c.emitOTPEvent(OTPEvent{
 					Epoch:    epoch,
@@ -918,17 +1139,20 @@ func (c *Controller) forwardLocalHubEvents(epoch uint64, ch <-chan hub.Event) {
 		case "otp.used":
 			if m, ok := ev.Data.(map[string]any); ok {
 				if id, _ := m["id"].(string); id != "" {
+					c.recomputeTrayStatus()
 					c.emitOTPEvent(OTPEvent{Epoch: epoch, Kind: OTPEventUsed, ID: id})
 				}
 			}
 		case "otp.deleted":
 			if m, ok := ev.Data.(map[string]any); ok {
 				if id, _ := m["id"].(string); id != "" {
+					c.recomputeTrayStatus()
 					c.emitOTPEvent(OTPEvent{Epoch: epoch, Kind: OTPEventDeleted, ID: id})
 				}
 			}
 		case "otp.cleared":
 			seenIDs = make(map[string]struct{})
+			c.recomputeTrayStatus()
 			c.emitOTPEvent(OTPEvent{Epoch: epoch, Kind: OTPEventCleared})
 		}
 	}

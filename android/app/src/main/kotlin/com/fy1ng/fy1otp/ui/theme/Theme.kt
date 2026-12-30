@@ -206,11 +206,6 @@ fun Fy1OtpBrandLogo(
                 endY = 128f * s,
             ),
         )
-        drawPath(
-            path = squircle,
-            color = Color.White.copy(alpha = 0.30f),
-            style = Stroke(width = 3.2f * s),
-        )
 
         val gScale = 1.1959f * s
         val gx = -15.23f * s

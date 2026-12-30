@@ -273,7 +273,27 @@ func main() {
 	if runtime.GOOS == "darwin" {
 		t.SetTemplateIcon(desktop.TrayTemplateIconPNG())
 	} else {
-		t.SetIcon(desktop.TrayIconPNG())
+		initStatus := ctrl.CurrentTrayStatus()
+		t.SetIcon(desktop.TrayStatusIconPNG(initStatus, false))
+		t.SetDarkModeIcon(desktop.TrayStatusIconPNG(initStatus, true))
+
+		var (
+			statusMu   sync.Mutex
+			lastStatus = initStatus
+		)
+		ctrl.SetTrayStatusHandler(func(st desktop.TrayStatus) {
+			statusMu.Lock()
+			if st == lastStatus {
+				statusMu.Unlock()
+				return
+			}
+			lastStatus = st
+			statusMu.Unlock()
+			application.InvokeAsync(func() {
+				t.SetIcon(desktop.TrayStatusIconPNG(st, false))
+				t.SetDarkModeIcon(desktop.TrayStatusIconPNG(st, true))
+			})
+		})
 	}
 	t.SetTooltip("Fy1OTP · 实时验证码中转")
 
