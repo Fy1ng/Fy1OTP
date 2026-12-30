@@ -250,6 +250,7 @@ export function App() {
   const [runtimeSaveBusy, setRuntimeSaveBusy] = useState(false);
   const [serverSaveBusy, setServerSaveBusy] = useState(false);
   const [webhookCopied, setWebhookCopied] = useState(false);
+  const [webhookPayloadCopied, setWebhookPayloadCopied] = useState(false);
   const [autosaveBadge, setAutosaveBadge] = useState<{ visible: boolean; text: string }>({
     visible: false,
     text: '已自动保存',
@@ -260,6 +261,7 @@ export function App() {
   bootstrapRef.current = bootstrap;
   const autosaveTimerRef = useRef<number | null>(null);
   const webhookCopyTimerRef = useRef<number | null>(null);
+  const webhookPayloadCopyTimerRef = useRef<number | null>(null);
   const instantSaveSeqRef = useRef<number>(0);
   const durationCommitTimerRef = useRef<number | null>(null);
   const [lanScanBusy, setLanScanBusy] = useState(false);
@@ -357,6 +359,9 @@ export function App() {
       }
       if (webhookCopyTimerRef.current !== null) {
         window.clearTimeout(webhookCopyTimerRef.current);
+      }
+      if (webhookPayloadCopyTimerRef.current !== null) {
+        window.clearTimeout(webhookPayloadCopyTimerRef.current);
       }
       if (durationCommitTimerRef.current !== null) {
         window.clearTimeout(durationCommitTimerRef.current);
@@ -3498,6 +3503,7 @@ export function App() {
                         </span>
                         {(() => {
                           const webhookEndpoint = `${info?.lanEndpoints?.[0] ?? 'http://127.0.0.1:18492'}/api/v1/ingest/sms`;
+                          const webhookPayload = '{ "body": "短信正文", "sender": "发件号码(可选)" }';
                           return (
                             <>
                               <div className="webhook-endpoint-row">
@@ -3542,8 +3548,39 @@ export function App() {
                               <div className="webhook-payload-row">
                                 <span className="webhook-payload-label">JSON 请求体</span>
                                 <code className="webhook-payload-code mono" translate="no">
-                                  {'{ "body": "短信正文", "sender": "发件号码(可选)" }'}
+                                  {webhookPayload}
                                 </code>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={async () => {
+                                    try {
+                                      await navigator.clipboard.writeText(webhookPayload);
+                                      setWebhookPayloadCopied(true);
+                                      if (webhookPayloadCopyTimerRef.current !== null) {
+                                        window.clearTimeout(webhookPayloadCopyTimerRef.current);
+                                      }
+                                      webhookPayloadCopyTimerRef.current = window.setTimeout(() => {
+                                        setWebhookPayloadCopied(false);
+                                        webhookPayloadCopyTimerRef.current = null;
+                                      }, 1800);
+                                    } catch {
+                                      flashNotice('error', '复制失败, 请手动选中下方 JSON 模板复制.');
+                                    }
+                                  }}
+                                >
+                                  {webhookPayloadCopied ? (
+                                    <>
+                                      <Check size={13} aria-hidden="true" />
+                                      <span>已复制</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy size={13} aria-hidden="true" />
+                                      <span>复制 JSON</span>
+                                    </>
+                                  )}
+                                </button>
                               </div>
                             </>
                           );
