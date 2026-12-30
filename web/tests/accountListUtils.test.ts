@@ -3,11 +3,15 @@ import test from 'node:test';
 import {
   buildAccountSubline,
   collectPlatformCounts,
+  computeDragRowShifts,
+  computeDragSettleDeltaY,
+  computeDragTargetIndex,
   filterAndSortAccounts,
   getAccountPrimaryBadge,
   moveAccountIdByStep,
   needsInlineOAuthAction,
   reorderAccountIds,
+  reorderVisibleAccountsByIndex,
   type AccountSortableItem,
 } from '../src/components/accountListUtils.ts';
 
@@ -200,4 +204,40 @@ test('getAccountPrimaryBadge and needsInlineOAuthAction keep healthy OAuth rows 
     }),
     { text: 'Gmail API 轮询', cls: 'ok' }
   );
+});
+
+test('drag geometry helpers compute pixel-exact target index, neighbor shifts, and settle delta for variable heights', () => {
+  // Variable heights with 4px gap: row0=0..100 (h=100), row1=104..164 (h=60), row2=168..228 (h=60)
+  const tops = [0, 104, 168];
+  const heights = [100, 60, 60];
+
+  // Drag row 0 downward past row 1 midpoint (134) and row 2 midpoint (198)
+  assert.equal(computeDragTargetIndex(tops, heights, 0, 120), 0);
+  assert.equal(computeDragTargetIndex(tops, heights, 0, 135), 1);
+  assert.equal(computeDragTargetIndex(tops, heights, 0, 199), 2);
+
+  // Shifts & settle for row 0 -> index 2: row1 moves to 0..60 (-104), row2 moves to 64..124 (-104), row0 settles at 128..228 (+128)
+  assert.deepEqual(computeDragRowShifts(tops, heights, 0, 2), [0, -104, -104]);
+  assert.equal(computeDragSettleDeltaY(tops, heights, 0, 2), 128);
+
+  // Drag row 2 upward past row 1 midpoint (134) and row 0 midpoint (50)
+  assert.equal(computeDragTargetIndex(tops, heights, 2, 133), 1);
+  assert.equal(computeDragTargetIndex(tops, heights, 2, 49), 0);
+
+  // Shifts & settle for row 2 -> index 0: row0 moves to 64..164 (+64), row1 moves to 168..228 (+64), row2 settles at 0..60 (-168)
+  assert.deepEqual(computeDragRowShifts(tops, heights, 2, 0), [64, 64, 0]);
+  assert.equal(computeDragSettleDeltaY(tops, heights, 2, 0), -168);
+
+  // No-op when dropped in original slot
+  assert.deepEqual(computeDragRowShifts(tops, heights, 1, 1), [0, 0, 0]);
+  assert.equal(computeDragSettleDeltaY(tops, heights, 1, 1), 0);
+});
+
+test('reorderVisibleAccountsByIndex preserves filtered-out accounts on upward and downward index moves', () => {
+  const all = ['a1', 'a2', 'a3', 'a4', 'a5'];
+  const visible = ['a1', 'a4'];
+  assert.deepEqual(reorderVisibleAccountsByIndex(all, visible, 0, 1), ['a2', 'a3', 'a4', 'a1', 'a5']);
+  assert.deepEqual(reorderVisibleAccountsByIndex(all, visible, 1, 0), ['a4', 'a1', 'a2', 'a3', 'a5']);
+  assert.deepEqual(reorderVisibleAccountsByIndex(all, visible, 1, 1), all);
+  assert.deepEqual(reorderVisibleAccountsByIndex(all, visible, -1, 1), all);
 });

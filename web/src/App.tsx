@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Bell,
@@ -27,11 +27,14 @@ import { ActionMenu, type ActionMenuItem } from './components/ActionMenu';
 import {
   buildAccountSubline,
   collectPlatformCounts,
+  computeDragRowShifts,
+  computeDragSettleDeltaY,
+  computeDragTargetIndex,
   filterAndSortAccounts,
   getAccountPrimaryBadge,
   moveAccountIdByStep,
   needsInlineOAuthAction,
-  reorderAccountIds,
+  reorderVisibleAccountsByIndex,
   type AccountSortMode,
 } from './components/accountListUtils';
 import { BrandLogo } from './components/BrandLogo';
@@ -132,16 +135,31 @@ export function App() {
   });
   const [dragState, setDragState] = useState<{
     draggedId: string;
-    targetId: string;
-    position: 'before' | 'after';
+    fromIndex: number;
+    toIndex: number;
+    phase: 'dragging' | 'settling';
+    settleDeltaY: number;
+    rowShifts: Record<string, number>;
   } | null>(null);
   const accountListRef = useRef<HTMLDivElement | null>(null);
   const activeDragPointerRef = useRef<{
     pointerId: number;
     draggedId: string;
-    targetId: string;
-    position: 'before' | 'after';
+    fromIndex: number;
+    toIndex: number;
+    startClientY: number;
+    deltaY: number;
+    minDeltaY: number;
+    maxDeltaY: number;
+    visibleIds: string[];
+    rowTops: number[];
+    rowHeights: number[];
+    draggedEl: HTMLElement | null;
   } | null>(null);
+  const dragSettleTimerRef = useRef<number | null>(null);
+  const pendingSettleCommitRef = useRef<(() => void) | null>(null);
+  const flipSnapshotRef = useRef<Map<string, number> | null>(null);
+  const flipCleanupTimerRef = useRef<number | null>(null);
 
   // OAuth modal state
   const [oauthAccount, setOAuthAccount] = useState<EmailAccount | null>(null);
@@ -329,16 +347,39 @@ export function App() {
     void api.closeDesktopWindow().catch(() => {});
   }, []);
 
+  const prefersReducedMotion = useCallback(() => {
+    try {
+      return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const captureAccountFlipSnapshot = useCallback(() => {
+    if (prefersReducedMotion()) return;
+    const container = accountListRef.current;
+    if (!container) return;
+    const rows = container.querySelectorAll<HTMLElement>('.account-row[data-account-id]');
+    if (rows.length < 2) return;
+    const map = new Map<string, number>();
+    rows.forEach((row) => {
+      const id = row.dataset.accountId;
+      if (id) map.set(id, row.getBoundingClientRect().top);
+    });
+    flipSnapshotRef.current = map;
+  }, [prefersReducedMotion]);
+
   const handleSortModeChange = useCallback((next: string) => {
     const mode: AccountSortMode =
       next === 'created_desc' || next === 'created_asc' || next === 'platform' ? next : 'custom';
+    captureAccountFlipSnapshot();
     setAccountSortMode(mode);
     try {
       window.localStorage.setItem('fy1otp_accounts_sort_mode', mode);
     } catch {
       // ignore storage errors
     }
-  }, []);
+  }, [captureAccountFlipSnapshot]);
 
   const accountPlatformBuckets = useMemo(() => collectPlatformCounts(accounts), [accounts]);
 
@@ -360,6 +401,55 @@ export function App() {
       }),
     [accounts, accountPlatformFilter, accountSearchQuery, accountSortMode]
   );
+
+  // Smooth FLIP transition for keyboard ArrowUp/ArrowDown and sort-mode switching.
+  useLayoutEffect(() => {
+    const prevTops = flipSnapshotRef.current;
+    if (!prevTops) return;
+    flipSnapshotRef.current = null;
+    if (dragState || prefersReducedMotion()) return;
+    const container = accountListRef.current;
+    if (!container) return;
+
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('.account-row[data-account-id]'));
+    const moved: Array<{ el: HTMLElement; dy: number }> = [];
+    // Phase 1: batch all DOM reads
+    for (const el of rows) {
+      const id = el.dataset.accountId;
+      if (!id) continue;
+      const oldTop = prevTops.get(id);
+      if (oldTop === undefined) continue;
+      const dy = oldTop - el.getBoundingClientRect().top;
+      if (Math.abs(dy) >= 0.5) {
+        moved.push({ el, dy });
+      }
+    }
+    if (moved.length === 0) return;
+
+    // Phase 2: batch inverted transforms without transition
+    for (const { el, dy } of moved) {
+      el.style.transition = 'none';
+      el.style.transform = `translate3d(0, ${dy}px, 0)`;
+    }
+    // Single forced reflow before playing forward transition
+    void container.getBoundingClientRect();
+
+    // Phase 3: animate cleanly back to resting slot
+    for (const { el } of moved) {
+      el.style.transition = 'transform 190ms cubic-bezier(0.2, 0.9, 0.2, 1)';
+      el.style.transform = 'translate3d(0, 0, 0)';
+    }
+    if (flipCleanupTimerRef.current !== null) {
+      window.clearTimeout(flipCleanupTimerRef.current);
+    }
+    flipCleanupTimerRef.current = window.setTimeout(() => {
+      flipCleanupTimerRef.current = null;
+      for (const { el } of moved) {
+        el.style.transition = '';
+        el.style.transform = '';
+      }
+    }, 210);
+  }, [visibleAccounts, dragState, prefersReducedMotion]);
 
   const commitAccountReorder = useCallback(
     async (nextIds: string[]) => {
@@ -388,15 +478,102 @@ export function App() {
     [accounts, flashNotice]
   );
 
-  const cancelAccountDrag = useCallback(() => {
-    if (!activeDragPointerRef.current) return;
-    activeDragPointerRef.current = null;
-    document.body.classList.remove('cscroll-dragging');
-    setDragState(null);
+  const flushPendingSettle = useCallback(() => {
+    if (dragSettleTimerRef.current !== null) {
+      window.clearTimeout(dragSettleTimerRef.current);
+      dragSettleTimerRef.current = null;
+    }
+    const commit = pendingSettleCommitRef.current;
+    pendingSettleCommitRef.current = null;
+    if (commit) {
+      commit();
+    }
   }, []);
+
+  const buildRowShiftMap = useCallback(
+    (visibleIds: readonly string[], rowTops: readonly number[], rowHeights: readonly number[], fromIndex: number, toIndex: number) => {
+      const shifts = computeDragRowShifts(rowTops, rowHeights, fromIndex, toIndex);
+      const map: Record<string, number> = {};
+      for (let i = 0; i < visibleIds.length; i++) {
+        if (shifts[i] !== 0) {
+          map[visibleIds[i]] = shifts[i];
+        }
+      }
+      return map;
+    },
+    []
+  );
+
+  const finishAccountDragWithSettle = useCallback(
+    (cur: NonNullable<typeof activeDragPointerRef.current>, commitOrder: boolean) => {
+      activeDragPointerRef.current = null;
+      document.body.classList.remove('cscroll-dragging');
+
+      const finalToIndex = commitOrder ? cur.toIndex : cur.fromIndex;
+      const changed = commitOrder && finalToIndex !== cur.fromIndex;
+      const nextIds = changed
+        ? reorderVisibleAccountsByIndex(
+            accounts.map((a) => a.id),
+            cur.visibleIds,
+            cur.fromIndex,
+            finalToIndex
+          )
+        : null;
+
+      const finalize = () => {
+        if (cur.draggedEl) {
+          cur.draggedEl.style.transform = '';
+        }
+        setDragState(null);
+        if (nextIds) {
+          void commitAccountReorder(nextIds);
+        }
+      };
+
+      const settleDeltaY = computeDragSettleDeltaY(cur.rowTops, cur.rowHeights, cur.fromIndex, finalToIndex);
+      const remainingTravel = Math.abs(settleDeltaY - cur.deltaY);
+      const shouldAnimateSettle = !prefersReducedMotion() && (remainingTravel >= 0.5 || Math.abs(cur.deltaY) >= 0.5);
+
+      if (!shouldAnimateSettle) {
+        finalize();
+        return;
+      }
+
+      const rowShifts = buildRowShiftMap(cur.visibleIds, cur.rowTops, cur.rowHeights, cur.fromIndex, finalToIndex);
+      setDragState({
+        draggedId: cur.draggedId,
+        fromIndex: cur.fromIndex,
+        toIndex: finalToIndex,
+        phase: 'settling',
+        settleDeltaY,
+        rowShifts,
+      });
+
+      pendingSettleCommitRef.current = finalize;
+      dragSettleTimerRef.current = window.setTimeout(() => {
+        dragSettleTimerRef.current = null;
+        const fn = pendingSettleCommitRef.current;
+        pendingSettleCommitRef.current = null;
+        if (fn) fn();
+      }, 195);
+    },
+    [accounts, buildRowShiftMap, commitAccountReorder, prefersReducedMotion]
+  );
+
+  const cancelAccountDrag = useCallback(() => {
+    const cur = activeDragPointerRef.current;
+    if (!cur) return;
+    finishAccountDragWithSettle(cur, false);
+  }, [finishAccountDragWithSettle]);
 
   useEffect(() => {
     return () => {
+      if (dragSettleTimerRef.current !== null) {
+        window.clearTimeout(dragSettleTimerRef.current);
+      }
+      if (flipCleanupTimerRef.current !== null) {
+        window.clearTimeout(flipCleanupTimerRef.current);
+      }
       if (activeDragPointerRef.current) {
         activeDragPointerRef.current = null;
         document.body.classList.remove('cscroll-dragging');
@@ -406,63 +583,109 @@ export function App() {
 
   const handleAccountDragStart = useCallback(
     (accountId: string, e: React.PointerEvent<HTMLButtonElement>) => {
-      if (e.button !== 0 || accountSortMode !== 'custom' || accounts.length < 2) return;
+      if (e.button !== 0 || accountSortMode !== 'custom' || visibleAccounts.length < 2) return;
+      flushPendingSettle();
+      const container = accountListRef.current;
+      if (!container) return;
+
+      const rows = Array.from(container.querySelectorAll<HTMLElement>('.account-row[data-account-id]'));
+      const visibleIds: string[] = [];
+      const rowTops: number[] = [];
+      const rowHeights: number[] = [];
+      let draggedEl: HTMLElement | null = null;
+      let fromIndex = -1;
+
+      for (const row of rows) {
+        const rid = row.dataset.accountId;
+        if (!rid) continue;
+        const rect = row.getBoundingClientRect();
+        if (rid === accountId) {
+          fromIndex = visibleIds.length;
+          draggedEl = row;
+        }
+        visibleIds.push(rid);
+        rowTops.push(rect.top);
+        rowHeights.push(rect.height);
+      }
+      if (fromIndex < 0 || visibleIds.length < 2) return;
+
       e.preventDefault();
       e.stopPropagation();
-      const initial = {
+
+      const firstTop = rowTops[0];
+      const lastBottom = rowTops[rowTops.length - 1] + rowHeights[rowHeights.length - 1];
+      const minDeltaY = firstTop - rowTops[fromIndex] - 6;
+      const maxDeltaY = lastBottom - (rowTops[fromIndex] + rowHeights[fromIndex]) + 6;
+
+      activeDragPointerRef.current = {
         pointerId: e.pointerId,
         draggedId: accountId,
-        targetId: accountId,
-        position: 'before' as const,
+        fromIndex,
+        toIndex: fromIndex,
+        startClientY: e.clientY,
+        deltaY: 0,
+        minDeltaY,
+        maxDeltaY,
+        visibleIds,
+        rowTops,
+        rowHeights,
+        draggedEl,
       };
-      activeDragPointerRef.current = initial;
       document.body.classList.add('cscroll-dragging');
-      setDragState({ draggedId: accountId, targetId: accountId, position: 'before' });
+      setDragState({
+        draggedId: accountId,
+        fromIndex,
+        toIndex: fromIndex,
+        phase: 'dragging',
+        settleDeltaY: 0,
+        rowShifts: {},
+      });
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
         // ignore synthetic pointer capture failures
       }
     },
-    [accountSortMode, accounts.length]
+    [accountSortMode, flushPendingSettle, visibleAccounts.length]
   );
 
-  const handleAccountDragMove = useCallback((e: React.PointerEvent<HTMLButtonElement>) => {
-    const cur = activeDragPointerRef.current;
-    if (!cur || cur.pointerId !== e.pointerId) return;
-    const container = accountListRef.current;
-    if (!container) return;
+  const handleAccountDragMove = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      const cur = activeDragPointerRef.current;
+      if (!cur || cur.pointerId !== e.pointerId) return;
 
-    const rows = Array.from(container.querySelectorAll<HTMLElement>('.account-row[data-account-id]'));
-    if (rows.length === 0) return;
+      const rawDeltaY = e.clientY - cur.startClientY;
+      const clampedDeltaY = Math.max(cur.minDeltaY, Math.min(cur.maxDeltaY, rawDeltaY));
+      cur.deltaY = clampedDeltaY;
 
-    let nextTarget = rows[rows.length - 1].dataset.accountId ?? cur.targetId;
-    let nextPos: 'before' | 'after' = 'after';
-
-    for (const row of rows) {
-      const rid = row.dataset.accountId;
-      if (!rid) continue;
-      const rect = row.getBoundingClientRect();
-      const midY = rect.top + rect.height / 2;
-      if (e.clientY < midY) {
-        nextTarget = rid;
-        nextPos = 'before';
-        break;
+      if (cur.draggedEl) {
+        const scale = prefersReducedMotion() ? 1 : 1.012;
+        cur.draggedEl.style.transform = `translate3d(0, ${clampedDeltaY}px, 0) scale(${scale})`;
       }
-      nextTarget = rid;
-      nextPos = 'after';
-    }
 
-    if (nextTarget !== cur.targetId || nextPos !== cur.position) {
-      cur.targetId = nextTarget;
-      cur.position = nextPos;
-      setDragState({
-        draggedId: cur.draggedId,
-        targetId: nextTarget,
-        position: nextPos,
-      });
-    }
-  }, []);
+      const initialCenterY = cur.rowTops[cur.fromIndex] + cur.rowHeights[cur.fromIndex] / 2;
+      const nextToIndex = computeDragTargetIndex(
+        cur.rowTops,
+        cur.rowHeights,
+        cur.fromIndex,
+        initialCenterY + clampedDeltaY
+      );
+
+      if (nextToIndex !== cur.toIndex) {
+        cur.toIndex = nextToIndex;
+        const rowShifts = buildRowShiftMap(cur.visibleIds, cur.rowTops, cur.rowHeights, cur.fromIndex, nextToIndex);
+        setDragState({
+          draggedId: cur.draggedId,
+          fromIndex: cur.fromIndex,
+          toIndex: nextToIndex,
+          phase: 'dragging',
+          settleDeltaY: 0,
+          rowShifts,
+        });
+      }
+    },
+    [buildRowShiftMap, prefersReducedMotion]
+  );
 
   const handleAccountDragEnd = useCallback(
     (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -475,28 +698,22 @@ export function App() {
       } catch {
         // ignore release errors
       }
-      activeDragPointerRef.current = null;
-      document.body.classList.remove('cscroll-dragging');
-      setDragState(null);
-
-      if (cur.targetId && cur.targetId !== cur.draggedId) {
-        const nextIds = reorderAccountIds(
-          accounts.map((a) => a.id),
-          cur.draggedId,
-          cur.targetId,
-          cur.position
-        );
-        void commitAccountReorder(nextIds);
-      }
+      finishAccountDragWithSettle(cur, true);
     },
-    [accounts, commitAccountReorder]
+    [finishAccountDragWithSettle]
   );
 
   const handleAccountHandleKeyDown = useCallback(
     (accountId: string, e: React.KeyboardEvent<HTMLButtonElement>) => {
       if (accountSortMode !== 'custom') return;
+      if (e.key === 'Escape' && activeDragPointerRef.current) {
+        e.preventDefault();
+        cancelAccountDrag();
+        return;
+      }
       if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         e.preventDefault();
+        flushPendingSettle();
         const delta = e.key === 'ArrowUp' ? -1 : 1;
         const nextIds = moveAccountIdByStep(
           accounts.map((a) => a.id),
@@ -504,17 +721,25 @@ export function App() {
           accountId,
           delta
         );
-        void commitAccountReorder(nextIds);
+        if (nextIds.some((id, i) => id !== accounts[i]?.id)) {
+          captureAccountFlipSnapshot();
+          void commitAccountReorder(nextIds);
+        }
       }
     },
-    [accountSortMode, accounts, commitAccountReorder, visibleAccounts]
+    [accountSortMode, accounts, cancelAccountDrag, captureAccountFlipSnapshot, commitAccountReorder, flushPendingSettle, visibleAccounts]
   );
 
-  // Escape closes active modal unless already handled by an open popover/dropdown.
+  // Escape cancels an active drag smoothly before closing any modal.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       if (e.key === 'Escape') {
+        if (activeDragPointerRef.current) {
+          e.preventDefault();
+          cancelAccountDrag();
+          return;
+        }
         setAccountModalOpen(false);
         setOAuthAccount(null);
       }
@@ -1922,24 +2147,35 @@ export function App() {
                     </button>
                   </div>
                 ) : (
-                  <div ref={accountListRef} className="accounts-list">
+                  <div
+                    ref={accountListRef}
+                    className={`accounts-list ${dragState ? 'is-reordering' : ''}`}
+                  >
                     {visibleAccounts.map((acc) => {
                       const badge = getAccountPrimaryBadge(acc);
                       const showInlineOAuth = needsInlineOAuthAction(acc);
                       const isOAuth = acc.authType !== 'password';
                       const subline = buildAccountSubline(acc);
-                      const canDrag = accountSortMode === 'custom' && accounts.length > 1;
-                      const isDraggingSelf = dragState?.draggedId === acc.id;
-                      const isDropBefore =
-                        Boolean(dragState) &&
-                        dragState?.draggedId !== acc.id &&
-                        dragState?.targetId === acc.id &&
-                        dragState?.position === 'before';
-                      const isDropAfter =
-                        Boolean(dragState) &&
-                        dragState?.draggedId !== acc.id &&
-                        dragState?.targetId === acc.id &&
-                        dragState?.position === 'after';
+                      const canDrag = accountSortMode === 'custom' && visibleAccounts.length > 1;
+                      const isDraggingSelf = dragState?.draggedId === acc.id && dragState.phase === 'dragging';
+                      const isSettlingSelf = dragState?.draggedId === acc.id && dragState.phase === 'settling';
+                      const siblingShiftY =
+                        dragState && dragState.draggedId !== acc.id
+                          ? (dragState.rowShifts[acc.id] ?? 0)
+                          : 0;
+
+                      const rowDragStyle: React.CSSProperties | undefined = (() => {
+                        if (!dragState) return undefined;
+                        if (isDraggingSelf) {
+                          const liveDy = activeDragPointerRef.current?.deltaY ?? 0;
+                          const scale = prefersReducedMotion() ? 1 : 1.012;
+                          return { transform: `translate3d(0, ${liveDy}px, 0) scale(${scale})` };
+                        }
+                        if (isSettlingSelf) {
+                          return { transform: `translate3d(0, ${dragState.settleDeltaY}px, 0) scale(1)` };
+                        }
+                        return { transform: `translate3d(0, ${siblingShiftY}px, 0)` };
+                      })();
 
                       const triggerOAuth = () =>
                         void openOAuthModal(
@@ -1986,12 +2222,12 @@ export function App() {
                         <div
                           key={acc.id}
                           data-account-id={acc.id}
+                          style={rowDragStyle}
                           className={[
                             'account-row',
                             'account-row-email',
                             isDraggingSelf ? 'is-dragging' : '',
-                            isDropBefore ? 'drop-before' : '',
-                            isDropAfter ? 'drop-after' : '',
+                            isSettlingSelf ? 'is-settling' : '',
                           ]
                             .filter(Boolean)
                             .join(' ')}

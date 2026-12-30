@@ -161,6 +161,120 @@ export function moveAccountIdByStep(
   return reorderAccountIds(allIds, id, neighborId, delta < 0 ? 'before' : 'after');
 }
 
+/**
+ * Reorders `allIds` by moving the visible item at `fromIndex` to `toIndex` within `visibleIds`,
+ * preserving the relative position of filtered-out accounts.
+ */
+export function reorderVisibleAccountsByIndex(
+  allIds: readonly string[],
+  visibleIds: readonly string[],
+  fromIndex: number,
+  toIndex: number
+): string[] {
+  if (
+    fromIndex === toIndex ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= visibleIds.length ||
+    toIndex >= visibleIds.length
+  ) {
+    return [...allIds];
+  }
+  const draggedId = visibleIds[fromIndex];
+  const targetId = visibleIds[toIndex];
+  return reorderAccountIds(allIds, draggedId, targetId, toIndex > fromIndex ? 'after' : 'before');
+}
+
+/**
+ * Computes the live insertion slot index for a dragged row using initial snapshotted geometry
+ * (immune to feedback oscillation while sibling rows animate out of the way).
+ */
+export function computeDragTargetIndex(
+  rowTops: readonly number[],
+  rowHeights: readonly number[],
+  fromIndex: number,
+  draggedCenterY: number
+): number {
+  const count = Math.min(rowTops.length, rowHeights.length);
+  if (count <= 1 || fromIndex < 0 || fromIndex >= count) {
+    return Math.max(0, Math.min(fromIndex, Math.max(0, count - 1)));
+  }
+
+  let targetIndex = fromIndex;
+  if (draggedCenterY > rowTops[fromIndex] + rowHeights[fromIndex] / 2) {
+    for (let i = fromIndex + 1; i < count; i++) {
+      const midY = rowTops[i] + rowHeights[i] / 2;
+      if (draggedCenterY > midY) {
+        targetIndex = i;
+      } else {
+        break;
+      }
+    }
+  } else {
+    for (let i = fromIndex - 1; i >= 0; i--) {
+      const midY = rowTops[i] + rowHeights[i] / 2;
+      if (draggedCenterY < midY) {
+        targetIndex = i;
+      } else {
+        break;
+      }
+    }
+  }
+  return targetIndex;
+}
+
+/**
+ * Returns the exact vertical displacement (px) each row should animate to while dragging `fromIndex`
+ * toward `toIndex`. Handles both uniform and variable row heights (including flex gaps).
+ */
+export function computeDragRowShifts(
+  rowTops: readonly number[],
+  rowHeights: readonly number[],
+  fromIndex: number,
+  toIndex: number
+): number[] {
+  const count = Math.min(rowTops.length, rowHeights.length);
+  const shifts = new Array<number>(count).fill(0);
+  if (count <= 1 || fromIndex < 0 || fromIndex >= count || toIndex < 0 || toIndex >= count || fromIndex === toIndex) {
+    return shifts;
+  }
+
+  const stepDistance =
+    fromIndex < count - 1
+      ? rowTops[fromIndex + 1] - rowTops[fromIndex]
+      : rowTops[fromIndex] + rowHeights[fromIndex] - (rowTops[fromIndex - 1] + rowHeights[fromIndex - 1]);
+
+  if (toIndex > fromIndex) {
+    for (let i = fromIndex + 1; i <= toIndex; i++) {
+      shifts[i] = -stepDistance;
+    }
+  } else {
+    for (let i = toIndex; i < fromIndex; i++) {
+      shifts[i] = stepDistance;
+    }
+  }
+  return shifts;
+}
+
+/**
+ * Computes the exact resting translateY offset (px) for the dragged row when settling into `toIndex`.
+ */
+export function computeDragSettleDeltaY(
+  rowTops: readonly number[],
+  rowHeights: readonly number[],
+  fromIndex: number,
+  toIndex: number
+): number {
+  const count = Math.min(rowTops.length, rowHeights.length);
+  if (count <= 1 || fromIndex < 0 || fromIndex >= count || toIndex < 0 || toIndex >= count || fromIndex === toIndex) {
+    return 0;
+  }
+  if (toIndex > fromIndex) {
+    return rowTops[toIndex] + rowHeights[toIndex] - (rowTops[fromIndex] + rowHeights[fromIndex]);
+  }
+  return rowTops[toIndex] - rowTops[fromIndex];
+}
+
 export interface AccountPrimaryBadge {
   text: string;
   cls: '' | 'ok' | 'blue' | 'warn' | 'err';
