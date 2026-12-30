@@ -1,0 +1,5 @@
+# Preserve Unix LF line endings for shell scripts and container definitions
+# even on Windows machines with core.autocrlf=true.
+*.sh text eol=lf
+Dockerfile text eol=lf
+*.ps1 text eol=crlf
