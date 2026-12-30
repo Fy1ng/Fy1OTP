@@ -15,7 +15,7 @@
   <a href="#platform-support">Platforms</a>
 </p>
 
-**Fy1OTP** is a cross-platform, self-hosted real-time OTP relay built to complement **1Password / Bitwarden** with instant **SMS and email verification code** autofill. Everything runs strictly on your own devices or LAN with zero third-party cloud relays—codes live exclusively in RAM and expire automatically without ever touching disk.
+**Fy1OTP** sends SMS and email verification codes straight to your computer so you can fill them into browser inputs with one click—and pushes email codes back to your phone clipboard too. Everything stays on your own devices and local network with no third-party cloud, and codes live only in RAM until they expire.
 
 ---
 

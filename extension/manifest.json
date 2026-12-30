@@ -3,7 +3,7 @@
   "name": "Fy1OTP - 实时验证码助手",
   "short_name": "Fy1OTP",
   "version": "0.1.0",
-  "description": "实时接收本机或私有化部署 Fy1OTP 推送的短信与邮箱验证码, 提供 1Password 风格下拉填入与可控自动填入.",
+  "description": "自动接收 Fy1OTP 发来的短信和邮箱验证码, 点一下就能填入网页输入框或复制.",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",

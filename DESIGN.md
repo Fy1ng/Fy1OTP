@@ -21,7 +21,7 @@ tokenSource: "web/src/styles.css"
 
 ## 2. Audience, Core Task & Scope
 
-- **Who & Core Job**: 1Password / Bitwarden power users who want real-time SMS and email verification codes streamed privately from phone and mailboxes into desktop and browser inputs without cloud relays or disk persistence.
+- **Who & Core Job**: Users who want SMS and email verification codes synced privately from phone and mailboxes into desktop, browser inputs, and phone clipboard without cloud relays or disk persistence.
 - **Information Depth**: Four focused desktop tabs (`实时验证码`, `邮箱监听`, `手机配对与测试`, `设置与模式`), three browser extension surfaces (toolbar popup, auto-saving options page, and non-intrusive inline input trigger/dropdown), and three native Android Compose tabs (`监听状态`, `服务端配对`, `偏好设置`) plus an offline CameraX QR pairing sheet.
 - **Primary Action**: Copy or autofill the active verification code in one click (or zero-confirm when domain-verified), and add/authorize email listeners via the 2-step provider wizard.
 
