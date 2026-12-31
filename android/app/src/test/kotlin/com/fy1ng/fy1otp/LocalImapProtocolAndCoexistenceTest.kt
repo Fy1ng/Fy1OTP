@@ -26,6 +26,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -149,6 +150,15 @@ private class LoopbackMockImapServer(
     var failAuthNow: Boolean = rejectAuth
     @Volatile
     var onJunkSelected: (() -> Unit)? = null
+    val dropNextConnections = AtomicInteger(0)
+
+    fun addInboxMessageSilently(msg: MockImapMessage) {
+        synchronized(lock) {
+            inboxMessages.add(msg)
+        }
+    }
+
+    fun hasActiveIdleSocket(): Boolean = idleSocket != null
 
     @Volatile
     private var idleSocket: Socket? = null
@@ -239,6 +249,9 @@ private class LoopbackMockImapServer(
 
     private fun handleConnection(sock: Socket) {
         try {
+            if (dropNextConnections.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) {
+                return
+            }
             val input = BufferedInputStream(sock.getInputStream())
             val output = BufferedOutputStream(sock.getOutputStream())
 
@@ -1768,6 +1781,101 @@ class LocalImapProtocolAndCoexistenceTest {
             authFailServer.close()
             healthyServerA.close()
             healthyServerB.close()
+        }
+    }
+
+    @Test
+    fun routineIdleEofSilentlyFastReconnectsResetsBackoffAndSurfacesConsecutiveFailureHonestly() = runBlocking {
+        val mockServer = LoopbackMockImapServer(advertiseIdle = true)
+        val clock = FakeImapClock()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val received = CopyOnWriteArrayList<IncomingOtp>()
+        try {
+            val store = LocalImapAccountStore(InMemoryImapBackend(), TestAesGcmCipher())
+            val acc = store.upsertAccount(
+                LocalImapAccountConfig(
+                    id = "acc-eof-silent",
+                    name = "QQ Silent EOF",
+                    provider = "qq",
+                    email = "u@qq.com",
+                    imapHost = "127.0.0.1",
+                    imapPort = mockServer.port,
+                    useTls = false,
+                    password = "pw",
+                    enabled = true,
+                )
+            ).getOrThrow()
+
+            val observedStates = CopyOnWriteArrayList<com.fy1ng.fy1otp.core.LocalImapAccountStatus>()
+            val manager = LocalImapManager(
+                accountStore = store,
+                onOtpExtracted = { received.add(it) },
+                scope = scope,
+                clock = clock,
+                tuning = LocalImapWorkerTuning(
+                    initialBackoffMs = 150L,
+                    maxBackoffMs = 1_000L,
+                    backoffJitterMaxMs = 0L,
+                    healthySessionThresholdMs = 30_000L,
+                    silentReconnectDelayMs = 25L,
+                    silentReconnectJitterMaxMs = 0L,
+                    silentReconnectGraceMs = 1_500L,
+                ),
+            )
+            val collectJob = scope.launch {
+                manager.statuses.collect { map ->
+                    map[acc.id]?.let { observedStates.add(it) }
+                }
+            }
+            try {
+                waitUntil { mockServer.hasActiveIdleSocket() && manager.statusOf(acc.id).state == ImapWorkerState.IDLE }
+
+                // 1. Two consecutive healthy-session EOF cycles: advance clock past 30s threshold each time,
+                // drop TCP socket, verify fast silent reconnect with ZERO RECONNECTING / error flashes.
+                for (cycle in 1..2) {
+                    clock.advanceMs(35_000L)
+                    observedStates.clear()
+                    val beforeConns = mockServer.connectionCount.get()
+                    mockServer.dropAllActiveConnections()
+                    waitUntil(timeoutMs = 2_000L) {
+                        mockServer.connectionCount.get() > beforeConns &&
+                            mockServer.hasActiveIdleSocket() &&
+                            manager.statusOf(acc.id).state == ImapWorkerState.IDLE
+                    }
+                    assertTrue(
+                        "cycle $cycle should silently reconnect without flashing RECONNECTING: $observedStates",
+                        observedStates.none { it.state == ImapWorkerState.RECONNECTING || it.lastError.isNotEmpty() },
+                    )
+                }
+
+                // 2. checkAllNow() returns 1 enabled worker and pulls silently added message immediately.
+                mockServer.addInboxMessageSilently(
+                    MockImapMessage(
+                        uid = 501L,
+                        internalDateWallMs = clock.currentWallTimeMs(),
+                        rawBytes = "From: GitHub <noreply@github.com>\r\nSubject: Login code\r\n\r\nYour verification code is 654987.\r\n"
+                            .toByteArray(StandardCharsets.UTF_8),
+                    )
+                )
+                assertEquals(1, manager.checkAllNow())
+                waitUntil(timeoutMs = 2_000L) { received.any { it.code == "654987" } }
+
+                // 3. When silent reconnect immediately fails (next connection closed before greeting),
+                // manager MUST honestly surface RECONNECTING with readable Chinese EOF hint.
+                clock.advanceMs(35_000L)
+                mockServer.dropNextConnections.set(1)
+                mockServer.dropAllActiveConnections()
+                waitUntil(timeoutMs = 2_000L) {
+                    val st = manager.statusOf(acc.id)
+                    st.state == ImapWorkerState.RECONNECTING && st.lastError.contains("EOF")
+                }
+            } finally {
+                collectJob.cancel()
+                manager.stopAndJoin()
+            }
+        } finally {
+            scope.cancel()
+            mockServer.close()
         }
     }
 }

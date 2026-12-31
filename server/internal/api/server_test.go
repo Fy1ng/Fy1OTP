@@ -865,4 +865,100 @@ func TestExtraAllowedHostsForDockerAndFirefoxOrigin(t *testing.T) {
 	}
 }
 
+func TestCheckAllAccountsNowEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FY1OTP_MASTER_KEY", "unit-test-checkall-key")
+	cfgStore, err := config.OpenStore(dir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	srv := NewServer(cfgStore, Options{
+		DataDir:     dir,
+		EnableWebUI: false,
+	})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() {
+		srv.Close()
+		ts.Close()
+	})
+
+	// 1. With zero accounts, returns 200 and triggered=0.
+	resp0, err := http.Post(ts.URL+"/api/v1/accounts/check-now", "application/json", nil)
+	if err != nil || resp0.StatusCode != http.StatusOK {
+		t.Fatalf("check-now empty failed: err=%v resp=%v", err, resp0)
+	}
+	var out0 struct {
+		Triggered int `json:"triggered"`
+	}
+	if err := json.NewDecoder(resp0.Body).Decode(&out0); err != nil {
+		t.Fatalf("decode empty check-now: %v", err)
+	}
+	resp0.Body.Close()
+	if out0.Triggered != 0 {
+		t.Fatalf("expected triggered=0 with no accounts, got %d", out0.Triggered)
+	}
+
+	// 2. Add 2 enabled accounts + 1 disabled account -> returns triggered=2.
+	_, err = cfgStore.Update(func(c *config.ServerConfig) error {
+		c.Accounts = []config.EmailAccount{
+			{ID: "a1", Version: 1, Name: "A1", Email: "a1@qq.com", IMAPHost: "127.0.0.1", IMAPPort: 1, AuthType: config.AuthPassword, Password: "p", Enabled: true},
+			{ID: "a2", Version: 1, Name: "A2", Email: "a2@163.com", IMAPHost: "127.0.0.1", IMAPPort: 1, AuthType: config.AuthPassword, Password: "p", Enabled: true},
+			{ID: "a3", Version: 1, Name: "A3", Email: "a3@qq.com", IMAPHost: "127.0.0.1", IMAPPort: 1, AuthType: config.AuthPassword, Password: "p", Enabled: false},
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Update accounts: %v", err)
+	}
+	srv.mailMgr.SyncFromConfig()
+
+	resp2, err := http.Post(ts.URL+"/api/v1/accounts/check-now", "application/json", nil)
+	if err != nil || resp2.StatusCode != http.StatusOK {
+		t.Fatalf("check-now 2 enabled failed: err=%v resp=%v", err, resp2)
+	}
+	var out2 struct {
+		Triggered int `json:"triggered"`
+	}
+	if err := json.NewDecoder(resp2.Body).Decode(&out2); err != nil {
+		t.Fatalf("decode check-now: %v", err)
+	}
+	resp2.Body.Close()
+	if out2.Triggered != 2 {
+		t.Fatalf("expected triggered=2, got %d", out2.Triggered)
+	}
+
+	// 3. When auth is enabled, unauthenticated check-now MUST return 401 and Bearer secret returns 200.
+	_, err = cfgStore.Update(func(c *config.ServerConfig) error {
+		c.AuthEnabled = true
+		c.SharedSecret = "s3cr3t-refresh"
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("enable auth: %v", err)
+	}
+	respUnauth, err := http.Post(ts.URL+"/api/v1/accounts/check-now", "application/json", nil)
+	if err != nil {
+		t.Fatalf("unauth check-now: %v", err)
+	}
+	respUnauth.Body.Close()
+	if respUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauth check-now, got %d", respUnauth.StatusCode)
+	}
+
+	reqAuth, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/accounts/check-now", nil)
+	reqAuth.Header.Set("Authorization", "Bearer s3cr3t-refresh")
+	respAuth, err := http.DefaultClient.Do(reqAuth)
+	if err != nil {
+		t.Fatalf("auth check-now: %v", err)
+	}
+	var outAuth struct {
+		Triggered int `json:"triggered"`
+	}
+	_ = json.NewDecoder(respAuth.Body).Decode(&outAuth)
+	respAuth.Body.Close()
+	if respAuth.StatusCode != http.StatusOK || outAuth.Triggered != 2 {
+		t.Fatalf("expected 200 triggered=2 with bearer token, got status=%d triggered=%d", respAuth.StatusCode, outAuth.Triggered)
+	}
+}
+
 

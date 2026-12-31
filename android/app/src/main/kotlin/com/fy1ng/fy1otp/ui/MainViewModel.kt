@@ -510,6 +510,7 @@ data class MainUiState(
     val unpairConfirmOpen: Boolean = false,
     val pairingBusy: Boolean = false,
     val testConnectionBusy: Boolean = false,
+    val refreshingAll: Boolean = false,
     val simulatePushBusy: Boolean = false,
     val lanScanBusy: Boolean = false,
     val lanDiscovered: List<DiscoveredLanServer> = emptyList(),
@@ -1690,6 +1691,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retryLocalImapAccount(accountId: String) {
         container?.localImapManager?.checkNow(accountId)
+    }
+
+    fun refreshAllNow() {
+        val c = container ?: return
+        if (_uiState.value.refreshingAll) return
+        _uiState.update { it.copy(refreshingAll = true, notice = null) }
+        viewModelScope.launch {
+            try {
+                val localTriggered = c.localImapManager.checkAllNow()
+                val cred = c.credentialStore.credentials.value
+                var serverTriggered = 0
+                var serverErr: String? = null
+                if (cred != null && c.credentialStore.keystoreError.value == null) {
+                    c.apiClient.checkAllAccountsNow(cred).fold(
+                        onSuccess = { n -> serverTriggered = n },
+                        onFailure = { err -> serverErr = err.message },
+                    )
+                    c.serverSyncClient.wakeAndVerifyConnection("manual_refresh")
+                }
+
+                val parts = mutableListOf<String>()
+                if (localTriggered > 0) parts.add("本机 $localTriggered 个邮箱")
+                if (serverTriggered > 0) parts.add("电脑端 $serverTriggered 个邮箱")
+
+                val notice = when {
+                    parts.isNotEmpty() && serverErr == null ->
+                        InlineNotice(BannerTone.INFO, "已一键刷新: 唤醒 ${parts.joinToString(" · ")} 立即检查新邮件.")
+                    parts.isNotEmpty() && serverErr != null ->
+                        InlineNotice(BannerTone.WARN, "已唤醒 ${parts.joinToString(" · ")}; 电脑端同步刷新失败: $serverErr")
+                    serverErr != null ->
+                        InlineNotice(BannerTone.ERROR, "刷新电脑端失败: $serverErr")
+                    cred != null ->
+                        InlineNotice(BannerTone.INFO, "已一键刷新并校验电脑端同步连接.")
+                    else ->
+                        InlineNotice(BannerTone.INFO, "已刷新监听状态 (当前暂无已启用的邮箱监听).")
+                }
+                _uiState.update { it.copy(refreshingAll = false, notice = notice) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        refreshingAll = false,
+                        notice = InlineNotice(BannerTone.ERROR, e.message ?: "一键刷新失败"),
+                    )
+                }
+            }
+        }
     }
 
     fun requestDeleteLocalImapAccount(account: LocalImapAccountConfig?) {

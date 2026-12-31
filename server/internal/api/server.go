@@ -388,6 +388,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/accounts/reorder", s.requireAuth(http.HandlerFunc(s.handleReorderAccounts)))
 	mux.Handle("PUT /api/v1/accounts/{id}", s.requireAuth(http.HandlerFunc(s.handleUpdateAccount)))
 	mux.Handle("DELETE /api/v1/accounts/{id}", s.requireAuth(http.HandlerFunc(s.handleDeleteAccount)))
+	mux.Handle("POST /api/v1/accounts/check-now", s.requireAuth(http.HandlerFunc(s.handleCheckAllAccountsNow)))
 	mux.Handle("POST /api/v1/accounts/{id}/test", s.requireAuth(http.HandlerFunc(s.handleTestAccount)))
 	mux.Handle("POST /api/v1/accounts/{id}/check-now", s.requireAuth(http.HandlerFunc(s.handleCheckAccountNow)))
 
@@ -2112,6 +2113,11 @@ func (s *Server) handleCheckAccountNow(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ok := s.mailMgr.CheckNow(id)
 	writeJSON(w, http.StatusOK, map[string]any{"triggered": ok})
+}
+
+func (s *Server) handleCheckAllAccountsNow(w http.ResponseWriter, r *http.Request) {
+	triggered := s.mailMgr.CheckAllNow()
+	writeJSON(w, http.StatusOK, map[string]any{"triggered": triggered})
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {

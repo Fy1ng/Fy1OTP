@@ -313,6 +313,12 @@ export const api = {
     });
   },
 
+  checkAllAccountsNow() {
+    return req<{ triggered: number }>('/api/v1/accounts/check-now', {
+      method: 'POST',
+    });
+  },
+
   getSettings() {
     return req<ServerSettings>('/api/v1/settings');
   },

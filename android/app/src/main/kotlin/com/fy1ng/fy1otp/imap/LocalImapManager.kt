@@ -46,6 +46,10 @@ data class LocalImapWorkerTuning(
     val initialBackoffMs: Long = 2_000L,
     val maxBackoffMs: Long = 60_000L,
     val backoffJitterMaxMs: Long = 1_000L,
+    val healthySessionThresholdMs: Long = 30_000L,
+    val silentReconnectDelayMs: Long = 250L,
+    val silentReconnectJitterMaxMs: Long = 250L,
+    val silentReconnectGraceMs: Long = 2_500L,
     val startupCatchupMaxMsgs: Int = 5,
     val startupCatchupWindowMs: Long = 120_000L,
     val inlineBodyMaxBytes: Int = 131_072,
@@ -262,10 +266,12 @@ class LocalImapManager(
         return true
     }
 
-    fun checkAllNow() {
-        for (handle in workers.values) {
+    fun checkAllNow(): Int {
+        val snapshot = workers.values.toList()
+        for (handle in snapshot) {
             handle.triggerManualCheck()
         }
+        return snapshot.size
     }
 
     /**
@@ -601,6 +607,10 @@ class LocalImapManager(
         private val activeClient = AtomicReference<DirectImapClient?>(null)
         private val manualRetryRequested = AtomicBoolean(false)
         private val networkResetRequested = AtomicBoolean(false)
+        @Volatile
+        private var sessionReadyElapsedMs: Long = 0L
+        @Volatile
+        private var onSessionHealthyCallback: (() -> Unit)? = null
 
         private var job: Job? = null
 
@@ -643,13 +653,60 @@ class LocalImapManager(
 
         private suspend fun runSupervisorLoop() {
             var backoffMs = tuning.initialBackoffMs
+            var silentReconnectInProgress = false
+            var consecutiveSilentReconnects = 0
 
             while (workerScope.isActive && !stopped) {
-                updateStatus(this, ImapWorkerState.CONNECTING)
+                val graceLock = Any()
+                var graceActive = silentReconnectInProgress
+                var graceJob: Job? = null
+                if (!silentReconnectInProgress) {
+                    updateStatus(this, ImapWorkerState.CONNECTING)
+                } else if (tuning.silentReconnectGraceMs > 0L) {
+                    graceJob = workerScope.launch {
+                        delay(tuning.silentReconnectGraceMs)
+                        val shouldFlip = synchronized(graceLock) {
+                            if (graceActive && workerScope.isActive && !stopped) {
+                                graceActive = false
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (shouldFlip) {
+                            updateStatus(this@AccountWorkerHandle, ImapWorkerState.CONNECTING)
+                        }
+                    }
+                }
+                val stopGrace: () -> Unit = {
+                    val toCancel = synchronized(graceLock) {
+                        graceActive = false
+                        val j = graceJob
+                        graceJob = null
+                        j
+                    }
+                    toCancel?.cancel()
+                }
+
+                sessionReadyElapsedMs = 0L
+                onSessionHealthyCallback = stopGrace
                 val outcome = runSingleSession()
+                stopGrace()
+                onSessionHealthyCallback = null
                 if (!workerScope.isActive || stopped) return
 
+                val readyAt = sessionReadyElapsedMs
+                val wasEstablished = readyAt > 0L
+                val healthyDurMs = if (wasEstablished) {
+                    (clock.elapsedRealtimeMs() - readyAt).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+
                 if (outcome.isAuthError) {
+                    silentReconnectInProgress = false
+                    consecutiveSilentReconnects = 0
+                    backoffMs = tuning.initialBackoffMs
                     updateStatus(
                         handle = this,
                         state = ImapWorkerState.AUTH_ERROR,
@@ -661,16 +718,38 @@ class LocalImapManager(
                         val rec = wakeSignal.receiveCatching()
                         if (rec.isClosed) return
                     }
-                    backoffMs = tuning.initialBackoffMs
                     continue
+                }
+
+                // Reset exponential backoff and silent-reconnect budget after a healthy session,
+                // so routine server/mobile-NAT idle EOFs never accumulate into 60s stalls.
+                if (wasEstablished && healthyDurMs >= tuning.healthySessionThresholdMs) {
+                    backoffMs = tuning.initialBackoffMs
+                    consecutiveSilentReconnects = 0
                 }
 
                 if (networkResetRequested.getAndSet(false) || manualRetryRequested.getAndSet(false)) {
                     // Network switched or manual check triggered -> reconnect promptly with reset backoff.
+                    silentReconnectInProgress = false
                     backoffMs = tuning.initialBackoffMs
                     continue
                 }
 
+                // One-shot silent fast reconnect on routine transient idle disconnect (EOF / BYE / reset).
+                if (wasEstablished && outcome.isTransientDisconnect && consecutiveSilentReconnects == 0) {
+                    consecutiveSilentReconnects++
+                    silentReconnectInProgress = true
+                    val jitter = if (tuning.silentReconnectJitterMaxMs > 0L) {
+                        Random.nextLong(tuning.silentReconnectJitterMaxMs)
+                    } else {
+                        0L
+                    }
+                    val silentWaitMs = (tuning.silentReconnectDelayMs + jitter).coerceAtLeast(1L)
+                    waitBackoffOrWake(silentWaitMs)
+                    continue
+                }
+
+                silentReconnectInProgress = false
                 updateStatus(
                     handle = this,
                     state = ImapWorkerState.RECONNECTING,
@@ -692,6 +771,13 @@ class LocalImapManager(
             }
         }
 
+        private fun markSessionHealthy() {
+            if (sessionReadyElapsedMs == 0L) {
+                sessionReadyElapsedMs = clock.elapsedRealtimeMs().coerceAtLeast(1L)
+            }
+            onSessionHealthyCallback?.invoke()
+        }
+
         private suspend fun waitBackoffOrWake(waitMs: Long): Boolean {
             return try {
                 withTimeout(waitMs) {
@@ -705,6 +791,7 @@ class LocalImapManager(
 
         private inner class SessionOutcome(
             val isAuthError: Boolean = false,
+            val isTransientDisconnect: Boolean = false,
             val errorMessage: String = "",
         )
 
@@ -855,6 +942,7 @@ class LocalImapManager(
                 }
 
                 if (client.supportsIdle) {
+                    markSessionHealthy()
                     updateStatus(this, ImapWorkerState.IDLE, mode = "idle", markSynced = true)
                     while (workerScope.isActive && !stopped) {
                         primaryReadOnly = drainMarkReadQueue(
@@ -919,6 +1007,7 @@ class LocalImapManager(
                         }
                     }
                 } else {
+                    markSessionHealthy()
                     updateStatus(this, ImapWorkerState.POLLING, mode = "polling", markSynced = true)
                     while (workerScope.isActive && !stopped) {
                         primaryReadOnly = drainMarkReadQueue(
@@ -976,7 +1065,8 @@ class LocalImapManager(
             } catch (e: Exception) {
                 return SessionOutcome(
                     isAuthError = false,
-                    errorMessage = e.message?.take(120).orEmpty(),
+                    isTransientDisconnect = isTransientIdleDisconnect(e),
+                    errorMessage = formatDisconnectError(e),
                 )
             } finally {
                 activeClient.compareAndSet(client, null)
@@ -1346,5 +1436,31 @@ class LocalImapManager(
 
     companion object {
         internal const val OAUTH_REFRESH_SKEW_MS = 120_000L
+
+        internal fun isTransientIdleDisconnect(err: Throwable): Boolean {
+            if (err is ImapCommandException) return false
+            if (err is ImapDisconnectedException || err is java.io.EOFException) return true
+            val low = err.message?.lowercase().orEmpty()
+            return low.contains("eof") ||
+                low.contains("connection reset") ||
+                low.contains("broken pipe") ||
+                low.contains("software caused connection abort") ||
+                low.contains("socket closed") ||
+                low.contains("bye")
+        }
+
+        internal fun formatDisconnectError(err: Throwable): String {
+            val raw = err.message?.trim().orEmpty()
+            val low = raw.lowercase()
+            return when {
+                err is java.io.EOFException || low.contains("eof") ->
+                    "长连接被服务器或网络断开 (EOF), 正在自动重连"
+                low.contains("connection reset") || low.contains("broken pipe") || low.contains("connection abort") ->
+                    "网络连接被重置, 正在自动重连"
+                low.contains("timed out") || low.contains("timeout") ->
+                    "连接或响应超时, 正在自动重连"
+                else -> raw.take(120)
+            }
+        }
     }
 }

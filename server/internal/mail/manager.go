@@ -126,6 +126,21 @@ func (m *Manager) CheckNow(accountID string) bool {
 	return true
 }
 
+// CheckAllNow wakes every running (enabled) email worker immediately,
+// including primary INBOX, dedicated Spam IDLE, and workers waiting in backoff/auth retry.
+func (m *Manager) CheckAllNow() int {
+	m.mu.Lock()
+	list := make([]*Worker, 0, len(m.workers))
+	for _, w := range m.workers {
+		list = append(list, w)
+	}
+	m.mu.Unlock()
+	for _, w := range list {
+		w.triggerCheck()
+	}
+	return len(list)
+}
+
 // EnqueueMarkRead schedules a generation-checked, non-blocking mark-read for an OTP email
 // when the account is configured for MarkReadOnUsed. Never blocks HTTP/Hub callers.
 func (m *Manager) EnqueueMarkRead(ref otp.MailRef) bool {
