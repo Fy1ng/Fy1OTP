@@ -397,11 +397,13 @@ fun MainScreen(
                             onGoEmailTab = { viewModel.selectTab(NavTab.EMAIL) },
                             onGoSettingsTab = { viewModel.selectTab(NavTab.SETTINGS) },
                             onTestConnection = viewModel::testCurrentConnection,
+                            onRefreshAll = viewModel::refreshAllNow,
                         )
 
                         NavTab.EMAIL -> EmailTabContent(
                             state = state,
                             onCoexistenceModeSelect = viewModel::setLocalImapCoexistenceMode,
+                            onRefreshAll = viewModel::refreshAllNow,
                             onAddLocalImap = viewModel::openAddLocalImapDialog,
                             onOpenAccountSyncScanner = { viewModel.openAccountSyncScanner(true) },
                             onOpenAccountSyncPaste = { viewModel.openAccountSyncPasteDialog(true) },
@@ -772,6 +774,8 @@ internal fun NoticeBanner(
 private fun LiveIncomingOtpsCard(
     otps: List<IncomingOtp>,
     copiedOtpFeedbackId: String?,
+    refreshingAll: Boolean,
+    onRefreshAll: () -> Unit,
     onCopyOtp: (IncomingOtp) -> Unit,
     onMarkRead: (String) -> Unit,
 ) {
@@ -804,11 +808,31 @@ private fun LiveIncomingOtpsCard(
                 )
                 StatusPill(text = "${otps.size} 条有效", tone = PillTone.ACCENT)
             }
-            Text(
-                text = "仅存内存",
-                style = MaterialTheme.typography.labelMedium,
-                color = p.inkFaint,
-            )
+            OutlinedButton(
+                onClick = onRefreshAll,
+                enabled = !refreshingAll,
+                modifier = Modifier.defaultMinSize(minHeight = 36.dp),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, p.borderStrong),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = p.surface,
+                    contentColor = p.ink,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = if (refreshingAll) "刷新中…" else "一键刷新",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -1025,6 +1049,7 @@ private fun StatusTabContent(
     onGoEmailTab: () -> Unit,
     onGoSettingsTab: () -> Unit,
     onTestConnection: () -> Unit,
+    onRefreshAll: () -> Unit,
 ) {
     val p = LocalFy1OtpPalette.current
     val cred = state.pairedCredentials
@@ -1048,6 +1073,8 @@ private fun StatusTabContent(
         LiveIncomingOtpsCard(
             otps = state.activeOtps,
             copiedOtpFeedbackId = state.copiedOtpFeedbackId,
+            refreshingAll = state.refreshingAll,
+            onRefreshAll = onRefreshAll,
             onCopyOtp = onCopyOtp,
             onMarkRead = onMarkOtpRead,
         )
@@ -1174,42 +1201,74 @@ private fun StatusTabContent(
 
         when {
             cred == null || state.keystoreError != null -> {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    PrimaryActionButton(
-                        text = if (state.pairingBusy) "配对中…" else "扫码配对",
-                        icon = Icons.Outlined.QrCodeScanner,
-                        enabled = !state.pairingBusy,
-                        onClick = onOpenQrScanner,
-                        modifier = Modifier.weight(1.1f),
-                    )
-                    SecondaryActionButton(
-                        text = "局域网 / 手动",
-                        onClick = onGoSettingsTab,
-                        modifier = Modifier.weight(1f),
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        PrimaryActionButton(
+                            text = if (state.pairingBusy) "配对中…" else "扫码配对",
+                            icon = Icons.Outlined.QrCodeScanner,
+                            enabled = !state.pairingBusy,
+                            onClick = onOpenQrScanner,
+                            modifier = Modifier.weight(1.1f),
+                        )
+                        SecondaryActionButton(
+                            text = "局域网 / 手动",
+                            onClick = onGoSettingsTab,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (hasLocalImap) {
+                        SecondaryActionButton(
+                            text = if (state.refreshingAll) "刷新中…" else "一键刷新",
+                            icon = Icons.Outlined.Refresh,
+                            enabled = !state.refreshingAll,
+                            onClick = onRefreshAll,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
 
             !captureReady -> {
-                PrimaryActionButton(
-                    text = "授予短信广播接收权限",
-                    icon = Icons.Outlined.Shield,
-                    onClick = onRequestSmsPermission,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryActionButton(
+                        text = "授予短信广播接收权限",
+                        icon = Icons.Outlined.Shield,
+                        onClick = onRequestSmsPermission,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    SecondaryActionButton(
+                        text = if (state.refreshingAll) "刷新中…" else "一键刷新",
+                        icon = Icons.Outlined.Refresh,
+                        enabled = !state.refreshingAll,
+                        onClick = onRefreshAll,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
 
             else -> {
-                SecondaryActionButton(
-                    text = if (state.testConnectionBusy) "检测中…" else "测试连接",
-                    icon = Icons.Outlined.NetworkCheck,
-                    enabled = !state.testConnectionBusy,
-                    onClick = onTestConnection,
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                )
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SecondaryActionButton(
+                        text = if (state.refreshingAll) "刷新中…" else "一键刷新",
+                        icon = Icons.Outlined.Refresh,
+                        enabled = !state.refreshingAll,
+                        onClick = onRefreshAll,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SecondaryActionButton(
+                        text = if (state.testConnectionBusy) "检测中…" else "测试连接",
+                        icon = Icons.Outlined.NetworkCheck,
+                        enabled = !state.testConnectionBusy,
+                        onClick = onTestConnection,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
@@ -2529,6 +2588,7 @@ private fun OtpAlertsAndIslandCard(
 private fun EmailTabContent(
     state: MainUiState,
     onCoexistenceModeSelect: (LocalImapCoexistenceMode) -> Unit,
+    onRefreshAll: () -> Unit,
     onAddLocalImap: () -> Unit,
     onOpenAccountSyncScanner: () -> Unit,
     onOpenAccountSyncPaste: () -> Unit,
@@ -2542,6 +2602,7 @@ private fun EmailTabContent(
     LocalImapCard(
         state = state,
         onCoexistenceModeSelect = onCoexistenceModeSelect,
+        onRefreshAll = onRefreshAll,
         onAddAccount = onAddLocalImap,
         onOpenAccountSyncScanner = onOpenAccountSyncScanner,
         onOpenAccountSyncPaste = onOpenAccountSyncPaste,
@@ -2559,6 +2620,7 @@ private fun EmailTabContent(
 private fun LocalImapCard(
     state: MainUiState,
     onCoexistenceModeSelect: (LocalImapCoexistenceMode) -> Unit,
+    onRefreshAll: () -> Unit,
     onAddAccount: () -> Unit,
     onOpenAccountSyncScanner: () -> Unit,
     onOpenAccountSyncPaste: () -> Unit,
@@ -2732,6 +2794,15 @@ private fun LocalImapCard(
                 text = modeHint,
                 style = MaterialTheme.typography.bodySmall,
                 color = p.inkMuted,
+            )
+
+            Spacer(Modifier.height(10.dp))
+            SecondaryActionButton(
+                text = if (state.refreshingAll) "刷新中…" else "一键刷新全部邮箱",
+                icon = Icons.Outlined.Refresh,
+                enabled = !state.refreshingAll,
+                onClick = onRefreshAll,
+                modifier = Modifier.fillMaxWidth(),
             )
 
             Spacer(Modifier.height(12.dp))

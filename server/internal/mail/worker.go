@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net"
 	"sort"
@@ -21,7 +22,6 @@ import (
 )
 
 const (
-	idleRenewInterval     = 10 * time.Minute
 	pollFallbackInterval  = 5 * time.Second
 	maxStartupCatchupMsgs = 5
 	maxStartupCatchupDur  = 120 * time.Second
@@ -30,8 +30,17 @@ const (
 	maxProcessedUIDCache  = 512
 )
 
-// Package-level spam check interval (overridable in unit tests).
-var imapSpamCheckInterval = 10 * time.Second
+// Package-level timing knobs (overridable in unit tests for deterministic fast verification).
+var (
+	imapSpamCheckInterval       = 10 * time.Second
+	imapIdleRenewInterval       = 3 * time.Minute
+	imapHealthySessionThreshold = 30 * time.Second
+	imapSilentReconnectMinDelay = 200 * time.Millisecond
+	imapSilentReconnectJitter   = 250 * time.Millisecond
+	imapSilentReconnectGrace    = 2500 * time.Millisecond
+	imapInitialReconnectBackoff = 2 * time.Second
+	imapMaxReconnectBackoff     = 60 * time.Second
+)
 
 // WorkerState describes the live connection state of one monitored email account.
 type WorkerState string
@@ -107,12 +116,16 @@ type Worker struct {
 	tokenMu sync.Mutex // protects account AccessToken/RefreshToken/TokenExpiry across INBOX + dedicated Spam connections
 
 	wakeCh              chan struct{}
+	spamWakeCh          chan struct{}
 	markReadCh          chan otp.MailRef
 	spamMarkReadCh      chan otp.MailRef
 	inboxExistsPending  atomic.Bool
 	spamDedicatedActive atomic.Bool
 	cancel              context.CancelFunc
 	doneCh              chan struct{}
+
+	sessionReadyAt time.Time
+	onSessionReady func()
 
 	cursor           cursorState
 	selectedReadOnly bool
@@ -133,6 +146,7 @@ func newWorker(mgr *Manager, acc config.EmailAccount) *Worker {
 		mgr:            mgr,
 		account:        acc,
 		wakeCh:         make(chan struct{}, 1),
+		spamWakeCh:     make(chan struct{}, 1),
 		markReadCh:     make(chan otp.MailRef, 32),
 		spamMarkReadCh: make(chan otp.MailRef, 32),
 		doneCh:         make(chan struct{}),
@@ -185,6 +199,21 @@ func (w *Worker) triggerCheck() {
 	case w.wakeCh <- struct{}{}:
 	default:
 	}
+	if w.spamDedicatedActive.Load() {
+		select {
+		case w.spamWakeCh <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (w *Worker) markSessionHealthy() {
+	if w.sessionReadyAt.IsZero() {
+		w.sessionReadyAt = time.Now()
+	}
+	if w.onSessionReady != nil {
+		w.onSessionReady()
+	}
 }
 
 func (w *Worker) effectiveProxy() string {
@@ -195,21 +224,60 @@ func (w *Worker) effectiveProxy() string {
 }
 
 func (w *Worker) run(ctx context.Context) {
-	backoff := 2 * time.Second
-	const maxBackoff = 60 * time.Second
+	backoff := imapInitialReconnectBackoff
+	silentReconnectInProgress := false
+	consecutiveSilentReconnects := 0
 
 	for {
 		if ctx.Err() != nil {
 			return
 		}
 
-		w.mgr.setStatus(w.account.ID, StateConnecting, "", "")
+		// Keep UI calm during a 1-shot silent fast reconnect; if reconnect stalls past
+		// imapSilentReconnectGrace, honestly flip status to StateConnecting.
+		var graceMu sync.Mutex
+		graceActive := silentReconnectInProgress
+		var graceTimer *time.Timer
+		if !silentReconnectInProgress {
+			w.mgr.setStatus(w.account.ID, StateConnecting, "", "")
+		} else if imapSilentReconnectGrace > 0 {
+			graceTimer = time.AfterFunc(imapSilentReconnectGrace, func() {
+				graceMu.Lock()
+				defer graceMu.Unlock()
+				if graceActive && ctx.Err() == nil {
+					graceActive = false
+					w.mgr.setStatus(w.account.ID, StateConnecting, "", "")
+				}
+			})
+		}
+		stopGrace := func() {
+			graceMu.Lock()
+			graceActive = false
+			if graceTimer != nil {
+				graceTimer.Stop()
+			}
+			graceMu.Unlock()
+		}
+
+		w.sessionReadyAt = time.Time{}
+		w.onSessionReady = stopGrace
 		authErr, runErr := w.runSession(ctx)
+		stopGrace()
+		w.onSessionReady = nil
 		if ctx.Err() != nil {
 			return
 		}
 
+		wasEstablished := !w.sessionReadyAt.IsZero()
+		healthyDur := time.Duration(0)
+		if wasEstablished {
+			healthyDur = time.Since(w.sessionReadyAt)
+		}
+
 		if authErr {
+			silentReconnectInProgress = false
+			consecutiveSilentReconnects = 0
+			backoff = imapInitialReconnectBackoff
 			// Halt reconnect storm until credentials are updated or manually retested.
 			w.mgr.setStatus(w.account.ID, StateAuthError, "", runErr.Error())
 			select {
@@ -217,24 +285,49 @@ func (w *Worker) run(ctx context.Context) {
 				return
 			case <-w.wakeCh:
 				// User explicitly triggered check-now / retry.
-				backoff = 2 * time.Second
 				continue
 			}
 		}
 
-		msg := ""
-		if runErr != nil {
-			msg = runErr.Error()
+		// Reset exponential backoff and silent-reconnect budget once a session stayed healthy,
+		// so routine server/proxy idle recycles never accumulate into 60s stalls.
+		if wasEstablished && healthyDur >= imapHealthySessionThreshold {
+			backoff = imapInitialReconnectBackoff
+			consecutiveSilentReconnects = 0
 		}
+
+		// One-shot silent fast reconnect when an established session gets a routine idle EOF/BYE/reset.
+		if wasEstablished && isTransientIdleDisconnect(runErr) && consecutiveSilentReconnects == 0 {
+			consecutiveSilentReconnects++
+			silentReconnectInProgress = true
+
+			wait := imapSilentReconnectMinDelay
+			if imapSilentReconnectJitter > 0 {
+				wait += time.Duration(rand.Int64N(int64(imapSilentReconnectJitter)))
+			}
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-w.wakeCh:
+				timer.Stop()
+			case <-timer.C:
+			}
+			continue
+		}
+
+		silentReconnectInProgress = false
+		msg := formatWorkerDisconnectError(runErr)
 		w.mgr.setStatus(w.account.ID, StateReconnecting, "", msg)
 
 		// Jittered exponential backoff.
 		jitter := time.Duration(rand.IntN(1000)) * time.Millisecond
 		wait := backoff + jitter
-		if backoff < maxBackoff {
+		if backoff < imapMaxReconnectBackoff {
 			backoff *= 2
-			if backoff > maxBackoff {
-				backoff = maxBackoff
+			if backoff > imapMaxReconnectBackoff {
+				backoff = imapMaxReconnectBackoff
 			}
 		}
 
@@ -245,7 +338,7 @@ func (w *Worker) run(ctx context.Context) {
 			return
 		case <-w.wakeCh:
 			timer.Stop()
-			backoff = 2 * time.Second
+			backoff = imapInitialReconnectBackoff
 		case <-timer.C:
 		}
 	}
@@ -367,6 +460,7 @@ func (w *Worker) runSession(ctx context.Context) (isAuthError bool, err error) {
 		return false, w.idleLoop(ctx, client, mailbox)
 	}
 
+	w.markSessionHealthy()
 	w.mgr.setStatus(w.account.ID, StatePolling, "polling", "")
 	return false, w.pollLoop(ctx, client, mailbox)
 }
@@ -667,7 +761,7 @@ func (w *Worker) syncSpamMailbox(ctx context.Context, client *imapclient.Client,
 func (w *Worker) runDedicatedSpamLoop(ctx context.Context, spamMailbox string, probeCh chan<- bool) {
 	var dedicatedCursor cursorState
 	probed := false
-	backoff := 2 * time.Second
+	backoff := imapInitialReconnectBackoff
 
 	for {
 		if ctx.Err() != nil {
@@ -677,7 +771,9 @@ func (w *Worker) runDedicatedSpamLoop(ctx context.Context, spamMailbox string, p
 			return
 		}
 
+		var readyAt time.Time
 		err := w.runDedicatedSpamSession(ctx, spamMailbox, &dedicatedCursor, func() {
+			readyAt = time.Now()
 			if !probed {
 				probed = true
 				w.spamDedicatedActive.Store(true)
@@ -693,12 +789,18 @@ func (w *Worker) runDedicatedSpamLoop(ctx context.Context, spamMailbox string, p
 		if ctx.Err() != nil {
 			return
 		}
+		if !readyAt.IsZero() && time.Since(readyAt) >= imapHealthySessionThreshold {
+			backoff = imapInitialReconnectBackoff
+		}
 		_ = err
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-w.spamWakeCh:
+			timer.Stop()
+			backoff = imapInitialReconnectBackoff
 		case <-timer.C:
 		}
 		if backoff < 30*time.Second {
@@ -754,6 +856,11 @@ func (w *Worker) runDedicatedSpamSession(
 		return err
 	}
 	onReady()
+	// Drain any stale manual wake that arrived before this session completed initial sync.
+	select {
+	case <-w.spamWakeCh:
+	default:
+	}
 
 	drainSpamRead := func() {
 		for {
@@ -784,6 +891,14 @@ func (w *Worker) runDedicatedSpamSession(
 			}
 			continue
 		}
+		select {
+		case <-w.spamWakeCh:
+			if err := w.syncSelectedFast(ctx, client, spamMailbox, spamCur, true, spamRO, false); err != nil {
+				return err
+			}
+			continue
+		default:
+		}
 
 		idleCmd, err := client.Idle()
 		if err != nil {
@@ -794,7 +909,7 @@ func (w *Worker) runDedicatedSpamSession(
 			idleDone <- idleCmd.Wait()
 		}()
 
-		renewTimer := time.NewTimer(idleRenewInterval)
+		renewTimer := time.NewTimer(imapIdleRenewInterval)
 		wokeByMarkRead := false
 		wokeByTimer := false
 		select {
@@ -828,6 +943,14 @@ func (w *Worker) runDedicatedSpamSession(
 			}
 			if err := <-idleDone; err != nil {
 				return fmt.Errorf("wait spam IDLE after wake: %w", err)
+			}
+		case <-w.spamWakeCh:
+			renewTimer.Stop()
+			if err := idleCmd.Close(); err != nil {
+				return fmt.Errorf("close spam IDLE on manual check: %w", err)
+			}
+			if err := <-idleDone; err != nil {
+				return fmt.Errorf("wait spam IDLE after manual check: %w", err)
 			}
 		case <-renewTimer.C:
 			wokeByTimer = true
@@ -878,6 +1001,7 @@ func (w *Worker) idleLoop(ctx context.Context, client *imapclient.Client, mailbo
 		if err != nil {
 			return fmt.Errorf("enter IDLE: %w", err)
 		}
+		w.markSessionHealthy()
 		w.mgr.setStatus(w.account.ID, StateIdle, "idle", "")
 
 		idleDone := make(chan error, 1)
@@ -885,7 +1009,7 @@ func (w *Worker) idleLoop(ctx context.Context, client *imapclient.Client, mailbo
 			idleDone <- idleCmd.Wait()
 		}()
 
-		waitDur := idleRenewInterval
+		waitDur := imapIdleRenewInterval
 		checkSpamOnTimer := false
 		// Only interrupt INBOX IDLE for single-connection spam polling when dedicated Spam IDLE is NOT active!
 		if !w.spamDedicatedActive.Load() && w.spamMailbox != "" && w.mgr.monitorSpam() && imapSpamCheckInterval > 0 && imapSpamCheckInterval < waitDur {
@@ -1495,6 +1619,48 @@ func isIMAPAuthFailure(err error) bool {
 		strings.Contains(s, "login failed") ||
 		strings.Contains(s, "unsafe login") ||
 		strings.Contains(s, "invalid_grant")
+}
+
+func isTransientIdleDisconnect(err error) bool {
+	if err == nil {
+		return false
+	}
+	var imapErr *imap.Error
+	if errors.As(err, &imapErr) {
+		return imapErr.Type == imap.StatusResponseTypeBye
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "eof") ||
+		strings.Contains(low, "connection reset by peer") ||
+		strings.Contains(low, "forcibly closed") ||
+		strings.Contains(low, "broken pipe") ||
+		strings.Contains(low, "use of closed network connection") ||
+		strings.Contains(low, "bye")
+}
+
+func formatWorkerDisconnectError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "长连接被服务器或代理断开 (EOF), 正在自动重连"
+	}
+	low := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(low, "eof") || strings.Contains(low, "connection closed"):
+		return "长连接被服务器或代理断开 (EOF), 正在自动重连"
+	case strings.Contains(low, "connection reset") || strings.Contains(low, "forcibly closed") || strings.Contains(low, "broken pipe"):
+		return "网络连接被重置, 正在自动重连"
+	case strings.Contains(low, "i/o timeout") || strings.Contains(low, "deadline exceeded"):
+		return "连接或响应超时, 正在自动重连"
+	case strings.Contains(low, "no such host"):
+		return "无法解析邮件服务器地址, 请检查网络或代理设置"
+	default:
+		return err.Error()
+	}
 }
 
 // Keep unused import check satisfied cleanly.

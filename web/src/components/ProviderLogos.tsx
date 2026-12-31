@@ -29,32 +29,23 @@ export function ProviderLogo({ provider, size = 34 }: ProviderLogoProps) {
   const uid = useId().replace(/:/g, '');
 
   switch (provider) {
-    case 'qq': {
-      // Official mail.qq.com wide "M[ring]il" service logo (208x70, ~2.97:1)
-      const qWidth =
-        size <= 16
-          ? Math.round(size * 2.2)
-          : size <= 24
-            ? Math.round(size * 1.9)
-            : Math.round(size * 1.41);
-      const qHeight = Math.max(10, Math.round((qWidth * 70) / 208));
+    case 'qq':
       return (
         <img
           src={qqMailIcon}
           alt=""
           aria-hidden="true"
-          width={qWidth}
-          height={qHeight}
+          width={size}
+          height={size}
           style={{
-            width: qWidth,
-            height: qHeight,
+            width: size,
+            height: size,
             display: 'block',
             objectFit: 'contain',
             flexShrink: 0,
           }}
         />
       );
-    }
 
     case '163':
       return (

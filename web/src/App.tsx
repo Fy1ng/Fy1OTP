@@ -152,6 +152,7 @@ export function App() {
   const [editingAccount, setEditingAccount] = useState<EmailAccount | null>(null);
   const [testingId, setTestingId] = useState('');
   const [checkingId, setCheckingId] = useState('');
+  const [refreshingAll, setRefreshingAll] = useState(false);
   const [togglingId, setTogglingId] = useState('');
   const [accountPlatformFilter, setAccountPlatformFilter] = useState<string>('all');
   const [accountSearchQuery, setAccountSearchQuery] = useState<string>('');
@@ -1298,6 +1299,29 @@ export function App() {
     }
   }
 
+  async function handleRefreshAll() {
+    if (refreshingAll || connState === 'auth_required') return;
+    setRefreshingAll(true);
+    try {
+      const checkRes = await api.checkAllAccountsNow();
+      const loaded = await loadAll();
+      if (loaded && connState !== 'connected') {
+        connectWS();
+      }
+      if (checkRes.triggered > 0) {
+        flashNotice('info', `已一键刷新, 唤醒 ${checkRes.triggered} 个已启用邮箱检查最新邮件.`);
+      } else if (accounts.length > 0) {
+        flashNotice('info', '已刷新最新列表 (当前暂无已启用的邮箱监听).');
+      } else {
+        flashNotice('info', '已刷新最新实时验证码列表.');
+      }
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : '一键刷新失败');
+    } finally {
+      setRefreshingAll(false);
+    }
+  }
+
   async function handleToggleAccount(acc: EmailAccount) {
     if (togglingId === acc.id) return;
     setTogglingId(acc.id);
@@ -2127,30 +2151,62 @@ export function App() {
           {hasTopbarActions && (
             <div className="page-header-actions">
               {tab === 'otps' && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={handleClearOTPs}
-                  disabled={otps.length === 0}
-                >
-                  <Trash2 size={14} aria-hidden="true" />
-                  <span>清空</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void handleRefreshAll()}
+                    disabled={refreshingAll}
+                    title="拉取最新验证码并唤醒全部已启用邮箱立即检查新邮件"
+                  >
+                    <RefreshCw
+                      size={14}
+                      aria-hidden="true"
+                      className={refreshingAll ? 'icon-spin' : undefined}
+                    />
+                    <span>{refreshingAll ? '刷新中…' : '一键刷新'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={handleClearOTPs}
+                    disabled={otps.length === 0}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                    <span>清空</span>
+                  </button>
+                </>
               )}
               {tab === 'accounts' && (
                 <>
                   {accounts.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => {
-                        setAccountSyncClaimed(null);
-                        setAccountSyncModalOpen(true);
-                      }}
-                    >
-                      <QrCode size={15} aria-hidden="true" />
-                      <span>同步到手机</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void handleRefreshAll()}
+                        disabled={refreshingAll}
+                        title="唤醒全部已启用邮箱立即检查最新邮件"
+                      >
+                        <RefreshCw
+                          size={14}
+                          aria-hidden="true"
+                          className={refreshingAll ? 'icon-spin' : undefined}
+                        />
+                        <span>{refreshingAll ? '刷新中…' : '一键刷新'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setAccountSyncClaimed(null);
+                          setAccountSyncModalOpen(true);
+                        }}
+                      >
+                        <QrCode size={15} aria-hidden="true" />
+                        <span>同步到手机</span>
+                      </button>
+                    </>
                   )}
                   <button type="button" className="btn btn-primary" onClick={openNewAccountModal}>
                     <Plus size={15} aria-hidden="true" />
@@ -2403,7 +2459,9 @@ export function App() {
                               setAccountPlatformFilter((prev) => (prev === b.id ? 'all' : b.id))
                             }
                           >
-                            <ProviderLogo provider={b.id} size={14} />
+                            <span className="filter-chip-logo" aria-hidden="true">
+                              <ProviderLogo provider={b.id} size={14} />
+                            </span>
                             <span>{b.label}</span>
                             <span className="filter-chip-count">{b.count}</span>
                           </button>
@@ -2547,7 +2605,9 @@ export function App() {
                             )}
                             <div className="account-info">
                               <div className="account-title-line">
-                                <ProviderLogo provider={acc.provider} size={20} />
+                                <span className="account-provider-logo" aria-hidden="true">
+                                  <ProviderLogo provider={acc.provider} size={20} />
+                                </span>
                                 <span
                                   className={`account-name truncate ${!acc.enabled ? 'is-disabled' : ''}`}
                                   title={acc.name}

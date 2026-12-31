@@ -357,6 +357,7 @@ func (w *Worker) runGmailSession(ctx context.Context) (bool, error) {
 	if w.gmailCursor.scopeWarned {
 		statusErr = gmailScopeWarnText
 	}
+	w.markSessionHealthy()
 	w.mgr.setStatus(w.account.ID, StatePolling, "gmail_api", statusErr)
 	w.mgr.markSynced(w.account.ID)
 

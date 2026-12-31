@@ -114,6 +114,31 @@ type fakeIMAPServer struct {
 	storedSeenUIDs         []uint32
 	idleConn               net.Conn
 	junkIdleConn           net.Conn
+	dropNextConns          int
+	greetingDelay          time.Duration
+}
+
+func (s *fakeIMAPServer) dropIdleConn() bool {
+	s.mu.Lock()
+	conn := s.idleConn
+	s.mu.Unlock()
+	if conn == nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+func (s *fakeIMAPServer) addMessageSilently(msg *fakeIMAPMsg) {
+	s.mu.Lock()
+	s.msgs = append(s.msgs, msg)
+	s.mu.Unlock()
+}
+
+func (s *fakeIMAPServer) addJunkMessageSilently(msg *fakeIMAPMsg) {
+	s.mu.Lock()
+	s.junkMsgs = append(s.junkMsgs, msg)
+	s.mu.Unlock()
 }
 
 func startFakeIMAPServer(t *testing.T, initial []*fakeIMAPMsg) *fakeIMAPServer {
@@ -191,7 +216,19 @@ func (s *fakeIMAPServer) handleConn(conn net.Conn) {
 	}
 	s.activeConns++
 	s.connCount++
+	dropNow := false
+	if s.dropNextConns > 0 {
+		s.dropNextConns--
+		dropNow = true
+	}
+	delay := s.greetingDelay
 	s.mu.Unlock()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+	if dropNow {
+		return
+	}
 	_, _ = fmt.Fprint(conn, "* OK [CAPABILITY IMAP4rev1 IDLE ID SPECIAL-USE] FakeIMAP Ready\r\n")
 	br := bufio.NewReader(conn)
 	inIdle := false
@@ -1641,6 +1678,473 @@ func TestIMAPFastSingleFetchInboxAndDedicatedJunkIDLE(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for instant dedicated Junk IDLE OTP")
+	}
+}
+
+func TestIMAPCheckNowWakesDedicatedJunkIDLE(t *testing.T) {
+	fakeSrv := startFakeIMAPServer(t, nil)
+	fakeSrv.enableJunk = true
+
+	dir := t.TempDir()
+	t.Setenv("FY1OTP_MASTER_KEY", "imap-checknow-junk-key")
+	cfgStore, err := config.OpenStore(dir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	_, err = cfgStore.Update(func(c *config.ServerConfig) error {
+		c.Accounts = []config.EmailAccount{{
+			ID:       "acc_junk_wake",
+			Version:  1,
+			Name:     "Junk Wake Test",
+			Email:    "u@qq.com",
+			IMAPHost: "127.0.0.1",
+			IMAPPort: fakeSrv.port(),
+			UseTLS:   false,
+			AuthType: config.AuthPassword,
+			Password: "pw",
+			Mailbox:  "INBOX",
+			Enabled:  true,
+		}}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	otpStore := otp.NewStore(300, nil)
+	defer otpStore.Close()
+	gotCh := make(chan otp.Entry, 4)
+	mgr := NewManager(cfgStore, otpStore, nil, func(req otp.IngestRequest) otp.AddResult {
+		res := otpStore.Add(req)
+		if res.Accepted && !res.Duplicate {
+			gotCh <- res.Entry
+		}
+		return res
+	}, nil)
+	mgr.SyncFromConfig()
+	defer mgr.Stop()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		fakeSrv.mu.Lock()
+		ready := fakeSrv.idleConn != nil && fakeSrv.junkIdleConn != nil
+		fakeSrv.mu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Deliver OTP to Junk WITHOUT unilateral * EXISTS; manual CheckNow must wake Junk IDLE too.
+	fakeSrv.addJunkMessageSilently(&fakeIMAPMsg{
+		uid:          910,
+		internalDate: time.Now().UTC(),
+		raw:          "From: GitHub <noreply@github.com>\r\nSubject: Verification code\r\n\r\nYour verification code is 778899.",
+	})
+	if !mgr.CheckNow("acc_junk_wake") {
+		t.Fatalf("CheckNow returned false")
+	}
+
+	select {
+	case e := <-gotCh:
+		if e.Code != "778899" || !e.FromSpam {
+			t.Fatalf("unexpected Junk OTP on manual wake: %+v", e)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatalf("CheckNow failed to wake dedicated Junk IDLE connection")
+	}
+}
+
+func TestIMAPRoutineIdleEOFSilentFastReconnect(t *testing.T) {
+	fakeSrv := startFakeIMAPServer(t, nil)
+
+	dir := t.TempDir()
+	t.Setenv("FY1OTP_MASTER_KEY", "imap-eof-silent-key")
+	cfgStore, err := config.OpenStore(dir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	_, err = cfgStore.Update(func(c *config.ServerConfig) error {
+		c.Accounts = []config.EmailAccount{{
+			ID:       "acc_eof",
+			Version:  1,
+			Name:     "EOF Test",
+			Email:    "u@qq.com",
+			IMAPHost: "127.0.0.1",
+			IMAPPort: fakeSrv.port(),
+			UseTLS:   false,
+			AuthType: config.AuthPassword,
+			Password: "pw",
+			Mailbox:  "INBOX",
+			Enabled:  true,
+		}}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	otpStore := otp.NewStore(300, nil)
+	defer otpStore.Close()
+	var (
+		stMu     sync.Mutex
+		statuses []AccountStatus
+	)
+	idleCh := make(chan struct{}, 8)
+	mgr := NewManager(cfgStore, otpStore, nil, func(req otp.IngestRequest) otp.AddResult {
+		return otpStore.Add(req)
+	}, func(st AccountStatus) {
+		stMu.Lock()
+		statuses = append(statuses, st)
+		stMu.Unlock()
+		if st.State == StateIdle {
+			select {
+			case idleCh <- struct{}{}:
+			default:
+			}
+		}
+	})
+	mgr.SyncFromConfig()
+	defer mgr.Stop()
+
+	select {
+	case <-idleCh:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("worker did not reach initial IDLE")
+	}
+
+	// Clear recorded statuses after initial connect, then drop the IDLE TCP socket (EOF).
+	stMu.Lock()
+	statuses = nil
+	stMu.Unlock()
+
+	if !fakeSrv.dropIdleConn() {
+		t.Fatalf("expected active idleConn to drop")
+	}
+
+	select {
+	case <-idleCh:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatalf("worker did not silently fast-reconnect after routine IDLE EOF within 1.5s")
+	}
+
+	stMu.Lock()
+	snap := append([]AccountStatus(nil), statuses...)
+	stMu.Unlock()
+	for _, st := range snap {
+		if st.State == StateReconnecting || st.LastError != "" {
+			t.Fatalf("expected silent fast reconnect on first routine IDLE EOF, but saw state=%s err=%q", st.State, st.LastError)
+		}
+	}
+}
+
+func TestIMAPBackoffResetAndConsecutiveFailureHonesty(t *testing.T) {
+	oldHealthy := imapHealthySessionThreshold
+	oldMin := imapSilentReconnectMinDelay
+	oldJitter := imapSilentReconnectJitter
+	oldGrace := imapSilentReconnectGrace
+	oldInitBackoff := imapInitialReconnectBackoff
+	oldMaxBackoff := imapMaxReconnectBackoff
+	imapHealthySessionThreshold = 80 * time.Millisecond
+	imapSilentReconnectMinDelay = 15 * time.Millisecond
+	imapSilentReconnectJitter = 10 * time.Millisecond
+	imapSilentReconnectGrace = 120 * time.Millisecond
+	imapInitialReconnectBackoff = 60 * time.Millisecond
+	imapMaxReconnectBackoff = 400 * time.Millisecond
+	t.Cleanup(func() {
+		imapHealthySessionThreshold = oldHealthy
+		imapSilentReconnectMinDelay = oldMin
+		imapSilentReconnectJitter = oldJitter
+		imapSilentReconnectGrace = oldGrace
+		imapInitialReconnectBackoff = oldInitBackoff
+		imapMaxReconnectBackoff = oldMaxBackoff
+	})
+
+	fakeSrv := startFakeIMAPServer(t, nil)
+	dir := t.TempDir()
+	t.Setenv("FY1OTP_MASTER_KEY", "imap-backoff-honesty-key")
+	cfgStore, err := config.OpenStore(dir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	_, err = cfgStore.Update(func(c *config.ServerConfig) error {
+		c.Accounts = []config.EmailAccount{{
+			ID:       "acc_backoff",
+			Version:  1,
+			Name:     "Backoff Test",
+			Email:    "u@qq.com",
+			IMAPHost: "127.0.0.1",
+			IMAPPort: fakeSrv.port(),
+			UseTLS:   false,
+			AuthType: config.AuthPassword,
+			Password: "pw",
+			Mailbox:  "INBOX",
+			Enabled:  true,
+		}}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	otpStore := otp.NewStore(300, nil)
+	defer otpStore.Close()
+	var (
+		stMu     sync.Mutex
+		statuses []AccountStatus
+	)
+	idleCh := make(chan struct{}, 16)
+	reconnCh := make(chan AccountStatus, 16)
+	connCh := make(chan AccountStatus, 16)
+	mgr := NewManager(cfgStore, otpStore, nil, func(req otp.IngestRequest) otp.AddResult {
+		return otpStore.Add(req)
+	}, func(st AccountStatus) {
+		stMu.Lock()
+		statuses = append(statuses, st)
+		stMu.Unlock()
+		switch st.State {
+		case StateIdle:
+			select {
+			case idleCh <- struct{}{}:
+			default:
+			}
+		case StateReconnecting:
+			select {
+			case reconnCh <- st:
+			default:
+			}
+		case StateConnecting:
+			select {
+			case connCh <- st:
+			default:
+			}
+		}
+	})
+	mgr.SyncFromConfig()
+	defer mgr.Stop()
+
+	waitForFakeIdleConn := func(label string) {
+		t.Helper()
+		dl := time.Now().Add(2 * time.Second)
+		for time.Now().Before(dl) {
+			fakeSrv.mu.Lock()
+			ok := fakeSrv.idleConn != nil
+			fakeSrv.mu.Unlock()
+			if ok {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%s: timed out waiting for fakeSrv.idleConn", label)
+	}
+
+	waitForFakeIdleConn("initial IDLE")
+
+	// 1. Repeat 3 consecutive healthy-session EOF cycles: backoff and silent budget MUST reset each time.
+	for cycle := 1; cycle <= 3; cycle++ {
+		time.Sleep(100 * time.Millisecond) // > imapHealthySessionThreshold (80ms)
+		stMu.Lock()
+		statuses = nil
+		stMu.Unlock()
+		fakeSrv.mu.Lock()
+		connsBefore := fakeSrv.connCount
+		fakeSrv.mu.Unlock()
+
+		start := time.Now()
+		if !fakeSrv.dropIdleConn() {
+			t.Fatalf("cycle %d: expected active idleConn", cycle)
+		}
+		dl := time.Now().Add(1 * time.Second)
+		for time.Now().Before(dl) {
+			fakeSrv.mu.Lock()
+			reconnected := fakeSrv.connCount > connsBefore && fakeSrv.idleConn != nil
+			fakeSrv.mu.Unlock()
+			if reconnected {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		fakeSrv.mu.Lock()
+		ok := fakeSrv.connCount > connsBefore && fakeSrv.idleConn != nil
+		fakeSrv.mu.Unlock()
+		if !ok {
+			t.Fatalf("cycle %d: silent reconnect did not recover promptly", cycle)
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("cycle %d: reconnect took %v (backoff likely escalated instead of resetting)", cycle, elapsed)
+		}
+		stMu.Lock()
+		snap := append([]AccountStatus(nil), statuses...)
+		stMu.Unlock()
+		for _, st := range snap {
+			if st.State == StateReconnecting || st.LastError != "" {
+				t.Fatalf("cycle %d: unexpected visible error on healthy-session EOF: %+v", cycle, st)
+			}
+		}
+	}
+
+	// 2. When immediate silent reconnect fails (server drops next connection before greeting),
+	// worker MUST honestly surface StateReconnecting with readable Chinese EOF message.
+	time.Sleep(100 * time.Millisecond)
+	fakeSrv.mu.Lock()
+	fakeSrv.dropNextConns = 1
+	fakeSrv.mu.Unlock()
+	if !fakeSrv.dropIdleConn() {
+		t.Fatalf("expected active idleConn before failure test")
+	}
+	select {
+	case st := <-reconnCh:
+		if !strings.Contains(st.LastError, "EOF") || !strings.Contains(st.LastError, "重连") {
+			t.Fatalf("expected readable Chinese EOF disconnect message, got %q", st.LastError)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected StateReconnecting when silent reconnect failed")
+	}
+
+	// Wait until worker recovers to IDLE again.
+	waitForFakeIdleConn("recover after outage")
+
+	// 3. When silent reconnect stalls longer than imapSilentReconnectGrace (120ms),
+	// worker MUST honestly transition to StateConnecting instead of pretending to stay IDLE.
+	time.Sleep(100 * time.Millisecond)
+	// Drain connCh before arming greeting delay.
+	for len(connCh) > 0 {
+		<-connCh
+	}
+	fakeSrv.mu.Lock()
+	fakeSrv.greetingDelay = 250 * time.Millisecond
+	fakeSrv.mu.Unlock()
+	if !fakeSrv.dropIdleConn() {
+		t.Fatalf("expected active idleConn before grace timeout test")
+	}
+	select {
+	case st := <-connCh:
+		if st.State != StateConnecting {
+			t.Fatalf("expected StateConnecting after grace timeout, got %s", st.State)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatalf("expected honest StateConnecting transition when silent reconnect stalled")
+	}
+	fakeSrv.mu.Lock()
+	fakeSrv.greetingDelay = 0
+	fakeSrv.mu.Unlock()
+}
+
+func TestIMAPCheckAllNowWakesAllEnabledOnly(t *testing.T) {
+	srv1 := startFakeIMAPServer(t, nil)
+	srv1.enableJunk = true
+	srv2 := startFakeIMAPServer(t, nil)
+
+	dir := t.TempDir()
+	t.Setenv("FY1OTP_MASTER_KEY", "imap-checkall-key")
+	cfgStore, err := config.OpenStore(dir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	_, err = cfgStore.Update(func(c *config.ServerConfig) error {
+		c.Accounts = []config.EmailAccount{
+			{
+				ID:       "acc_all_1",
+				Version:  1,
+				Name:     "Account 1",
+				Email:    "a1@qq.com",
+				IMAPHost: "127.0.0.1",
+				IMAPPort: srv1.port(),
+				UseTLS:   false,
+				AuthType: config.AuthPassword,
+				Password: "pw",
+				Mailbox:  "INBOX",
+				Enabled:  true,
+			},
+			{
+				ID:       "acc_all_2",
+				Version:  1,
+				Name:     "Account 2",
+				Email:    "a2@163.com",
+				IMAPHost: "127.0.0.1",
+				IMAPPort: srv2.port(),
+				UseTLS:   false,
+				AuthType: config.AuthPassword,
+				Password: "pw",
+				Mailbox:  "INBOX",
+				Enabled:  true,
+			},
+			{
+				ID:       "acc_all_disabled",
+				Version:  1,
+				Name:     "Disabled Account",
+				Email:    "off@qq.com",
+				IMAPHost: "127.0.0.1",
+				IMAPPort: srv2.port(),
+				UseTLS:   false,
+				AuthType: config.AuthPassword,
+				Password: "pw",
+				Mailbox:  "INBOX",
+				Enabled:  false,
+			},
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	otpStore := otp.NewStore(300, nil)
+	defer otpStore.Close()
+	gotCh := make(chan otp.Entry, 8)
+	mgr := NewManager(cfgStore, otpStore, nil, func(req otp.IngestRequest) otp.AddResult {
+		res := otpStore.Add(req)
+		if res.Accepted && !res.Duplicate {
+			gotCh <- res.Entry
+		}
+		return res
+	}, nil)
+	mgr.SyncFromConfig()
+	defer mgr.Stop()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		srv1.mu.Lock()
+		r1 := srv1.idleConn != nil && srv1.junkIdleConn != nil
+		srv1.mu.Unlock()
+		srv2.mu.Lock()
+		r2 := srv2.idleConn != nil
+		srv2.mu.Unlock()
+		if r1 && r2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Add messages silently (no * EXISTS) to srv1 Junk AND srv2 INBOX.
+	srv1.addJunkMessageSilently(&fakeIMAPMsg{
+		uid:          101,
+		internalDate: time.Now().UTC(),
+		raw:          "From: Steam <noreply@steampowered.com>\r\nSubject: Steam code\r\n\r\nYour verification code is 112233.",
+	})
+	srv2.addMessageSilently(&fakeIMAPMsg{
+		uid:          201,
+		internalDate: time.Now().UTC(),
+		raw:          "From: OpenAI <noreply@openai.com>\r\nSubject: Login code\r\n\r\nYour verification code is 445566.",
+	})
+
+	triggered := mgr.CheckAllNow()
+	if triggered != 2 {
+		t.Fatalf("expected CheckAllNow to trigger 2 enabled workers, got %d", triggered)
+	}
+
+	seen := map[string]bool{}
+	timeout := time.After(2 * time.Second)
+	for len(seen) < 2 {
+		select {
+		case e := <-gotCh:
+			seen[e.Code] = true
+		case <-timeout:
+			t.Fatalf("timed out waiting for both CheckAllNow OTPs, got=%v", seen)
+		}
+	}
+	if !seen["112233"] || !seen["445566"] {
+		t.Fatalf("missing expected OTPs, got=%v", seen)
 	}
 }
 

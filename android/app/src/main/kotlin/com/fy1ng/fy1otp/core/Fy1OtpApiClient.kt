@@ -185,6 +185,11 @@ private data class MarkOtpUsedResponse(
     val seq: Long = 0L,
 )
 
+@Serializable
+private data class CheckAllAccountsResponse(
+    val triggered: Int = 0,
+)
+
 data class VerifiedHealth(
     val endpoint: ValidatedEndpoint,
     val version: String,
@@ -1160,6 +1165,73 @@ class Fy1OtpApiClient(
                     403 -> Result.failure(IllegalStateException("服务端拒绝当前 Host 访问"))
                     in 300..399 -> Result.failure(IllegalStateException("服务端返回重定向响应, 已阻断凭据外发"))
                     else -> Result.failure(IllegalStateException("拉取验证码失败 (HTTP ${resp.code})"))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(diagnoseOrHumanizeError(validated, e)))
+        }
+    }
+
+    /**
+     * Wakes all enabled email accounts on the paired server (`POST /api/v1/accounts/check-now`).
+     */
+    suspend fun checkAllAccountsNow(
+        credentials: PairedServerCredentials,
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val validated = when (val check = EndpointPolicy.validate(credentials.origin)) {
+            is EndpointValidationResult.Valid -> check.endpoint
+            is EndpointValidationResult.Invalid -> {
+                return@withContext Result.failure(IllegalArgumentException(check.message))
+            }
+        }
+        val token = credentials.tokenForOrigin(validated.origin)
+        if (token != null && !isValidHttpHeaderToken(token)) {
+            return@withContext Result.failure(IllegalArgumentException("本地保存的访问密钥格式无效, 请重新配对"))
+        }
+
+        val reqBuilder = Request.Builder()
+            .url("${validated.origin}/api/v1/accounts/check-now")
+            .header("Cache-Control", "no-store")
+            .post(ByteArray(0).toRequestBody(null))
+        if (token != null) {
+            reqBuilder.header("Authorization", "Bearer $token")
+        }
+        val req = reqBuilder.build()
+        val primaryClient = selectTransportClient(validated, noRetry = true, speed = ProbeSpeed.REACHABILITY_2500MS)
+
+        try {
+            val response = try {
+                primaryClient.newCall(req).execute()
+            } catch (e: IOException) {
+                if (shouldRetryHttpsWithoutDeadLocalProxy(validated, e)) {
+                    directNoProxyBaseClient.newBuilder()
+                        .connectTimeout(1_500, TimeUnit.MILLISECONDS)
+                        .readTimeout(2_000, TimeUnit.MILLISECONDS)
+                        .callTimeout(2_500, TimeUnit.MILLISECONDS)
+                        .retryOnConnectionFailure(false)
+                        .build()
+                        .newCall(req)
+                        .execute()
+                } else {
+                    throw e
+                }
+            }
+
+            response.use { resp ->
+                when (resp.code) {
+                    200 -> {
+                        val raw = resp.body?.string().orEmpty()
+                        val parsed = if (raw.isBlank()) {
+                            CheckAllAccountsResponse(triggered = 0)
+                        } else {
+                            json.decodeFromString(CheckAllAccountsResponse.serializer(), raw)
+                        }
+                        Result.success(parsed.triggered.coerceAtLeast(0))
+                    }
+                    401 -> Result.failure(IllegalStateException("访问密钥失效或未配置, 请重新扫码配对"))
+                    403 -> Result.failure(IllegalStateException("服务端拒绝当前 Host 访问"))
+                    in 300..399 -> Result.failure(IllegalStateException("服务端返回重定向响应, 已阻断凭据外发"))
+                    else -> Result.failure(IllegalStateException("触发服务端刷新失败 (HTTP ${resp.code})"))
                 }
             }
         } catch (e: Exception) {
