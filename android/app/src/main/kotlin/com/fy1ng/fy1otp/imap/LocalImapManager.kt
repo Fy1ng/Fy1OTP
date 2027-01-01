@@ -42,7 +42,8 @@ data class LocalImapWorkerTuning(
     val idleSegmentTimeoutMs: Long = 4 * 60 * 1000L,
     val idleDoneTimeoutMs: Long = 12_000L,
     val pollFallbackIntervalMs: Long = 20_000L,
-    val spamCheckIntervalMs: Long = 4 * 60 * 1000L,
+    val spamCheckIntervalMs: Long = 15_000L,
+    val unreliableIdleRefreshIntervalMs: Long = 15_000L,
     val initialBackoffMs: Long = 2_000L,
     val maxBackoffMs: Long = 60_000L,
     val backoffJitterMaxMs: Long = 1_000L,
@@ -799,6 +800,12 @@ class LocalImapManager(
             val primaryMailbox = account.mailbox.trim().ifEmpty { "INBOX" }
             val primaryCursor = cursorFor(account, primaryMailbox)
             val wantReadOnly = !account.markReadOnCopy
+            val preferSelect = ImapProviderPresets.preferSelectForPush(account.provider, account.imapHost)
+            val openReadOnly = wantReadOnly && !preferSelect
+            var primarySnapshotInit = false
+            var primaryLastUidValidity = 0L
+            var primaryLastUidNext = 0L
+            var primaryLastMessages = 0
             var spamMailbox: String? = null
             var spamCursor: ImapCursorState? = null
             var spamStatusInit = false
@@ -827,8 +834,9 @@ class LocalImapManager(
                 if (ImapProviderPresets.shouldSendImapId(account.imapHost, account.sendImapId)) {
                     client.sendImapId()
                 }
-                // 5. Open mailbox: SELECT if markReadOnCopy == true, else EXAMINE (read-only).
-                val sel = client.selectMailbox(primaryMailbox, readOnly = wantReadOnly)
+                // 5. Open mailbox: SELECT if markReadOnCopy == true or provider suppresses push on EXAMINE (QQ),
+                //    while keeping logical `primaryReadOnly = wantReadOnly || sel.readOnly` so `\Seen` is never modified when off.
+                val sel = client.selectMailbox(primaryMailbox, readOnly = openReadOnly)
                 var primaryReadOnly = wantReadOnly || sel.readOnly
 
                 // Initial sync (bounded 2-minute / 5-message startup catchup if cursor not yet initialized).
@@ -841,13 +849,17 @@ class LocalImapManager(
                     isStartup = !primaryCursor.initialized,
                     inlineBodyOnExists = false,
                 )
+                primarySnapshotInit = true
+                primaryLastUidValidity = sel.uidValidity
+                primaryLastUidNext = sel.uidNext
+                primaryLastMessages = sel.numMessages
 
                 // Optional single-connection spam folder discovery & initial catchup.
                 if (account.monitorSpam) {
                     spamMailbox = client.discoverSpamMailbox(primaryMailbox)
                     if (spamMailbox != null) {
                         spamCursor = cursorFor(account, spamMailbox)
-                        val spSel = client.selectMailbox(spamMailbox, readOnly = wantReadOnly)
+                        val spSel = client.selectMailbox(spamMailbox, readOnly = openReadOnly)
                         syncMailbox(
                             client = client,
                             sel = spSel,
@@ -869,7 +881,9 @@ class LocalImapManager(
                             primaryMailbox = primaryMailbox,
                             primaryCursor = primaryCursor,
                             wantReadOnly = wantReadOnly,
+                            openReadOnly = openReadOnly,
                         )
+                        primarySnapshotInit = false
                     }
                 }
 
@@ -880,6 +894,7 @@ class LocalImapManager(
                     primaryCursor = primaryCursor,
                     primaryReadOnly = primaryReadOnly,
                     wantReadOnly = wantReadOnly,
+                    openReadOnly = openReadOnly,
                     spamMailbox = spamMailbox,
                     spamCursor = spamCursor,
                 )
@@ -890,7 +905,8 @@ class LocalImapManager(
                     val targetCursor = spamCursor ?: return
                     if (!account.monitorSpam) return
                     val nowEl = clock.elapsedRealtimeMs()
-                    if (!force && nowEl - lastSpamCheckElapsedMs < tuning.spamCheckIntervalMs) {
+                    val timerGraceMs = minOf(250L, tuning.spamCheckIntervalMs / 4L)
+                    if (!force && nowEl - lastSpamCheckElapsedMs + timerGraceMs < tuning.spamCheckIntervalMs) {
                         return
                     }
                     lastSpamCheckElapsedMs = nowEl
@@ -907,7 +923,7 @@ class LocalImapManager(
                     }
 
                     val spSel = try {
-                        client.selectMailbox(targetSpam, readOnly = wantReadOnly)
+                        client.selectMailbox(targetSpam, readOnly = openReadOnly)
                     } catch (_: ImapCommandException) {
                         spamStatusInit = false
                         primaryReadOnly = restorePrimaryMailboxAndSyncIfChanged(
@@ -915,7 +931,9 @@ class LocalImapManager(
                             primaryMailbox = primaryMailbox,
                             primaryCursor = primaryCursor,
                             wantReadOnly = wantReadOnly,
+                            openReadOnly = openReadOnly,
                         )
+                        primarySnapshotInit = false
                         return
                     }
 
@@ -938,7 +956,9 @@ class LocalImapManager(
                         primaryMailbox = primaryMailbox,
                         primaryCursor = primaryCursor,
                         wantReadOnly = wantReadOnly,
+                        openReadOnly = openReadOnly,
                     )
+                    primarySnapshotInit = false
                 }
 
                 if (client.supportsIdle) {
@@ -951,6 +971,7 @@ class LocalImapManager(
                             primaryCursor = primaryCursor,
                             primaryReadOnly = primaryReadOnly,
                             wantReadOnly = wantReadOnly,
+                            openReadOnly = openReadOnly,
                             spamMailbox = spamMailbox,
                             spamCursor = spamCursor,
                         )
@@ -962,12 +983,22 @@ class LocalImapManager(
                                 cursor = primaryCursor,
                                 isSpam = false,
                                 inlineBodyOnExists = true,
+                                openReadOnly = openReadOnly,
                             )
+                            primarySnapshotInit = false
                             continue
                         }
 
+                        var effectiveIdleTimeoutMs = tuning.idleSegmentTimeoutMs
+                        if (spamMailbox != null && account.monitorSpam && tuning.spamCheckIntervalMs > 0L) {
+                            effectiveIdleTimeoutMs = minOf(effectiveIdleTimeoutMs, tuning.spamCheckIntervalMs)
+                        }
+                        if (preferSelect && tuning.unreliableIdleRefreshIntervalMs > 0L) {
+                            effectiveIdleTimeoutMs = minOf(effectiveIdleTimeoutMs, tuning.unreliableIdleRefreshIntervalMs)
+                        }
+
                         val idleRes = client.enterIdle(
-                            idleSegmentTimeoutMs = tuning.idleSegmentTimeoutMs,
+                            idleSegmentTimeoutMs = effectiveIdleTimeoutMs,
                             doneTimeoutMs = tuning.idleDoneTimeoutMs,
                             wakeSignal = wakeSignal,
                             scope = workerScope,
@@ -979,6 +1010,7 @@ class LocalImapManager(
                             primaryCursor = primaryCursor,
                             primaryReadOnly = primaryReadOnly,
                             wantReadOnly = wantReadOnly,
+                            openReadOnly = openReadOnly,
                             spamMailbox = spamMailbox,
                             spamCursor = spamCursor,
                         ) { newPrimaryRo -> primaryReadOnly = newPrimaryRo }
@@ -992,15 +1024,62 @@ class LocalImapManager(
                             continue
                         }
 
-                        // Attach inline BODY.PEEK[]<0.131072> ONLY when woken by `* N EXISTS`!
-                        // On periodic timer renewal or manual wake, fetch metadata first and filter strictly `uid > lastProcessedUid`.
-                        syncIncrementalSelected(
-                            client = client,
-                            mailbox = primaryMailbox,
-                            cursor = primaryCursor,
-                            isSpam = false,
-                            inlineBodyOnExists = sawExists && !idleRes.wokeByTimeout,
-                        )
+                        if (sawExists) {
+                            // Fast path: server pushed `* N EXISTS` -> 1-RTT incremental fetch with inline BODY.PEEK[].
+                            syncIncrementalSelected(
+                                client = client,
+                                mailbox = primaryMailbox,
+                                cursor = primaryCursor,
+                                isSpam = false,
+                                inlineBodyOnExists = !idleRes.wokeByTimeout,
+                                openReadOnly = openReadOnly,
+                            )
+                            primarySnapshotInit = false
+                        } else if (manual || preferSelect) {
+                            // Re-SELECT refreshes server-side mailbox snapshot even on servers that do not push EXISTS
+                            // or keep stale selected views across IDLE/NOOP.
+                            val reSel = client.selectMailbox(primaryMailbox, readOnly = openReadOnly)
+                            primaryReadOnly = wantReadOnly || reSel.readOnly
+                            val unchanged = !manual &&
+                                primarySnapshotInit &&
+                                primaryCursor.initialized &&
+                                reSel.uidValidity > 0L &&
+                                reSel.uidValidity == primaryCursor.uidValidity &&
+                                reSel.uidValidity == primaryLastUidValidity &&
+                                reSel.uidNext > 0L &&
+                                reSel.uidNext == primaryLastUidNext &&
+                                reSel.numMessages == primaryLastMessages &&
+                                reSel.uidNext <= primaryCursor.lastProcessedUid + 1L
+                            if (unchanged) {
+                                markSyncedStatus()
+                            } else {
+                                syncMailbox(
+                                    client = client,
+                                    sel = reSel,
+                                    mailbox = primaryMailbox,
+                                    cursor = primaryCursor,
+                                    isSpam = false,
+                                    isStartup = !primaryCursor.initialized,
+                                    inlineBodyOnExists = false,
+                                )
+                                primarySnapshotInit = true
+                                primaryLastUidValidity = reSel.uidValidity
+                                primaryLastUidNext = reSel.uidNext
+                                primaryLastMessages = reSel.numMessages
+                            }
+                        } else {
+                            // Standard IDLE renewal: flush pending untagged state via NOOP then fetch metadata only.
+                            client.noop()
+                            syncIncrementalSelected(
+                                client = client,
+                                mailbox = primaryMailbox,
+                                cursor = primaryCursor,
+                                isSpam = false,
+                                inlineBodyOnExists = false,
+                                openReadOnly = openReadOnly,
+                            )
+                            primarySnapshotInit = false
+                        }
 
                         if (idleRes.wokeByTimeout || manual) {
                             maybeCheckSpamOnSingleConnection(force = manual)
@@ -1016,6 +1095,7 @@ class LocalImapManager(
                             primaryCursor = primaryCursor,
                             primaryReadOnly = primaryReadOnly,
                             wantReadOnly = wantReadOnly,
+                            openReadOnly = openReadOnly,
                             spamMailbox = spamMailbox,
                             spamCursor = spamCursor,
                         )
@@ -1029,6 +1109,7 @@ class LocalImapManager(
                             primaryCursor = primaryCursor,
                             primaryReadOnly = primaryReadOnly,
                             wantReadOnly = wantReadOnly,
+                            openReadOnly = openReadOnly,
                             spamMailbox = spamMailbox,
                             spamCursor = spamCursor,
                         ) { newPrimaryRo -> primaryReadOnly = newPrimaryRo }
@@ -1039,7 +1120,7 @@ class LocalImapManager(
                         }
 
                         val noopSawExists = client.noop()
-                        val pollSel = client.selectMailbox(primaryMailbox, readOnly = wantReadOnly)
+                        val pollSel = client.selectMailbox(primaryMailbox, readOnly = openReadOnly)
                         primaryReadOnly = wantReadOnly || pollSel.readOnly
                         syncMailbox(
                             client = client,
@@ -1080,9 +1161,10 @@ class LocalImapManager(
             cursor: ImapCursorState,
             isSpam: Boolean,
             inlineBodyOnExists: Boolean,
+            openReadOnly: Boolean = !account.markReadOnCopy,
         ) {
             if (!cursor.initialized || cursor.uidValidity <= 0L) {
-                val sel = client.selectMailbox(mailbox, readOnly = !account.markReadOnCopy)
+                val sel = client.selectMailbox(mailbox, readOnly = openReadOnly)
                 syncMailbox(
                     client = client,
                     sel = sel,
@@ -1309,6 +1391,7 @@ class LocalImapManager(
             primaryCursor: ImapCursorState,
             primaryReadOnly: Boolean,
             wantReadOnly: Boolean,
+            openReadOnly: Boolean,
             spamMailbox: String?,
             spamCursor: ImapCursorState?,
         ): Boolean {
@@ -1319,6 +1402,7 @@ class LocalImapManager(
                 primaryCursor = primaryCursor,
                 primaryReadOnly = primaryReadOnly,
                 wantReadOnly = wantReadOnly,
+                openReadOnly = openReadOnly,
                 spamMailbox = spamMailbox,
                 spamCursor = spamCursor,
             ) { latestRo = it }
@@ -1331,6 +1415,7 @@ class LocalImapManager(
             primaryCursor: ImapCursorState,
             primaryReadOnly: Boolean,
             wantReadOnly: Boolean,
+            openReadOnly: Boolean,
             spamMailbox: String?,
             spamCursor: ImapCursorState?,
             onPrimaryReadOnlyUpdated: (Boolean) -> Unit,
@@ -1383,6 +1468,7 @@ class LocalImapManager(
                         primaryMailbox = primaryMailbox,
                         primaryCursor = primaryCursor,
                         wantReadOnly = wantReadOnly,
+                        openReadOnly = openReadOnly,
                     )
                     onPrimaryReadOnlyUpdated(currentPrimaryRo)
                 }
@@ -1395,8 +1481,9 @@ class LocalImapManager(
             primaryMailbox: String,
             primaryCursor: ImapCursorState,
             wantReadOnly: Boolean,
+            openReadOnly: Boolean,
         ): Boolean {
-            val restored = client.selectMailbox(primaryMailbox, readOnly = wantReadOnly)
+            val restored = client.selectMailbox(primaryMailbox, readOnly = openReadOnly)
             val effectiveReadOnly = wantReadOnly || restored.readOnly
             val uidValidityChanged = restored.uidValidity > 0L && primaryCursor.uidValidity != restored.uidValidity
             val hasPotentialNewMsgs = restored.numMessages > 0 &&

@@ -133,6 +133,8 @@ private class LoopbackMockImapServer(
     val enableJunk: Boolean = false,
     val expectedPassword: String? = null,
     val rejectAuth: Boolean = false,
+    val suppressPushOnExamine: Boolean = false,
+    val staleViewUntilReselect: Boolean = false,
 ) : Closeable {
     private val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     val port: Int = serverSocket.localPort
@@ -164,6 +166,8 @@ private class LoopbackMockImapServer(
     private var idleSocket: Socket? = null
     @Volatile
     private var idleOut: BufferedOutputStream? = null
+    @Volatile
+    private var idleSelectedReadOnly: Boolean = false
 
     val prematureBytesBeforeGreeting = AtomicBoolean(false)
     val connectionCount = AtomicInteger(0)
@@ -210,12 +214,14 @@ private class LoopbackMockImapServer(
     fun pushInboxMessage(msg: MockImapMessage) {
         val count: Int
         val out: BufferedOutputStream?
+        val suppress: Boolean
         synchronized(lock) {
             inboxMessages.add(msg)
             count = inboxMessages.size
             out = idleOut
+            suppress = suppressPushOnExamine && idleSelectedReadOnly
         }
-        if (out != null) {
+        if (out != null && !suppress) {
             try {
                 synchronized(out) {
                     out.write("* $count EXISTS\r\n".toByteArray(StandardCharsets.ISO_8859_1))
@@ -224,6 +230,10 @@ private class LoopbackMockImapServer(
             } catch (_: Exception) {
             }
         }
+    }
+
+    fun anyMessageMarkedSeen(): Boolean = synchronized(lock) {
+        inboxMessages.any { it.seen } || junkMessages.any { it.seen }
     }
 
     fun pushJunkMessage(msg: MockImapMessage) {
@@ -281,6 +291,8 @@ private class LoopbackMockImapServer(
             var inIdle = false
             var idleTag = ""
             var selectedJunk = false
+            var selectedReadOnly = false
+            var visibleCount = -1
             var sawIdOnThisConn = false
             var sawSelectOnThisConn = false
 
@@ -367,6 +379,7 @@ private class LoopbackMockImapServer(
                         sawSelectOnThisConn = true
                         if (sawIdOnThisConn) sawImapIdBeforeSelect.set(true)
                         selectedJunk = args.contains("junk", ignoreCase = true)
+                        selectedReadOnly = (cmd == "EXAMINE")
                         if (selectedJunk) {
                             onJunkSelected?.invoke()
                         }
@@ -379,6 +392,7 @@ private class LoopbackMockImapServer(
                             val maxUid = list.maxOfOrNull { it.uid } ?: 0L
                             Triple(list.size, maxUid + 1L, uvVal)
                         }
+                        visibleCount = cnt
                         sendAscii("* $cnt EXISTS\r\n")
                         sendAscii("* OK [UIDVALIDITY $uv] UIDs valid\r\n")
                         sendAscii("* OK [UIDNEXT $nextUid] Predicted next UID\r\n")
@@ -393,6 +407,7 @@ private class LoopbackMockImapServer(
                         synchronized(lock) {
                             idleSocket = sock
                             idleOut = output
+                            idleSelectedReadOnly = selectedReadOnly
                         }
                         inIdle = true
                         idleTag = tag
@@ -413,6 +428,7 @@ private class LoopbackMockImapServer(
                                 setStr = args.substring(0, sp),
                                 items = args.substring(sp + 1),
                                 isJunk = selectedJunk,
+                                visibleCount = visibleCount,
                             )
                         } else {
                             sendAscii("$tag OK FETCH completed\r\n")
@@ -430,6 +446,7 @@ private class LoopbackMockImapServer(
                                 setStr = parts[1],
                                 items = parts[2],
                                 isJunk = selectedJunk,
+                                visibleCount = visibleCount,
                             )
                         } else if (parts.size == 3 && parts[0].equals("STORE", ignoreCase = true)) {
                             handleUidStore(output, tag, parts[1], parts[2], selectedJunk)
@@ -468,6 +485,7 @@ private class LoopbackMockImapServer(
         setStr: String,
         items: String,
         isJunk: Boolean,
+        visibleCount: Int = -1,
     ) {
         val upper = items.uppercase(Locale.US)
         val wantsBody = upper.contains("BODY")
@@ -477,7 +495,12 @@ private class LoopbackMockImapServer(
         }
 
         val matched: List<Pair<Int, MockImapMessage>> = synchronized(lock) {
-            val list = if (isJunk) junkMessages else inboxMessages
+            val rawList = if (isJunk) junkMessages else inboxMessages
+            val list = if (staleViewUntilReselect && visibleCount in 0 until rawList.size) {
+                rawList.subList(0, visibleCount)
+            } else {
+                rawList
+            }
             val rows = ArrayList<Pair<Int, MockImapMessage>>()
             for (idx in list.indices) {
                 val m = list[idx]
@@ -1871,6 +1894,96 @@ class LocalImapProtocolAndCoexistenceTest {
                 }
             } finally {
                 collectJob.cancel()
+                manager.stopAndJoin()
+            }
+        } finally {
+            scope.cancel()
+            mockServer.close()
+        }
+    }
+
+    @Test
+    fun qqMailUsesSelectWithoutMarkingSeenAndRefreshesStaleInboxAndJunkViews() = runBlocking {
+        val mockServer = LoopbackMockImapServer(
+            advertiseIdle = true,
+            enableJunk = true,
+            suppressPushOnExamine = true,
+            staleViewUntilReselect = true,
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val extracted = CopyOnWriteArrayList<IncomingOtp>()
+        try {
+            val store = LocalImapAccountStore(InMemoryImapBackend(), TestAesGcmCipher())
+            val acc = store.upsertAccount(
+                LocalImapAccountConfig(
+                    id = "acc-qq-stale",
+                    name = "QQ 主邮箱",
+                    provider = "qq",
+                    email = "1971775285@qq.com",
+                    imapHost = "127.0.0.1",
+                    imapPort = mockServer.port,
+                    useTls = false,
+                    password = "pw",
+                    monitorSpam = true,
+                    markReadOnCopy = false,
+                    enabled = true,
+                )
+            ).getOrThrow()
+
+            val jvmMonotonicClock = object : MonotonicClock {
+                override fun elapsedRealtimeMs(): Long = System.nanoTime() / 1_000_000L
+                override fun currentWallTimeMs(): Long = System.currentTimeMillis()
+            }
+            val manager = LocalImapManager(
+                accountStore = store,
+                onOtpExtracted = { extracted.add(it) },
+                scope = scope,
+                clock = jvmMonotonicClock,
+                tuning = LocalImapWorkerTuning(
+                    idleSegmentTimeoutMs = 30_000L, // Long primary IDLE proves spamCheckIntervalMs/unreliableIdleRefresh caps IDLE cleanly!
+                    spamCheckIntervalMs = 100L,
+                    unreliableIdleRefreshIntervalMs = 100L,
+                    initialBackoffMs = 50L,
+                    backoffJitterMaxMs = 0L,
+                ),
+            )
+            try {
+                waitUntil { mockServer.hasActiveIdleSocket() && manager.statusOf(acc.id).state == ImapWorkerState.IDLE }
+
+                // 1. QQ Mail must open via SELECT (not EXAMINE) so server push is not suppressed.
+                assertFalse("QQ Mail should open via SELECT instead of EXAMINE", mockServer.usedExamine.get())
+                assertTrue("QQ Mail should open via SELECT", mockServer.usedSelectRw.get())
+
+                // 2. Deliver Junk OTP AND INBOX OTP silently (no * EXISTS, stale view until re-SELECT).
+                mockServer.pushJunkMessage(
+                    MockImapMessage(
+                        uid = 199L,
+                        internalDateWallMs = System.currentTimeMillis(),
+                        rawBytes = "From: 方舟Ai <arcabox@dalao666.xyz>\r\nSubject: [方舟Ai] 邮箱验证码\r\n\r\n您的验证码是：793285，15 分钟后失效。\r\n"
+                            .toByteArray(StandardCharsets.UTF_8),
+                    )
+                )
+                mockServer.addInboxMessageSilently(
+                    MockImapMessage(
+                        uid = 205L,
+                        internalDateWallMs = System.currentTimeMillis(),
+                        rawBytes = "From: GitHub <noreply@github.com>\r\nSubject: Verify\r\n\r\nYour verification code is 642810.\r\n"
+                            .toByteArray(StandardCharsets.UTF_8),
+                    )
+                )
+
+                waitUntil(timeoutMs = 3_000L) {
+                    extracted.any { it.code == "793285" && it.fromSpam } &&
+                        extracted.any { it.code == "642810" && !it.fromSpam }
+                }
+
+                // 3. Strict unread safety despite SELECT: BODY.PEEK only, 0 STORE, 0 seen flags, strictly 1 socket!
+                assertTrue(mockServer.usedPeek.get())
+                assertFalse(mockServer.usedNonPeek.get())
+                assertTrue("markReadOnCopy=false must NEVER issue UID STORE", mockServer.storedSeenUids.isEmpty())
+                assertFalse("No message may be marked seen", mockServer.anyMessageMarkedSeen())
+                assertEquals(1, mockServer.maxConcurrentConnections.get())
+            } finally {
                 manager.stopAndJoin()
             }
         } finally {
