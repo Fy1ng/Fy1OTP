@@ -11,8 +11,8 @@ import {
 } from '../src/providers.ts';
 import { normalizeProviderId, PROVIDER_ORDER } from '../src/components/accountListUtils.ts';
 
-test('unified 13-provider catalog stays synchronized with accountListUtils order and aliases', () => {
-  assert.equal(EMAIL_PROVIDERS.length, 13);
+test('unified 14-provider catalog stays synchronized with accountListUtils order and aliases', () => {
+  assert.equal(EMAIL_PROVIDERS.length, 14);
   assert.deepEqual(
     EMAIL_PROVIDERS.map((p) => p.id),
     [...PROVIDER_ORDER]
@@ -23,7 +23,7 @@ test('unified 13-provider catalog stays synchronized with accountListUtils order
   );
   assert.deepEqual(
     MORE_EMAIL_PROVIDERS.map((p) => p.id),
-    ['m365_edu', 'aliyun', 'exmail_qq', 'feishu', 'sina', 'carrier', 'custom']
+    ['m365_edu', 'aliyun', 'exmail_qq', 'qiye_163', 'feishu', 'sina', 'carrier', 'custom']
   );
 
   // Legacy & synonym alias resolution
@@ -31,8 +31,13 @@ test('unified 13-provider catalog stays synchronized with accountListUtils order
   assert.equal(resolveCanonicalProviderId('139'), 'carrier');
   assert.equal(resolveCanonicalProviderId('189'), 'carrier');
   assert.equal(resolveCanonicalProviderId('tencent_exmail'), 'exmail_qq');
+  assert.equal(resolveCanonicalProviderId('qiye163'), 'qiye_163');
+  assert.equal(resolveCanonicalProviderId('netease_qiye'), 'qiye_163');
+  assert.equal(resolveCanonicalProviderId('163_qiye'), 'qiye_163');
+  assert.equal(resolveCanonicalProviderId('netease_exmail'), 'qiye_163');
   assert.equal(normalizeProviderId('126'), '163');
   assert.equal(normalizeProviderId('189'), 'carrier');
+  assert.equal(normalizeProviderId('netease_qiye'), 'qiye_163');
   assert.equal(normalizeProviderId('unknown-provider'), 'custom');
 });
 
@@ -73,9 +78,20 @@ test('multi-domain split and assemble handle NetEase, Carrier, iCloud, Yahoo, an
     assert.equal(res.domainIdx, 0);
   }
 
-  // iCloud & Yahoo
+  // iCloud, Yahoo, Enterprise providers
   assert.equal(getProviderById('icloud').domains[0].imapHost, 'imap.mail.me.com');
   assert.equal(getProviderById('yahoo').domains[0].imapHost, 'imap.mail.yahoo.com');
   assert.equal(getProviderById('exmail_qq').imapHost, 'imap.exmail.qq.com');
   assert.equal(getProviderById('feishu').imapHost, 'imap.feishu.cn');
+
+  // NetEase Enterprise Mail (qiye_163): free full-domain email, HZ default + North China node, IMAP ID enabled
+  const qiye163 = getProviderById('qiye_163');
+  assert.equal(qiye163.imapHost, 'imaphz.qiye.163.com');
+  assert.equal(qiye163.sendImapId, true);
+  assert.equal(qiye163.domains.length, 0);
+  assert.deepEqual(
+    qiye163.imapNodes?.map((n) => n.host),
+    ['imaphz.qiye.163.com', 'imap.qiye.163.com']
+  );
+  assert.equal(assembleEmail('student@whpu.edu.cn', qiye163, 0), 'student@whpu.edu.cn');
 });

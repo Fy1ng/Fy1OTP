@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import qqMailIcon from '../assets/providers/qqmail.png';
 import aliyunIcon from '../assets/providers/aliyun.png';
+import qiye163Icon from '../assets/providers/qiye163.png';
 import feishuIcon from '../assets/providers/feishu.png';
 import m139Icon from '../assets/providers/m139.png';
 import m189Icon from '../assets/providers/m189.png';
@@ -15,6 +16,7 @@ export type ProviderId =
   | 'm365_edu'
   | 'aliyun'
   | 'exmail_qq'
+  | 'qiye_163'
   | 'feishu'
   | 'sina'
   | 'carrier'
@@ -349,6 +351,24 @@ export function ProviderLogo({ provider, size = 34 }: ProviderLogoProps) {
         </svg>
       );
     }
+
+    case 'qiye_163':
+      return (
+        <img
+          src={qiye163Icon}
+          alt=""
+          aria-hidden="true"
+          width={size}
+          height={size}
+          style={{
+            width: size,
+            height: size,
+            display: 'block',
+            objectFit: 'contain',
+            flexShrink: 0,
+          }}
+        />
+      );
 
     case 'feishu': {
       const fSize = Math.round(size * 0.94);

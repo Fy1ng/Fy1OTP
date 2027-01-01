@@ -13,7 +13,7 @@ import com.fy1ng.fy1otp.R
 import com.fy1ng.fy1otp.imap.ImapProviderPresets
 
 /**
- * Official uniform 1:1 mail service logos for all 13 canonical Fy1OTP providers,
+ * Official uniform 1:1 mail service logos for all 14 canonical Fy1OTP providers,
  * matching `web/src/components/ProviderLogos.tsx` 1:1.
  */
 @Composable
@@ -44,6 +44,7 @@ internal fun providerLogoDrawableRes(providerId: String): Int =
         ImapProviderPresets.M365_EDU.id -> R.drawable.ic_provider_m365_edu
         ImapProviderPresets.ALIYUN.id -> R.drawable.ic_provider_aliyun
         ImapProviderPresets.EXMAIL_QQ.id -> R.drawable.ic_provider_exmail_qq
+        ImapProviderPresets.QIYE_163.id -> R.drawable.ic_provider_qiye_163
         ImapProviderPresets.FEISHU.id -> R.drawable.ic_provider_feishu
         ImapProviderPresets.SINA.id -> R.drawable.ic_provider_sina
         ImapProviderPresets.CARRIER.id -> R.drawable.ic_provider_carrier

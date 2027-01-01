@@ -25,6 +25,7 @@ export const PROVIDER_ORDER: readonly string[] = [
   'm365_edu',
   'aliyun',
   'exmail_qq',
+  'qiye_163',
   'feishu',
   'sina',
   'carrier',
@@ -41,6 +42,7 @@ export const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   m365_edu: 'Microsoft 365 教育版',
   aliyun: '阿里云邮箱',
   exmail_qq: '腾讯企业邮',
+  qiye_163: '网易企业邮箱',
   feishu: '飞书邮箱',
   sina: '新浪邮箱',
   carrier: '139 / 189 邮箱',
@@ -53,6 +55,10 @@ const PROVIDER_ALIASES: Readonly<Record<string, string>> = {
   '139': 'carrier',
   '189': 'carrier',
   tencent_exmail: 'exmail_qq',
+  qiye163: 'qiye_163',
+  netease_qiye: 'qiye_163',
+  '163_qiye': 'qiye_163',
+  netease_exmail: 'qiye_163',
 };
 
 export function normalizeProviderId(provider?: string): string {
