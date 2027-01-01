@@ -408,3 +408,21 @@ func TestAccountSyncSecurityGatesAndLifecycle(t *testing.T) {
 		t.Fatalf("expected session B to remain claimable after cancelling late session A, got %d: %s", claimBRec.Code, claimBRec.Body.String())
 	}
 }
+
+func TestNormalizeSyncProviderIDIncludesNetEaseEnterprise(t *testing.T) {
+	cases := map[string]string{
+		"qiye_163":       "qiye_163",
+		"QIYE_163":       "qiye_163",
+		"qiye163":        "qiye_163",
+		"netease_qiye":   "qiye_163",
+		"163_qiye":       "qiye_163",
+		"netease_exmail": "qiye_163",
+		"tencent_exmail": "exmail_qq",
+		"unknown_xyz":    "custom",
+	}
+	for input, want := range cases {
+		if got := normalizeSyncProviderID(input); got != want {
+			t.Fatalf("normalizeSyncProviderID(%q) = %q, want %q", input, got, want)
+		}
+	}
+}

@@ -88,8 +88,10 @@ func normalizeSyncProviderID(raw string) string {
 		return "carrier"
 	case "tencent_exmail":
 		return "exmail_qq"
+	case "qiye163", "netease_qiye", "163_qiye", "netease_exmail":
+		return "qiye_163"
 	case "qq", "163", "gmail", "outlook", "icloud", "yahoo",
-		"m365_edu", "aliyun", "exmail_qq", "feishu", "sina", "carrier", "custom":
+		"m365_edu", "aliyun", "exmail_qq", "qiye_163", "feishu", "sina", "carrier", "custom":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return "custom"

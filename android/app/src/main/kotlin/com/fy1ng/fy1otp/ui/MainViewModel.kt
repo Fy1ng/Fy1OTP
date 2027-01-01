@@ -287,6 +287,16 @@ data class LocalImapEditorState(
         )
     }
 
+    fun withImapNodeSelected(host: String): LocalImapEditorState {
+        val cleanHost = host.trim()
+        if (cleanHost.isEmpty()) return this
+        return copy(
+            imapHost = cleanHost,
+            sendImapId = ImapProviderPresets.shouldSendImapId(cleanHost, preset.sendImapId),
+            inlineStatus = null,
+        )
+    }
+
     fun withEmailUpdated(newEmail: String): LocalImapEditorState {
         val currentPreset = preset
         // 1. Auto-split when user pastes/types a full email matching a domain of the current provider

@@ -572,7 +572,7 @@ export function EmailAccountModal({
                   <span className="provider-more-copy">
                     <span className="provider-more-title">更多邮箱与高校 / 自建</span>
                     <span className="provider-more-sub">
-                      Microsoft 365 教育版 · 阿里云 · 腾讯企业邮 · 飞书 · 新浪 · 139/189 · 高校自建
+                      Microsoft 365 教育版 · 阿里云 · 腾讯企业邮 · 网易企业邮 · 飞书 · 新浪 · 139/189 · 高校自建
                     </span>
                   </span>
                   <ChevronRight size={16} aria-hidden="true" className="provider-card-arrow" />
@@ -594,7 +594,7 @@ export function EmailAccountModal({
                     <button
                       key={p.id}
                       type="button"
-                      className={`provider-card ${p.id === 'custom' ? 'provider-card-full' : ''}`}
+                      className="provider-card"
                       onClick={() => selectProvider(p)}
                     >
                       <div className="provider-logo-slot">
@@ -711,6 +711,38 @@ export function EmailAccountModal({
                   </div>
                 )}
               </div>
+
+              {/* Selectable regional IMAP server nodes (e.g. NetEase Enterprise Mail HZ vs North China) */}
+              {provider.imapNodes && provider.imapNodes.length > 1 && authType !== 'oauth_google' && (
+                <div className="field">
+                  <span className="field-label">IMAP 服务器节点</span>
+                  <div
+                    className="seg-wrap"
+                    style={{ gridTemplateColumns: `repeat(${provider.imapNodes.length}, minmax(0, 1fr))` }}
+                  >
+                    {provider.imapNodes.map((node) => {
+                      const active = imapHost.trim().toLowerCase() === node.host.toLowerCase();
+                      return (
+                        <button
+                          key={node.host}
+                          type="button"
+                          className="seg-btn"
+                          aria-pressed={active}
+                          onClick={() => {
+                            setImapHost(node.host);
+                            setFormError('');
+                          }}
+                        >
+                          <span className="truncate">{node.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span className="field-hint" translate="no">
+                    当前服务器: {imapHost.trim() || provider.imapNodes[0].host}:{imapPort} ({useTls ? 'SSL' : '明文'})
+                  </span>
+                </div>
+              )}
 
               {/* Segmented auth toggle when provider offers >1 valid method */}
               {effectiveAuthModes.length > 1 && (

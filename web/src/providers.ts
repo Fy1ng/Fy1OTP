@@ -21,6 +21,11 @@ export interface CredentialLinkInfo {
   url: string;
 }
 
+export interface ProviderImapNode {
+  label: string;
+  host: string;
+}
+
 export interface EmailProviderDef {
   id: ProviderId;
   name: string;
@@ -28,6 +33,8 @@ export interface EmailProviderDef {
   /** True for the 6 primary consumer providers shown directly on Step 1 front page. */
   primary?: boolean;
   domains: ProviderDomain[];
+  /** Optional selectable regional IMAP endpoints for custom-domain enterprise providers. */
+  imapNodes?: ProviderImapNode[];
   emailPlaceholder?: string;
   imapHost?: string;
   authModes: ProviderAuthMode[];
@@ -219,6 +226,28 @@ export const EMAIL_PROVIDERS: EmailProviderDef[] = [
     tip: '使用腾讯企业邮 (企业微信邮箱) 统一 SSL 服务器 imap.exmail.qq.com, 开启安全登录后请填入客户端专用密码.',
   },
   {
+    id: 'qiye_163',
+    name: '网易企业邮箱',
+    subtitle: '高校 / 企业网易托管域名邮箱',
+    domains: [],
+    imapNodes: [
+      { label: '华东 / 杭州节点 (推荐)', host: 'imaphz.qiye.163.com' },
+      { label: '华北节点', host: 'imap.qiye.163.com' },
+    ],
+    emailPlaceholder: '例如 name@whpu.edu.cn 或 name@company.com',
+    imapHost: 'imaphz.qiye.163.com',
+    authModes: [{ id: 'password', label: '客户端授权密码' }],
+    passwordLabel: '网易企业邮箱客户端授权密码',
+    passwordPlaceholder: '在设置 → 账号与安全 → 客户端设置中生成',
+    credentialLink: {
+      label: '前往获取客户端授权密码',
+      url: 'https://mail.qiye.163.com/static/commonweb/authcode.html?p=qiye-authcode',
+    },
+    sendImapId: true,
+    showImapIdOption: true,
+    tip: '适用于企业或高校采用网易企业邮箱 (灵犀) 托管的域名邮箱, 默认推荐华东/杭州节点 (imaphz.qiye.163.com), 也可切换华北节点. 请先在网页端「设置 → 账号与安全 → 客户端设置」勾选「IMAP / SMTP 协议」并生成客户端授权密码.',
+  },
+  {
     id: 'feishu',
     name: '飞书邮箱',
     subtitle: '飞书托管企业域名邮箱',
@@ -278,7 +307,7 @@ export const EMAIL_PROVIDERS: EmailProviderDef[] = [
   {
     id: 'custom',
     name: '高校 / 自建邮箱',
-    subtitle: '任意高校邮局或自定义域名 IMAP',
+    subtitle: '任意高校或自定义域名 IMAP',
     domains: [],
     emailPlaceholder: '例如 student@whpu.edu.cn',
     imapHost: '',
@@ -304,6 +333,10 @@ const PROVIDER_ID_ALIASES: Readonly<Record<string, ProviderId>> = {
   '139': 'carrier',
   '189': 'carrier',
   tencent_exmail: 'exmail_qq',
+  qiye163: 'qiye_163',
+  netease_qiye: 'qiye_163',
+  '163_qiye': 'qiye_163',
+  netease_exmail: 'qiye_163',
 };
 
 export function resolveCanonicalProviderId(id?: string): ProviderId {

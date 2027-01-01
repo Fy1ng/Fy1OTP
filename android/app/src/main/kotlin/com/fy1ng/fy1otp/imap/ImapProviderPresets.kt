@@ -11,6 +11,11 @@ data class ImapProviderDomain(
     val emailPlaceholder: String = "",
 )
 
+data class ImapServerNode(
+    val label: String,
+    val host: String,
+)
+
 data class SplitEmailResult(
     val localPart: String,
     val domainIdx: Int,
@@ -22,6 +27,7 @@ data class ImapProviderPreset(
     val displayName: String,
     val subtitle: String,
     val domains: List<ImapProviderDomain> = emptyList(),
+    val imapNodes: List<ImapServerNode> = emptyList(),
     val imapHost: String = "",
     val imapPort: Int = 993,
     val useTls: Boolean = true,
@@ -196,6 +202,26 @@ object ImapProviderPresets {
         credentialLinkUrl = "https://exmail.qq.com",
     )
 
+    val QIYE_163 = ImapProviderPreset(
+        id = "qiye_163",
+        displayName = "网易企业邮箱",
+        subtitle = "高校 / 企业网易托管域名邮箱",
+        domains = emptyList(),
+        imapNodes = listOf(
+            ImapServerNode(label = "华东 / 杭州节点 (推荐)", host = "imaphz.qiye.163.com"),
+            ImapServerNode(label = "华北节点", host = "imap.qiye.163.com"),
+        ),
+        imapHost = "imaphz.qiye.163.com",
+        sendImapId = true,
+        showImapIdOption = true,
+        emailPlaceholder = "例如 name@whpu.edu.cn 或 name@company.com",
+        passwordLabel = "网易企业邮箱客户端授权密码",
+        passwordPlaceholder = "在设置 → 账号与安全 → 客户端设置中生成",
+        passwordHint = "适用于企业或高校采用网易企业邮箱（灵犀）托管的域名邮箱，默认推荐华东/杭州节点（imaphz.qiye.163.com），也可切换华北节点。请先在网页端「设置 → 账号与安全 → 客户端设置」勾选「IMAP / SMTP 协议」并生成客户端授权密码。",
+        credentialLinkLabel = "前往获取客户端授权密码",
+        credentialLinkUrl = "https://mail.qiye.163.com/static/commonweb/authcode.html?p=qiye-authcode",
+    )
+
     val FEISHU = ImapProviderPreset(
         id = "feishu",
         displayName = "飞书邮箱",
@@ -263,7 +289,7 @@ object ImapProviderPresets {
     val CUSTOM = ImapProviderPreset(
         id = "custom",
         displayName = "高校 / 自建邮箱",
-        subtitle = "任意高校邮局或自定义域名 IMAP",
+        subtitle = "任意高校或自定义域名 IMAP",
         domains = emptyList(),
         imapHost = "",
         defaultAuthType = LocalImapAuthType.PASSWORD,
@@ -288,6 +314,7 @@ object ImapProviderPresets {
         M365_EDU,
         ALIYUN,
         EXMAIL_QQ,
+        QIYE_163,
         FEISHU,
         SINA,
         CARRIER,
@@ -302,6 +329,10 @@ object ImapProviderPresets {
         "139" to "carrier",
         "189" to "carrier",
         "tencent_exmail" to "exmail_qq",
+        "qiye163" to "qiye_163",
+        "netease_qiye" to "qiye_163",
+        "163_qiye" to "qiye_163",
+        "netease_exmail" to "qiye_163",
     )
 
     fun normalizeProviderId(id: String): String {

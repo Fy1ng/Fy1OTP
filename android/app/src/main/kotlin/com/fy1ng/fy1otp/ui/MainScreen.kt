@@ -3158,9 +3158,7 @@ private fun EmailAccountWizardDialog(
                     if (editor.step == 1 && !isEdit) {
                         // Step 1: 6 primary providers on front page -> dedicated second-level view for "More & Custom"
                         val primaryProviders = remember { ImapProviderPresets.primary }
-                        val moreNamedProviders = remember {
-                            ImapProviderPresets.more.filterNot { it.id == ImapProviderPresets.CUSTOM.id }
-                        }
+                        val moreProviders = remember { ImapProviderPresets.more }
                         if (!moreProvidersView) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 ProviderPresetGrid(
@@ -3189,7 +3187,7 @@ private fun EmailAccountWizardDialog(
                                         )
                                         Spacer(Modifier.height(2.dp))
                                         Text(
-                                            text = "Microsoft 365 教育版 · 阿里云 · 腾讯企业邮 · 飞书 · 新浪 · 139/189 · 高校自建",
+                                            text = "Microsoft 365 教育版 · 阿里云 · 腾讯企业邮 · 网易企业邮 · 飞书 · 新浪 · 139/189 · 高校自建",
                                             style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
                                             color = p.inkFaint,
                                             maxLines = 2,
@@ -3205,50 +3203,10 @@ private fun EmailAccountWizardDialog(
                                 }
                             }
                         } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ProviderPresetGrid(
-                                    presets = moreNamedProviders,
-                                    onSelectPreset = onSelectPreset,
-                                )
-
-                                // Full-width bottom card for Custom / University IMAP matching PC
-                                val custom = ImapProviderPresets.CUSTOM
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 60.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(p.surfaceSubtle)
-                                        .border(1.dp, p.border, RoundedCornerShape(10.dp))
-                                        .clickable(role = Role.Button) { onSelectPreset(custom.id) }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    ProviderBrandIcon(providerId = custom.id, size = 32.dp)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = custom.displayName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = p.ink,
-                                            maxLines = 1,
-                                        )
-                                        Text(
-                                            text = custom.subtitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = p.inkFaint,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Outlined.ChevronRight,
-                                        contentDescription = null,
-                                        tint = p.inkFaint,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
+                            ProviderPresetGrid(
+                                presets = moreProviders,
+                                onSelectPreset = onSelectPreset,
+                            )
                         }
 
                         Text(
@@ -3399,6 +3357,64 @@ private fun EmailAccountWizardDialog(
                                         color = p.inkFaint,
                                     )
                                 }
+                            }
+                        }
+
+                        // Selectable regional IMAP nodes (e.g. NetEase Enterprise Mail HZ vs North China)
+                        if (preset.imapNodes.size > 1 && editor.authType != LocalImapAuthType.OAUTH_MICROSOFT) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "IMAP 服务器节点",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = p.inkFaint,
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(p.surfaceSubtle)
+                                        .border(1.dp, p.border, RoundedCornerShape(9.dp))
+                                        .padding(3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    for (node in preset.imapNodes) {
+                                        val selected = editor.imapHost.trim().equals(node.host, ignoreCase = true)
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .defaultMinSize(minHeight = 36.dp)
+                                                .clip(RoundedCornerShape(7.dp))
+                                                .background(if (selected) p.surface else Color.Transparent)
+                                                .border(
+                                                    width = if (selected) 1.dp else 0.dp,
+                                                    color = if (selected) p.accentBorder else Color.Transparent,
+                                                    shape = RoundedCornerShape(7.dp),
+                                                )
+                                                .clickable(role = Role.RadioButton) {
+                                                    onUpdate { it.withImapNodeSelected(node.host) }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = node.label,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                ),
+                                                color = if (selected) p.accent else p.inkMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "当前服务器: ${editor.imapHost.trim().ifEmpty { preset.imapNodes.first().host }}:${editor.imapPort.ifBlank { "993" }} (${if (editor.useTls) "SSL" else "明文"})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = p.inkFaint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
 

@@ -651,20 +651,20 @@ class KeepaliveOAuthAndProvidersTest {
     }
 
     @Test
-    fun unifiedThirteenProvidersLegacyMigrationAndEditorStateWorkEndToEnd() {
-        // 1. Canonical 13 providers match PC IDs & exact primary/more split
+    fun unifiedFourteenProvidersLegacyMigrationAndEditorStateWorkEndToEnd() {
+        // 1. Canonical 14 providers match PC IDs & exact primary/more split
         assertEquals(
             listOf("qq", "163", "gmail", "outlook", "icloud", "yahoo"),
             ImapProviderPresets.primary.map { it.id },
         )
         assertEquals(
-            listOf("m365_edu", "aliyun", "exmail_qq", "feishu", "sina", "carrier", "custom"),
+            listOf("m365_edu", "aliyun", "exmail_qq", "qiye_163", "feishu", "sina", "carrier", "custom"),
             ImapProviderPresets.more.map { it.id },
         )
         assertEquals(
             listOf(
                 "qq", "163", "gmail", "outlook", "icloud", "yahoo",
-                "m365_edu", "aliyun", "exmail_qq", "feishu", "sina", "carrier", "custom",
+                "m365_edu", "aliyun", "exmail_qq", "qiye_163", "feishu", "sina", "carrier", "custom",
             ),
             ImapProviderPresets.all.map { it.id },
         )
@@ -675,6 +675,10 @@ class KeepaliveOAuthAndProvidersTest {
         assertEquals("carrier", ImapProviderPresets.normalizeProviderId("139"))
         assertEquals("carrier", ImapProviderPresets.normalizeProviderId("189"))
         assertEquals("exmail_qq", ImapProviderPresets.normalizeProviderId("tencent_exmail"))
+        assertEquals("qiye_163", ImapProviderPresets.normalizeProviderId("qiye163"))
+        assertEquals("qiye_163", ImapProviderPresets.normalizeProviderId("netease_qiye"))
+        assertEquals("qiye_163", ImapProviderPresets.normalizeProviderId("163_qiye"))
+        assertEquals("qiye_163", ImapProviderPresets.normalizeProviderId("netease_exmail"))
 
         // 3. Legacy stored provider "126" migrates to "163" while keeping imap.126.com & sendImapId
         val backend = MemImapBackend()
@@ -758,6 +762,37 @@ class KeepaliveOAuthAndProvidersTest {
         assertEquals(LocalImapAuthType.OAUTH_MICROSOFT, outlookAuthorized.authType)
         assertEquals("", outlookAuthorized.password)
         assertEquals("acc-tok", outlookAuthorized.oauthAccessToken)
+
+        // 7. NetEase Enterprise Mail (qiye_163): HZ default node, North China switch, free edu/corp domain & IMAP ID
+        val qiyeStart = LocalImapEditorState().withProviderPreset("qiye_163")
+        assertEquals("imaphz.qiye.163.com", qiyeStart.imapHost)
+        assertTrue(qiyeStart.sendImapId)
+        assertEquals(
+            listOf("imaphz.qiye.163.com", "imap.qiye.163.com"),
+            qiyeStart.preset.imapNodes.map { it.host },
+        )
+        val qiyeHzCfg = qiyeStart
+            .withEmailUpdated("student@whpu.edu.cn")
+            .copy(password = "auth-code-163")
+            .toConfigOrError()
+            .getOrThrow()
+        assertEquals("qiye_163", qiyeHzCfg.provider)
+        assertEquals("student@whpu.edu.cn", qiyeHzCfg.email)
+        assertEquals("imaphz.qiye.163.com", qiyeHzCfg.imapHost)
+        assertTrue(qiyeHzCfg.sendImapId)
+
+        val qiyeNorthCfg = qiyeStart
+            .withEmailUpdated("ops@company.cn")
+            .withImapNodeSelected("imap.qiye.163.com")
+            .copy(password = "auth-code-bj")
+            .toConfigOrError()
+            .getOrThrow()
+        assertEquals("imap.qiye.163.com", qiyeNorthCfg.imapHost)
+        assertTrue(qiyeNorthCfg.sendImapId)
+        val qiyeReloaded = LocalImapEditorState.fromExisting(qiyeNorthCfg)
+        assertEquals("qiye_163", qiyeReloaded.providerId)
+        assertEquals("ops@company.cn", qiyeReloaded.localInput)
+        assertEquals("imap.qiye.163.com", qiyeReloaded.imapHost)
         assertEquals("ref-tok", outlookAuthorized.oauthRefreshToken)
     }
 
