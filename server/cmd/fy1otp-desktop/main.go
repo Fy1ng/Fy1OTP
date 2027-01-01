@@ -136,8 +136,8 @@ func main() {
 		winOpts := application.WebviewWindowOptions{
 			Name:             "main",
 			Title:            winTitle,
-			Width:            1040,
-			Height:           700,
+			Width:            900,
+			Height:           600,
 			MinWidth:         780,
 			MinHeight:        540,
 			Frameless:        runtime.GOOS == "windows",
