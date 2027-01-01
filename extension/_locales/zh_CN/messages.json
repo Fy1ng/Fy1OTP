@@ -825,10 +825,10 @@
     "message": "查看部署文档"
   },
   "welcomeS2Heading": {
-    "message": "在客户端接入验证码来源"
+    "message": "接入你的验证码来源"
   },
   "welcomeS2Lead": {
-    "message": "按需接入你的常用邮箱或手机短信, 两类来源都直接进入本机内存, 毫秒级推送到当前浏览器."
+    "message": "在浏览器管理面板或桌面客户端中配置完全等价, 修改实时生效, 验证码仅在内存流转."
   },
   "welcomeSrcEmailTitle": {
     "message": "邮箱直连监听"
@@ -837,7 +837,7 @@
     "message": "支持 QQ、网易、Gmail、Outlook、iCloud、企业邮及任意高校 / 自建 IMAP 邮箱. 全程只读拉取, 不改变原始邮件未读状态."
   },
   "welcomeSrcEmailPathLabel": {
-    "message": "入口: 桌面端 "
+    "message": "入口: "
   },
   "welcomeSrcEmailPathEntry": {
     "message": "「邮箱监听 → 添加邮箱」"
@@ -849,25 +849,19 @@
     "message": "Android 安装客户端扫码配对 (同时支持把邮箱验证码反向推回手机剪贴板); iPhone 无需装 App, 用系统「快捷指令」本地推送."
   },
   "welcomeSrcSmsPathLabel": {
-    "message": "入口: 桌面端 "
+    "message": "入口: "
   },
   "welcomeSrcSmsPathEntry": {
-    "message": "「手机配对与测试」"
+    "message": "「手机配对」"
   },
   "welcomeS2StripConnectedLead": {
     "message": "服务已在线"
   },
   "welcomeS2StripConnectedTail": {
-    "message": ", 可直接打开管理面板添加邮箱或扫码配对手机."
+    "message": ", 浏览器管理面板与桌面客户端配置完全等价."
   },
   "welcomeS2StripOffline": {
-    "message": "还没启动客户端? 你可以先回到第 1 步下载安装, 或先点下一步了解填充用法."
-  },
-  "welcomeBtnMarkStep2": {
-    "message": "我已了解 / 配好了"
-  },
-  "welcomeBtnMarkedStep2": {
-    "message": "已标记完成"
+    "message": "启动服务后, 在浏览器管理面板或桌面客户端中均可完成配置 (两者完全等价)."
   },
   "welcomeBtnBackStep1": {
     "message": "回到第 1 步下载"

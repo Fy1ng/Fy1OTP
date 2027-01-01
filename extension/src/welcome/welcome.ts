@@ -323,7 +323,6 @@ function renderStep1(): void {
 
 function renderStep2(): void {
   const connected = currentState?.status.connectionState === 'connected';
-  const step2Done = Boolean(currentState?.onboarding.step2Done);
 
   s2StripCopy.replaceChildren();
   if (connected) {
@@ -356,21 +355,6 @@ function renderStep2(): void {
     btnBack1.addEventListener('click', () => setStep(1));
     s2StripActions.appendChild(btnBack1);
   }
-
-  const btnMark = document.createElement('button');
-  btnMark.type = 'button';
-  btnMark.className = 'btn btn-sm';
-  if (step2Done) {
-    const lbl = document.createElement('span');
-    lbl.textContent = t('welcomeBtnMarkedStep2');
-    btnMark.append(svgCheck(), lbl);
-  } else {
-    btnMark.textContent = t('welcomeBtnMarkStep2');
-  }
-  btnMark.addEventListener('click', () => {
-    void sendToSW({ type: 'UI_SET_ONBOARDING_STEP2_DONE', done: !step2Done }).then(() => void refresh());
-  });
-  s2StripActions.appendChild(btnMark);
 }
 
 function renderStep3(): void {

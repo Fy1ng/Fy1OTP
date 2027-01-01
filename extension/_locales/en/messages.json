@@ -825,10 +825,10 @@
     "message": "Deployment docs"
   },
   "welcomeS2Heading": {
-    "message": "Add your OTP sources in Fy1OTP"
+    "message": "Add your OTP sources"
   },
   "welcomeS2Lead": {
-    "message": "Connect mailboxes or pair your phone in the client; incoming codes stay in RAM and stream straight to your browser."
+    "message": "Configuring in the browser dashboard or desktop client is identical and takes effect immediately in RAM."
   },
   "welcomeSrcEmailTitle": {
     "message": "Direct Email Listeners"
@@ -837,7 +837,7 @@
     "message": "Supports Gmail, Outlook, iCloud, QQ, NetEase, and custom IMAP servers in read-only mode without altering unread flags."
   },
   "welcomeSrcEmailPathLabel": {
-    "message": "In desktop app: "
+    "message": "Path: "
   },
   "welcomeSrcEmailPathEntry": {
     "message": "Email Listeners → Add Mailbox"
@@ -849,25 +849,19 @@
     "message": "Pair the native Android app via QR code (also pushes email OTPs back to phone clipboard), or use Apple Shortcuts on iPhone with zero apps."
   },
   "welcomeSrcSmsPathLabel": {
-    "message": "In desktop app: "
+    "message": "Path: "
   },
   "welcomeSrcSmsPathEntry": {
-    "message": "Phone Pairing & Test"
+    "message": "Phone Pairing"
   },
   "welcomeS2StripConnectedLead": {
     "message": "Server is online."
   },
   "welcomeS2StripConnectedTail": {
-    "message": " Open the dashboard to add mailboxes or pair your phone."
+    "message": " Browser dashboard and desktop client settings are identical."
   },
   "welcomeS2StripOffline": {
-    "message": "Haven't started the client yet? Jump back to Step 1 to download, or continue to see autofill usage."
-  },
-  "welcomeBtnMarkStep2": {
-    "message": "Got it / Configured"
-  },
-  "welcomeBtnMarkedStep2": {
-    "message": "Marked done"
+    "message": "Once running, configure sources in either the browser dashboard or desktop client — both are identical."
   },
   "welcomeBtnBackStep1": {
     "message": "Back to Step 1"
