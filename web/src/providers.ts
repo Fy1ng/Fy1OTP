@@ -59,7 +59,7 @@ export const EMAIL_PROVIDERS: EmailProviderDef[] = [
     },
     sendImapId: false,
     showImapIdOption: false,
-    tip: 'QQ 邮箱与 Foxmail 别名共用同一套 IMAP 服务, 请填入网页端生成的 16 位授权码 (非 QQ 密码).',
+    tip: 'QQ 邮箱与 Foxmail 别名共用同一套 IMAP 服务, 请填入网页端生成的 16 位授权码 (非 QQ 密码). 若个别平台的验证码经常被误判进垃圾箱, 可在 QQ 邮箱中点一次「这不是垃圾邮件」.',
   },
   {
     id: '163',

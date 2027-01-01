@@ -71,7 +71,7 @@ object ImapProviderPresets {
         imapHost = "imap.qq.com",
         passwordLabel = "QQ 邮箱 16 位授权码",
         passwordPlaceholder = "在 QQ 邮箱网页版 → 设置 → 账户中生成",
-        passwordHint = "QQ 邮箱与 Foxmail 别名共用同一套 IMAP 服务，请填入网页端生成的 16 位授权码（非 QQ 密码）。",
+        passwordHint = "QQ 邮箱与 Foxmail 别名共用同一套 IMAP 服务，请填入网页端生成的 16 位授权码（非 QQ 密码）。若个别平台的验证码经常被误判进垃圾箱，可在 QQ 邮箱中点一次「这不是垃圾邮件」。",
         credentialLinkLabel = "打开 QQ 邮箱网页版",
         credentialLinkUrl = "https://mail.qq.com",
     )
@@ -394,5 +394,17 @@ object ImapProviderPresets {
         return low == "imap.163.com" || low.endsWith(".163.com") ||
             low == "imap.126.com" || low.endsWith(".126.com") ||
             low == "imap.yeah.net" || low.endsWith(".yeah.net")
+    }
+
+    /**
+     * QQ Mail / Tencent Exmail suppress unilateral `* EXISTS` push notifications on `EXAMINE`
+     * (read-only) sessions. Opening with `SELECT` while keeping logical read-only guards and
+     * strict `BODY.PEEK[]` preserves 100% unread safety while allowing push & view updates.
+     */
+    fun preferSelectForPush(providerId: String, host: String): Boolean {
+        val p = providerId.trim().lowercase(Locale.US)
+        if (p == "qq" || p == "exmail_qq" || p == "tencent_exmail") return true
+        val low = host.trim().lowercase(Locale.US)
+        return low == "imap.qq.com" || low == "imap.exmail.qq.com" || low.endsWith(".qq.com")
     }
 }

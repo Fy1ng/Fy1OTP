@@ -111,9 +111,13 @@ type fakeIMAPServer struct {
 	usedPeek               bool
 	usedNonPeek            bool
 	serverForceReadOnly    bool
+	suppressPushOnExamine  bool
+	staleViewUntilReselect bool
 	storedSeenUIDs         []uint32
 	idleConn               net.Conn
+	idleConnReadOnly       bool
 	junkIdleConn           net.Conn
+	junkIdleConnReadOnly   bool
 	dropNextConns          int
 	greetingDelay          time.Duration
 }
@@ -167,8 +171,9 @@ func (s *fakeIMAPServer) pushNewMessage(msg *fakeIMAPMsg) {
 	s.msgs = append(s.msgs, msg)
 	count := len(s.msgs)
 	conn := s.idleConn
+	suppress := s.suppressPushOnExamine && s.idleConnReadOnly
 	s.mu.Unlock()
-	if conn != nil {
+	if conn != nil && !suppress {
 		_, _ = fmt.Fprintf(conn, "* %d EXISTS\r\n", count)
 	}
 }
@@ -178,8 +183,9 @@ func (s *fakeIMAPServer) pushJunkMessage(msg *fakeIMAPMsg) {
 	s.junkMsgs = append(s.junkMsgs, msg)
 	count := len(s.junkMsgs)
 	conn := s.junkIdleConn
+	suppress := s.suppressPushOnExamine && s.junkIdleConnReadOnly
 	s.mu.Unlock()
-	if conn != nil {
+	if conn != nil && !suppress {
 		_, _ = fmt.Fprintf(conn, "* %d EXISTS\r\n", count)
 	}
 }
@@ -234,6 +240,8 @@ func (s *fakeIMAPServer) handleConn(conn net.Conn) {
 	inIdle := false
 	idleTag := ""
 	selectedJunk := false
+	selectedReadOnly := false
+	visibleCount := -1
 
 	for {
 		line, err := br.ReadString('\n')
@@ -329,6 +337,7 @@ func (s *fakeIMAPServer) handleConn(conn net.Conn) {
 				continue
 			}
 			selectedJunk = wantJunk
+			selectedReadOnly = cmd == "EXAMINE"
 			if !selectedJunk {
 				s.inboxSelectCount++
 			}
@@ -344,6 +353,7 @@ func (s *fakeIMAPServer) handleConn(conn net.Conn) {
 				uv = s.junkUIDValidity
 			}
 			cnt := len(list)
+			visibleCount = cnt
 			var nextUID uint32 = 1
 			for _, m := range list {
 				if m.uid >= nextUID {
@@ -366,8 +376,10 @@ func (s *fakeIMAPServer) handleConn(conn net.Conn) {
 			s.mu.Lock()
 			if selectedJunk {
 				s.junkIdleConn = conn
+				s.junkIdleConnReadOnly = selectedReadOnly
 			} else {
 				s.idleConn = conn
+				s.idleConnReadOnly = selectedReadOnly
 			}
 			s.mu.Unlock()
 			inIdle = true
@@ -377,7 +389,7 @@ func (s *fakeIMAPServer) handleConn(conn net.Conn) {
 			// UID FETCH <set> (...) or UID STORE <set> +FLAGS.SILENT (\Seen)
 			sub := strings.SplitN(args, " ", 3)
 			if len(sub) >= 3 && strings.EqualFold(sub[0], "FETCH") {
-				s.handleFetch(conn, tag, true, sub[1], sub[2], selectedJunk)
+				s.handleFetch(conn, tag, true, sub[1], sub[2], selectedJunk, visibleCount)
 			} else if len(sub) >= 3 && strings.EqualFold(sub[0], "STORE") {
 				s.handleUIDStore(conn, tag, sub[1], sub[2], selectedJunk)
 			} else {
@@ -386,7 +398,7 @@ func (s *fakeIMAPServer) handleConn(conn net.Conn) {
 		case "FETCH":
 			sub := strings.SplitN(args, " ", 2)
 			if len(sub) == 2 {
-				s.handleFetch(conn, tag, false, sub[0], sub[1], selectedJunk)
+				s.handleFetch(conn, tag, false, sub[0], sub[1], selectedJunk, visibleCount)
 			} else {
 				_, _ = fmt.Fprintf(conn, "%s OK\r\n", tag)
 			}
@@ -400,7 +412,7 @@ func (s *fakeIMAPServer) handleConn(conn net.Conn) {
 	}
 }
 
-func (s *fakeIMAPServer) handleFetch(conn net.Conn, tag string, byUID bool, setStr, items string, isJunk bool) {
+func (s *fakeIMAPServer) handleFetch(conn net.Conn, tag string, byUID bool, setStr, items string, isJunk bool, visibleCount int) {
 	upper := strings.ToUpper(items)
 	wantsBody := strings.Contains(upper, "BODY")
 	isPeek := strings.Contains(upper, "BODY.PEEK")
@@ -419,6 +431,9 @@ func (s *fakeIMAPServer) handleFetch(conn net.Conn, tag string, byUID bool, setS
 	srcMsgs := s.msgs
 	if isJunk {
 		srcMsgs = s.junkMsgs
+	}
+	if s.staleViewUntilReselect && visibleCount >= 0 && visibleCount < len(srcMsgs) {
+		srcMsgs = srcMsgs[:visibleCount]
 	}
 	// Copy matching messages in reverse order intentionally to verify out-of-order FETCH handling!
 	type row struct {
@@ -2145,6 +2160,314 @@ func TestIMAPCheckAllNowWakesAllEnabledOnly(t *testing.T) {
 	}
 	if !seen["112233"] || !seen["445566"] {
 		t.Fatalf("missing expected OTPs, got=%v", seen)
+	}
+}
+
+func TestIMAPQQMailUsesSelectPreservesUnreadAndRefreshesStaleJunkView(t *testing.T) {
+	origSpamRefresh := imapSpamDedicatedRefreshInterval
+	origUnreliableRefresh := imapUnreliableIdleRefreshInterval
+	imapSpamDedicatedRefreshInterval = 80 * time.Millisecond
+	imapUnreliableIdleRefreshInterval = 80 * time.Millisecond
+	t.Cleanup(func() {
+		imapSpamDedicatedRefreshInterval = origSpamRefresh
+		imapUnreliableIdleRefreshInterval = origUnreliableRefresh
+	})
+
+	fakeSrv := startFakeIMAPServer(t, nil)
+	fakeSrv.mu.Lock()
+	fakeSrv.enableJunk = true
+	fakeSrv.suppressPushOnExamine = true
+	fakeSrv.staleViewUntilReselect = true
+	fakeSrv.mu.Unlock()
+
+	dir := t.TempDir()
+	t.Setenv("FY1OTP_MASTER_KEY", "imap-qq-stale-junk-key")
+	cfgStore, err := config.OpenStore(dir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	_, err = cfgStore.Update(func(c *config.ServerConfig) error {
+		c.Accounts = []config.EmailAccount{{
+			ID:           "acc_qq_junk",
+			Version:      1,
+			Name:         "QQ Mail",
+			Provider:     "qq",
+			Email:        "1971775285@qq.com",
+			IMAPHost:     "127.0.0.1",
+			IMAPPort:     fakeSrv.port(),
+			UseTLS:       false,
+			AuthType:     config.AuthPassword,
+			Password:     "pw",
+			Mailbox:      "INBOX",
+			MarkReadMode: config.MarkReadOff,
+			Enabled:      true,
+		}}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	otpStore := otp.NewStore(300, nil)
+	defer otpStore.Close()
+	gotCh := make(chan otp.Entry, 8)
+	mgr := NewManager(cfgStore, otpStore, nil, func(req otp.IngestRequest) otp.AddResult {
+		res := otpStore.Add(req)
+		if res.Accepted && !res.Duplicate {
+			gotCh <- res.Entry
+		}
+		return res
+	}, nil)
+	mgr.SyncFromConfig()
+	defer mgr.Stop()
+
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		fakeSrv.mu.Lock()
+		ready := fakeSrv.idleConn != nil && fakeSrv.junkIdleConn != nil
+		fakeSrv.mu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// 1. Verify QQ Mail opened with SELECT (not EXAMINE) so server-side push is not suppressed.
+	fakeSrv.mu.Lock()
+	usedExamine := fakeSrv.usedExamine
+	usedSelectRW := fakeSrv.usedSelectRW
+	fakeSrv.mu.Unlock()
+	if usedExamine || !usedSelectRW {
+		t.Fatalf("expected QQ Mail to open with SELECT instead of EXAMINE (usedExamine=%v usedSelectRW=%v)", usedExamine, usedSelectRW)
+	}
+
+	// 2. Deliver Junk OTP silently (no * EXISTS, stale view until re-SELECT) -> must be picked up automatically!
+	fakeSrv.addJunkMessageSilently(&fakeIMAPMsg{
+		uid:          199,
+		internalDate: time.Now().UTC(),
+		raw:          "From: 方舟Ai <arcabox@dalao666.xyz>\r\nSubject: [方舟Ai] 邮箱验证码\r\n\r\n您的验证码是：793285，15 分钟后失效。",
+	})
+	// 3. Deliver INBOX OTP silently too (no * EXISTS, stale view until re-SELECT) -> must also be picked up automatically!
+	fakeSrv.addMessageSilently(&fakeIMAPMsg{
+		uid:          305,
+		internalDate: time.Now().UTC(),
+		raw:          "From: GitHub <noreply@github.com>\r\nSubject: Verify\r\n\r\nYour verification code is 642810.",
+	})
+
+	seen := map[string]otp.Entry{}
+	timeout := time.After(2 * time.Second)
+	for len(seen) < 2 {
+		select {
+		case e := <-gotCh:
+			seen[e.Code] = e
+		case <-timeout:
+			t.Fatalf("timed out waiting for silent QQ Junk & INBOX OTPs (stale view), got=%v", seen)
+		}
+	}
+	if !seen["793285"].FromSpam {
+		t.Fatalf("expected 793285 to be flagged FromSpam, got %+v", seen["793285"])
+	}
+	if seen["642810"].FromSpam {
+		t.Fatalf("expected 642810 to come from INBOX, got %+v", seen["642810"])
+	}
+
+	// 4. Verify strict unread safety despite opening with SELECT: BODY.PEEK only, 0 STORE, 0 seen messages!
+	fakeSrv.mu.Lock()
+	defer fakeSrv.mu.Unlock()
+	if !fakeSrv.usedPeek || fakeSrv.usedNonPeek {
+		t.Fatalf("expected BODY.PEEK only (usedPeek=%v usedNonPeek=%v)", fakeSrv.usedPeek, fakeSrv.usedNonPeek)
+	}
+	if len(fakeSrv.storedSeenUIDs) != 0 || len(fakeSrv.junkStoredSeenUIDs) != 0 {
+		t.Fatalf("MarkReadOff must NEVER issue UID STORE \\Seen (inbox=%v junk=%v)", fakeSrv.storedSeenUIDs, fakeSrv.junkStoredSeenUIDs)
+	}
+	for _, m := range append(append([]*fakeIMAPMsg(nil), fakeSrv.msgs...), fakeSrv.junkMsgs...) {
+		if m.seen {
+			t.Fatalf("message UID=%d was marked seen under MarkReadOff!", m.uid)
+		}
+	}
+}
+
+func TestIMAPDedicatedJunkCursorSurvivesPrimaryReconnect(t *testing.T) {
+	origMin := imapSilentReconnectMinDelay
+	origJitter := imapSilentReconnectJitter
+	imapSilentReconnectMinDelay = 15 * time.Millisecond
+	imapSilentReconnectJitter = 5 * time.Millisecond
+	t.Cleanup(func() {
+		imapSilentReconnectMinDelay = origMin
+		imapSilentReconnectJitter = origJitter
+	})
+
+	now := time.Now().UTC()
+	fakeSrv := startFakeIMAPServer(t, nil)
+	fakeSrv.mu.Lock()
+	fakeSrv.enableJunk = true
+	fakeSrv.junkMsgs = []*fakeIMAPMsg{
+		{
+			uid:          198,
+			internalDate: now.Add(-2 * time.Hour),
+			raw:          "From: Old <old@example.com>\r\nSubject: Old\r\n\r\nYour verification code is 111111.",
+		},
+	}
+	fakeSrv.mu.Unlock()
+
+	dir := t.TempDir()
+	t.Setenv("FY1OTP_MASTER_KEY", "imap-junk-cursor-reconnect-key")
+	cfgStore, err := config.OpenStore(dir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	_, err = cfgStore.Update(func(c *config.ServerConfig) error {
+		c.Accounts = []config.EmailAccount{{
+			ID:       "acc_junk_cursor",
+			Version:  1,
+			Name:     "QQ Cursor Test",
+			Provider: "qq",
+			Email:    "u@qq.com",
+			IMAPHost: "127.0.0.1",
+			IMAPPort: fakeSrv.port(),
+			UseTLS:   false,
+			AuthType: config.AuthPassword,
+			Password: "pw",
+			Mailbox:  "INBOX",
+			Enabled:  true,
+		}}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	otpStore := otp.NewStore(300, nil)
+	defer otpStore.Close()
+	gotCh := make(chan otp.Entry, 4)
+	mgr := NewManager(cfgStore, otpStore, nil, func(req otp.IngestRequest) otp.AddResult {
+		res := otpStore.Add(req)
+		if res.Accepted && !res.Duplicate {
+			gotCh <- res.Entry
+		}
+		return res
+	}, nil)
+	mgr.SyncFromConfig()
+	defer mgr.Stop()
+
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		fakeSrv.mu.Lock()
+		ready := fakeSrv.idleConn != nil && fakeSrv.junkIdleConn != nil
+		fakeSrv.mu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Add a 4-minute-old Junk OTP with 15-minute validity (>2min startup catchup cap, still valid!).
+	// Then drop the primary INBOX connection so the dedicated Junk loop restarts.
+	// Because spamCursor MUST survive primary reconnect, the restarted Junk loop runs incremental
+	// sync (isStartup=false) instead of truncating at maxStartupCatchupDur (2 min) and MUST extract 793285!
+	fakeSrv.addJunkMessageSilently(&fakeIMAPMsg{
+		uid:          199,
+		internalDate: time.Now().UTC().Add(-4 * time.Minute),
+		raw:          "From: 方舟Ai <arcabox@dalao666.xyz>\r\nSubject: [方舟Ai] 邮箱验证码\r\n\r\n您的验证码是：793285，15 分钟后失效。",
+	})
+	if !fakeSrv.dropIdleConn() {
+		t.Fatalf("expected active primary idleConn")
+	}
+
+	select {
+	case e := <-gotCh:
+		if e.Code != "793285" || !e.FromSpam {
+			t.Fatalf("unexpected OTP after reconnect: %+v", e)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("dedicated Junk cursor was lost on primary reconnect and skipped 4-minute-old valid OTP")
+	}
+}
+
+func TestIMAPManualCheckRefreshesStaleSelectedView(t *testing.T) {
+	fakeSrv := startFakeIMAPServer(t, nil)
+	fakeSrv.mu.Lock()
+	fakeSrv.enableJunk = true
+	fakeSrv.staleViewUntilReselect = true
+	fakeSrv.mu.Unlock()
+
+	dir := t.TempDir()
+	t.Setenv("FY1OTP_MASTER_KEY", "imap-manual-stale-key")
+	cfgStore, err := config.OpenStore(dir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	_, err = cfgStore.Update(func(c *config.ServerConfig) error {
+		c.Accounts = []config.EmailAccount{{
+			ID:       "acc_manual_stale",
+			Version:  1,
+			Name:     "Manual Stale Test",
+			Email:    "u@example.com",
+			IMAPHost: "127.0.0.1",
+			IMAPPort: fakeSrv.port(),
+			UseTLS:   false,
+			AuthType: config.AuthPassword,
+			Password: "pw",
+			Mailbox:  "INBOX",
+			Enabled:  true,
+		}}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	otpStore := otp.NewStore(300, nil)
+	defer otpStore.Close()
+	gotCh := make(chan otp.Entry, 4)
+	mgr := NewManager(cfgStore, otpStore, nil, func(req otp.IngestRequest) otp.AddResult {
+		res := otpStore.Add(req)
+		if res.Accepted && !res.Duplicate {
+			gotCh <- res.Entry
+		}
+		return res
+	}, nil)
+	mgr.SyncFromConfig()
+	defer mgr.Stop()
+
+	dl := time.Now().Add(3 * time.Second)
+	for time.Now().Before(dl) {
+		fakeSrv.mu.Lock()
+		ready := fakeSrv.idleConn != nil && fakeSrv.junkIdleConn != nil
+		fakeSrv.mu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	fakeSrv.addMessageSilently(&fakeIMAPMsg{
+		uid:          401,
+		internalDate: time.Now().UTC(),
+		raw:          "From: Stripe <auth@stripe.com>\r\nSubject: Login\r\n\r\nYour verification code is 515253.",
+	})
+	fakeSrv.addJunkMessageSilently(&fakeIMAPMsg{
+		uid:          402,
+		internalDate: time.Now().UTC(),
+		raw:          "From: Gitee <noreply@gitee.com>\r\nSubject: 登录验证码\r\n\r\n您的验证码是 616263，5分钟内有效。",
+	})
+
+	if !mgr.CheckNow("acc_manual_stale") {
+		t.Fatalf("CheckNow returned false")
+	}
+
+	seen := map[string]bool{}
+	timeout := time.After(2 * time.Second)
+	for len(seen) < 2 {
+		select {
+		case e := <-gotCh:
+			seen[e.Code] = true
+		case <-timeout:
+			t.Fatalf("CheckNow did not refresh stale selected mailbox views, got=%v", seen)
+		}
+	}
+	if !seen["515253"] || !seen["616263"] {
+		t.Fatalf("missing expected OTPs on manual stale-view check, got=%v", seen)
 	}
 }
 
