@@ -6,6 +6,11 @@ import {
   t,
   type ExtensionLanguage,
 } from '../shared/i18n';
+import {
+  detectDownloadRegion,
+  getDownloadLinks,
+  shouldShowClientInstallPrompt,
+} from '../shared/onboarding';
 import { loadSessionSecret } from '../shared/storage';
 import {
   DEFAULT_SETTINGS,
@@ -21,7 +26,12 @@ import type { DiscoveredServer } from './lan-scanner';
 import { wireSpamAutofillConfirmation } from './spam-confirm';
 
 const form = document.getElementById('settings-form') as HTMLFormElement;
+const btnOpenGuide = document.getElementById('btn-open-guide') as HTMLButtonElement;
 const languageSelect = document.getElementById('language-select') as HTMLSelectElement;
+const installHintStrip = document.getElementById('install-hint-strip') as HTMLDivElement;
+const optDlPrimary = document.getElementById('opt-dl-primary') as HTMLAnchorElement;
+const optDlAlt = document.getElementById('opt-dl-alt') as HTMLAnchorElement;
+const btnHintOpenGuide = document.getElementById('btn-hint-open-guide') as HTMLButtonElement;
 const serverUrlInput = document.getElementById('server-url') as HTMLInputElement;
 const btnScanLan = document.getElementById('btn-scan-lan') as HTMLButtonElement;
 const lanDiscoveryBox = document.getElementById('lan-discovery-box') as HTMLDivElement;
@@ -54,6 +64,9 @@ const formBanner = document.getElementById('form-banner') as HTMLDivElement;
 let initialized = false;
 let currentHasSecret = false;
 let lastSavedSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
+let latestConnectionState: PopupStateResponse['status']['connectionState'] = 'disconnected';
+let latestHasEverConnected = false;
+const downloadLinks = getDownloadLinks(detectDownloadRegion());
 let lastLanCandidates: DiscoveredServer[] = [];
 let lastLanOnSelect: ((item: DiscoveredServer) => void) | null = null;
 let saveChain: Promise<void> = Promise.resolve();
@@ -83,11 +96,31 @@ function updateModeVisibility(): void {
   spamAutofillHint.textContent = mode === 'auto' ? t('optSpamHintAuto') : t('optSpamHintDropdown');
 }
 
+function renderInstallHint(): void {
+  const show = shouldShowClientInstallPrompt({
+    connectionState: latestConnectionState,
+    hasEverConnected: latestHasEverConnected,
+    serverUrl: lastSavedSettings.serverUrl,
+  });
+  installHintStrip.hidden = !show;
+  optDlPrimary.href = downloadLinks.primaryUrl;
+  optDlPrimary.textContent =
+    downloadLinks.primaryProvider === 'gitcode'
+      ? t('optInstallDownloadGitcode')
+      : t('optInstallDownloadGithub');
+  optDlAlt.href = downloadLinks.altUrl;
+  optDlAlt.textContent =
+    downloadLinks.altProvider === 'github'
+      ? t('popupSetupAltGithub')
+      : t('popupSetupAltGitcode');
+}
+
 function refreshLocalizedDynamicUI(): void {
   applyStaticI18n(document);
   document.title = t('optPageTitle');
   updateModeVisibility();
   updateSecretHint(currentHasSecret);
+  renderInstallHint();
   btnScanLan.textContent = lanController.isBusy ? t('optStopScan') : t('optScanLan');
   if (lastLanCandidates.length > 0 && lastLanOnSelect) {
     renderLanCandidates(lastLanCandidates, lastLanOnSelect);
@@ -360,6 +393,7 @@ async function performAutoSave(opts: AutoSaveOptions): Promise<boolean> {
     return p.ok ? p.origin : '';
   })();
   lastSavedSettings = res.settings ?? nextSettings;
+  renderInstallHint();
 
   if (pendingSecret) {
     secretInput.value = '';
@@ -531,12 +565,32 @@ async function loadInitial(): Promise<void> {
   trustedOriginsText.value = st.settings.trustedAnyOtpOrigins.join('\n');
 
   currentHasSecret = st.status.hasSessionSecret;
+  latestConnectionState = st.status.connectionState;
+  latestHasEverConnected = st.status.hasEverConnected;
   refreshLocalizedDynamicUI();
   initialized = true;
 
   // Silent zero-permission check ONLY when confirmed `disconnected` (never overrides auth_required / permission_required / connecting).
   void lanController.runSilentOnOpen(st.status.connectionState, st.settings.serverUrl);
 }
+
+btnOpenGuide.addEventListener('click', () => {
+  void sendToSW({ type: 'UI_OPEN_WELCOME' });
+});
+
+btnHintOpenGuide.addEventListener('click', () => {
+  void sendToSW({ type: 'UI_OPEN_WELCOME' });
+});
+
+chrome.runtime.onMessage.addListener((msg: { type?: string }) => {
+  if (msg?.type === 'SW_POPUP_REFRESH' && initialized) {
+    void sendToSW<PopupStateResponse>({ type: 'UI_GET_STATE' }).then((st) => {
+      latestConnectionState = st.status.connectionState;
+      latestHasEverConnected = st.status.hasEverConnected;
+      renderInstallHint();
+    });
+  }
+});
 
 languageSelect.addEventListener('change', () => {
   setActiveLanguage(getSelectedLanguage());

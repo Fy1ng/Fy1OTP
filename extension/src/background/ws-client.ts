@@ -38,6 +38,7 @@ export class Fy1WSClient {
   private lastErrorFactory: (() => string) | null = null;
   private authRequired = false;
   private currentIsLoopback = false;
+  private serverVersion = '';
 
   constructor(hooks: WSClientHooks) {
     this.hooks = hooks;
@@ -49,6 +50,10 @@ export class Fy1WSClient {
 
   get error(): string {
     return this.lastError;
+  }
+
+  get version(): string {
+    return this.serverVersion;
   }
 
   get isAuthRequired(): boolean {
@@ -124,6 +129,7 @@ export class Fy1WSClient {
     this.generation++;
     this.connecting = false;
     this.currentIsLoopback = false;
+    this.serverVersion = '';
     this.clearTimers();
     if (this.ws) {
       try {
@@ -234,9 +240,15 @@ export class Fy1WSClient {
         const status = healthResp.status;
         throw { localize: () => t('wsErrHealthFailed', [status]) };
       }
-      const health = (await healthResp.json()) as { status?: string; authRequired?: boolean };
+      const health = (await healthResp.json()) as {
+        status?: string;
+        version?: string;
+        authRequired?: boolean;
+      };
       const authReq = Boolean(health.authRequired);
+      const detectedVersion = typeof health.version === 'string' ? health.version.trim() : '';
       this.authRequired = authReq;
+      this.serverVersion = detectedVersion;
 
       // Step 2: If server requires auth, exchange session Bearer secret for a 30s single-use WS ticket.
       let wsUrl = parsed.wsBaseUrl;
@@ -310,6 +322,7 @@ export class Fy1WSClient {
         if (gen !== this.generation) return;
         this.connecting = false;
         this.currentIsLoopback = false;
+        this.serverVersion = '';
         this.clearTimers();
         this.ws = null;
         // Schedule backoff timer BEFORE emitting state change so any re-entrant ensureConnected() respects backoff!
@@ -320,6 +333,7 @@ export class Fy1WSClient {
       if (gen !== this.generation) return;
       this.connecting = false;
       this.currentIsLoopback = false;
+      this.serverVersion = '';
       this.clearTimers();
       this.ws = null;
       const localizeDetail =

@@ -1,4 +1,9 @@
 import { applyStaticI18n, setActiveLanguage, t } from '../shared/i18n';
+import {
+  detectDownloadRegion,
+  getDownloadLinks,
+  shouldShowClientInstallPrompt,
+} from '../shared/onboarding';
 import type {
   AutofillMode,
   MarkReadBatchResponse,
@@ -10,6 +15,7 @@ const connDot = document.getElementById('conn-dot') as HTMLSpanElement;
 const connLabel = document.getElementById('conn-label') as HTMLSpanElement;
 const authBox = document.getElementById('auth-box') as HTMLElement;
 const errorBox = document.getElementById('error-box') as HTMLElement;
+const toolbarEl = document.getElementById('toolbar') as HTMLElement;
 const secretInput = document.getElementById('session-secret-input') as HTMLInputElement;
 const btnSaveSecret = document.getElementById('btn-save-secret') as HTMLButtonElement;
 const btnReconnect = document.getElementById('btn-reconnect') as HTMLButtonElement;
@@ -31,7 +37,29 @@ let refreshInFlight = false;
 let refreshQueued = false;
 let markAllBusy = false;
 
+const downloadLinks = getDownloadLinks(detectDownloadRegion());
+
 applyStaticI18n(document);
+
+function svgDownloadIcon(size: number): SVGSVGElement {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'M7 10l5 5 5-5', 'M12 15V3']) {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  }
+  return svg;
+}
 
 function showToast(msg: string): void {
   toastEl.textContent = msg;
@@ -99,11 +127,21 @@ function render(st: PopupStateResponse): void {
   };
   connLabel.textContent = statusLabels[st.status.connectionState] || t('connDisconnectedShort');
 
+  const showInstallPrompt = shouldShowClientInstallPrompt({
+    connectionState: st.status.connectionState,
+    hasEverConnected: st.status.hasEverConnected,
+    serverUrl: st.status.serverUrl,
+  });
+
+  // Hide open-dashboard button while client has never been installed/connected yet
+  btnDashboard.hidden = showInstallPrompt;
+
   // Auth box
   authBox.hidden = st.status.connectionState !== 'auth_required';
 
-  // Error banner
+  // Error banner (suppressed in first-run install prompt so brand-new store users see calm guidance)
   if (
+    !showInstallPrompt &&
     st.status.lastError &&
     st.status.connectionState !== 'connected' &&
     st.status.connectionState !== 'auth_required'
@@ -114,12 +152,15 @@ function render(st: PopupStateResponse): void {
     errorBox.hidden = true;
   }
 
+  // Toolbar (hidden during first-run install prompt)
+  toolbarEl.hidden = showInstallPrompt;
+
   // Mode buttons
   modeDropdown.setAttribute('aria-pressed', String(st.settings.autofillMode === 'dropdown'));
   modeAuto.setAttribute('aria-pressed', String(st.settings.autofillMode === 'auto'));
 
   // Site pause button
-  if (st.activeTabHost) {
+  if (st.activeTabHost && !showInstallPrompt) {
     btnToggleSite.hidden = false;
     btnToggleSite.textContent = st.activeTabDisabled ? t('popupResumeSite') : t('popupPauseSite');
     btnToggleSite.title = st.activeTabHost;
@@ -136,6 +177,72 @@ function render(st: PopupStateResponse): void {
   // OTP list
   otpList.replaceChildren();
   if (st.otps.length === 0) {
+    if (showInstallPrompt) {
+      const card = document.createElement('section');
+      card.className = 'setup-card';
+
+      const head = document.createElement('div');
+      head.className = 'setup-head';
+      const iconBox = document.createElement('span');
+      iconBox.className = 'setup-icon';
+      iconBox.appendChild(svgDownloadIcon(15));
+
+      const copy = document.createElement('div');
+      copy.className = 'setup-copy';
+      const title = document.createElement('strong');
+      title.textContent = t('popupSetupTitle');
+      const desc = document.createElement('p');
+      desc.textContent = t('popupSetupDesc');
+      copy.append(title, desc);
+      head.append(iconBox, copy);
+
+      const actions = document.createElement('div');
+      actions.className = 'setup-actions';
+
+      const dlLink = document.createElement('a');
+      dlLink.className = 'btn btn-primary';
+      dlLink.href = downloadLinks.primaryUrl;
+      dlLink.target = '_blank';
+      dlLink.rel = 'noopener noreferrer';
+      const dlText = document.createElement('span');
+      dlText.textContent =
+        downloadLinks.primaryProvider === 'gitcode'
+          ? t('popupSetupDownloadGitcode')
+          : t('popupSetupDownloadGithub');
+      dlLink.append(svgDownloadIcon(14), dlText);
+
+      const btnGuide = document.createElement('button');
+      btnGuide.type = 'button';
+      btnGuide.className = 'btn';
+      btnGuide.textContent = t('popupSetupOpenGuide');
+      btnGuide.addEventListener('click', () => {
+        void sendToSW({ type: 'UI_OPEN_WELCOME' }).then(() => window.close());
+      });
+
+      actions.append(dlLink, btnGuide);
+
+      const subrow = document.createElement('div');
+      subrow.className = 'setup-subrow';
+      const footnote = document.createElement('span');
+      footnote.className = 'setup-footnote';
+      footnote.textContent = t('popupSetupFootnote');
+
+      const altLink = document.createElement('a');
+      altLink.className = 'setup-alt-link';
+      altLink.href = downloadLinks.altUrl;
+      altLink.target = '_blank';
+      altLink.rel = 'noopener noreferrer';
+      altLink.textContent =
+        downloadLinks.altProvider === 'github'
+          ? t('popupSetupAltGithub')
+          : t('popupSetupAltGitcode');
+
+      subrow.append(footnote, altLink);
+      card.append(head, actions, subrow);
+      otpList.appendChild(card);
+      return;
+    }
+
     const empty = document.createElement('div');
     empty.className = 'empty-state';
     const title = document.createElement('strong');

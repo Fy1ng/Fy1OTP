@@ -88,12 +88,26 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   trustedAnyOtpOrigins: [],
 };
 
+export interface OnboardingState {
+  hasEverConnected: boolean;
+  welcomeOpened: boolean;
+  step2Done: boolean;
+}
+
+export const DEFAULT_ONBOARDING_STATE: OnboardingState = {
+  hasEverConnected: false,
+  welcomeOpened: false,
+  step2Done: false,
+};
+
 export interface StatusSnapshot {
   connectionState: ConnectionState;
   lastError: string;
   serverUrl: string;
+  serverVersion: string;
   authRequired: boolean;
   hasSessionSecret: boolean;
+  hasEverConnected: boolean;
   activeCount: number;
   lastSeq: number;
 }
@@ -105,7 +119,8 @@ export type ContentToSWMessage =
   | { type: 'CONTENT_CLAIM_OTP'; otpId: string; mode: 'manual' | 'auto' }
   | { type: 'CONTENT_MARK_READ'; otpId: string }
   | { type: 'CONTENT_MARK_ALL_READ'; otpIds?: string[] }
-  | { type: 'CONTENT_OPEN_OPTIONS' };
+  | { type: 'CONTENT_OPEN_OPTIONS' }
+  | { type: 'CONTENT_OPEN_WELCOME' };
 
 export type SWToContentMessage =
   | {
@@ -113,6 +128,7 @@ export type SWToContentMessage =
       language: ExtensionLanguage;
       connectionState: ConnectionState;
       lastError: string;
+      showInstallPrompt: boolean;
       autofillMode: AutofillMode;
       autoSubmit: boolean;
       triggerPosition: TriggerPosition;
@@ -147,13 +163,16 @@ export type TrustedUIToSWMessage =
   | { type: 'UI_DELETE_OTP'; otpId: string }
   | { type: 'UI_FILL_ACTIVE_TAB'; otpId: string }
   | { type: 'UI_TOGGLE_SITE_DISABLED'; host: string; disabled: boolean }
-  | { type: 'UI_RECONNECT' };
+  | { type: 'UI_RECONNECT' }
+  | { type: 'UI_OPEN_WELCOME' }
+  | { type: 'UI_SET_ONBOARDING_STEP2_DONE'; done: boolean };
 
 export interface ContentStateResponse {
   ok: boolean;
   language: ExtensionLanguage;
   connectionState: ConnectionState;
   lastError: string;
+  showInstallPrompt: boolean;
   autofillMode: AutofillMode;
   autoSubmit: boolean;
   triggerPosition: TriggerPosition;
@@ -183,6 +202,7 @@ export interface MarkReadBatchResponse {
 export interface PopupStateResponse {
   status: StatusSnapshot;
   settings: ExtensionSettings;
+  onboarding: OnboardingState;
   otps: Array<OTPEntry & { matchLevel: MatchLevel; autoFillTrusted: boolean }>;
   activeTabHost: string;
   activeTabOrigin: string;

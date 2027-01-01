@@ -628,5 +628,317 @@
   },
   "lanStatusFilledGrant": {
     "message": "Filled $1 ($2). Click the button below to grant host permission and connect."
+  },
+  "popupSetupTitle": {
+    "message": "Install & start Fy1OTP client first"
+  },
+  "popupSetupDesc": {
+    "message": "This extension uses zero cloud servers and pairs with the local desktop app or your self-hosted service."
+  },
+  "popupSetupDownloadGitcode": {
+    "message": "Download Client (GitCode)"
+  },
+  "popupSetupDownloadGithub": {
+    "message": "Download Client (GitHub)"
+  },
+  "popupSetupOpenGuide": {
+    "message": "Setup guide / Connect server"
+  },
+  "popupSetupFootnote": {
+    "message": "Connects automatically once the app starts."
+  },
+  "popupSetupAltGithub": {
+    "message": "GitHub mirror"
+  },
+  "popupSetupAltGitcode": {
+    "message": "GitCode mirror"
+  },
+  "overlayEmptyInstallTitle": {
+    "message": "Fy1OTP client not set up yet"
+  },
+  "overlayEmptyInstallSub": {
+    "message": "Install and start the desktop app or connect your self-hosted server to autofill codes here."
+  },
+  "overlayInstallGuideBtn": {
+    "message": "Download & setup guide"
+  },
+  "overlayConnectServerBtn": {
+    "message": "Connect server"
+  },
+  "optOpenGuide": {
+    "message": "Setup guide"
+  },
+  "optInstallHintText": {
+    "message": "Haven't installed the local Fy1OTP desktop app yet?"
+  },
+  "optInstallDownloadGitcode": {
+    "message": "Download client (GitCode)"
+  },
+  "optInstallDownloadGithub": {
+    "message": "Download client (GitHub)"
+  },
+  "optInstallOpenGuide": {
+    "message": "Open setup guide"
+  },
+  "welcomePageTitle": {
+    "message": "Welcome to Fy1OTP · Extension Setup Guide"
+  },
+  "welcomeRailSub": {
+    "message": "First-run setup"
+  },
+  "welcomeProgressLabel": {
+    "message": "Progress"
+  },
+  "welcomeNavTitle1": {
+    "message": "Connect Fy1OTP"
+  },
+  "welcomeNavDesc1": {
+    "message": "Install desktop app or link LAN server"
+  },
+  "welcomeNavTitle2": {
+    "message": "Add OTP sources"
+  },
+  "welcomeNavDesc2": {
+    "message": "Connect mailboxes or pair phone SMS"
+  },
+  "welcomeNavTitle3": {
+    "message": "Pin & autofill"
+  },
+  "welcomeNavDesc3": {
+    "message": "Pin toolbar icon and start filling"
+  },
+  "welcomeRailStatusDisc": {
+    "message": "Waiting for app"
+  },
+  "welcomeRailStatusConn": {
+    "message": "Checking…"
+  },
+  "welcomeRailStatusOk": {
+    "message": "Connected"
+  },
+  "welcomeRailStatusOkVer": {
+    "message": "Connected ($1)"
+  },
+  "welcomeRailStatusAuth": {
+    "message": "Secret required"
+  },
+  "welcomeRailStatusPerm": {
+    "message": "Permission needed"
+  },
+  "welcomeRailPrivacy": {
+    "message": "Pure local RAM-only relay. Zero cloud servers, zero disk storage."
+  },
+  "welcomeStepEyebrow": {
+    "message": "Step $1 of 3"
+  },
+  "welcomeHeaderOptions": {
+    "message": "Settings"
+  },
+  "welcomeS1Heading": {
+    "message": "Install & connect the Fy1OTP client"
+  },
+  "welcomeS1Lead": {
+    "message": "This extension uses no developer cloud. Pair it with the local desktop app or your self-hosted server to stream SMS and email codes."
+  },
+  "welcomeLiveDiscTitle": {
+    "message": "Local Fy1OTP app not detected yet"
+  },
+  "welcomeLiveDiscDesc": {
+    "message": "Once you launch the client, this banner turns green automatically — no manual URL setup needed."
+  },
+  "welcomeLiveConnTitle": {
+    "message": "Checking local Fy1OTP service…"
+  },
+  "welcomeLiveConnDesc": {
+    "message": "Connecting to $1. Hang on a moment if you just started the app."
+  },
+  "welcomeLiveOkTitle": {
+    "message": "Connected to Fy1OTP automatically"
+  },
+  "welcomeLiveOkDesc": {
+    "message": "Live sync is ready and Step 1 is complete. Continue to add your OTP sources or start using it right away."
+  },
+  "welcomeLiveAuthTitle": {
+    "message": "Server found — session secret required"
+  },
+  "welcomeLiveAuthDesc": {
+    "message": "Access secret protection is enabled. Unlock in the popup or extension settings."
+  },
+  "welcomeLivePermTitle": {
+    "message": "Remote host permission needed"
+  },
+  "welcomeLivePermDesc": {
+    "message": "Open extension settings to grant network access for this remote server."
+  },
+  "welcomeBtnRetry": {
+    "message": "Check again"
+  },
+  "welcomeBtnChecking": {
+    "message": "Checking…"
+  },
+  "welcomeBtnUnlock": {
+    "message": "Enter secret"
+  },
+  "welcomeBtnGrant": {
+    "message": "Grant access"
+  },
+  "welcomeBtnOpenDash": {
+    "message": "Open dashboard"
+  },
+  "welcomeTabDesktop": {
+    "message": "Desktop (Recommended)"
+  },
+  "welcomeTabRemote": {
+    "message": "LAN / Docker Server"
+  },
+  "welcomeDeployDesktopPrefix": {
+    "message": "Best for personal computers. Runs quietly in the system tray on "
+  },
+  "welcomeDeployDesktopSuffix": {
+    "message": " and connects automatically within seconds."
+  },
+  "welcomeTagAndroid": {
+    "message": "Android app included"
+  },
+  "welcomeDlPrimaryGitcode": {
+    "message": "Download via GitCode"
+  },
+  "welcomeDlAltGithub": {
+    "message": "GitHub mirror"
+  },
+  "welcomeDlPrimaryGithub": {
+    "message": "Download via GitHub"
+  },
+  "welcomeDlAltGitcode": {
+    "message": "GitCode mirror"
+  },
+  "welcomeDeployRemotePrefix": {
+    "message": "Already running Fy1OTP on a NAS or Linux host? Skip installing locally — open extension settings to scan your LAN or enter a local IP / "
+  },
+  "welcomeDeployRemoteSuffix": {
+    "message": " domain and session secret."
+  },
+  "welcomeOpenLanBtn": {
+    "message": "Open Settings to Scan / Connect"
+  },
+  "welcomeDockerDocs": {
+    "message": "Deployment docs"
+  },
+  "welcomeS2Heading": {
+    "message": "Add your OTP sources in Fy1OTP"
+  },
+  "welcomeS2Lead": {
+    "message": "Connect mailboxes or pair your phone in the client; incoming codes stay in RAM and stream straight to your browser."
+  },
+  "welcomeSrcEmailTitle": {
+    "message": "Direct Email Listeners"
+  },
+  "welcomeSrcEmailDesc": {
+    "message": "Supports Gmail, Outlook, iCloud, QQ, NetEase, and custom IMAP servers in read-only mode without altering unread flags."
+  },
+  "welcomeSrcEmailPathLabel": {
+    "message": "In desktop app: "
+  },
+  "welcomeSrcEmailPathEntry": {
+    "message": "Email Listeners → Add Mailbox"
+  },
+  "welcomeSrcSmsTitle": {
+    "message": "Phone SMS Relay"
+  },
+  "welcomeSrcSmsDesc": {
+    "message": "Pair the native Android app via QR code (also pushes email OTPs back to phone clipboard), or use Apple Shortcuts on iPhone with zero apps."
+  },
+  "welcomeSrcSmsPathLabel": {
+    "message": "In desktop app: "
+  },
+  "welcomeSrcSmsPathEntry": {
+    "message": "Phone Pairing & Test"
+  },
+  "welcomeS2StripConnectedLead": {
+    "message": "Server is online."
+  },
+  "welcomeS2StripConnectedTail": {
+    "message": " Open the dashboard to add mailboxes or pair your phone."
+  },
+  "welcomeS2StripOffline": {
+    "message": "Haven't started the client yet? Jump back to Step 1 to download, or continue to see autofill usage."
+  },
+  "welcomeBtnMarkStep2": {
+    "message": "Got it / Configured"
+  },
+  "welcomeBtnMarkedStep2": {
+    "message": "Marked done"
+  },
+  "welcomeBtnBackStep1": {
+    "message": "Back to Step 1"
+  },
+  "welcomeS3Heading": {
+    "message": "Pin the icon & autofill anywhere"
+  },
+  "welcomeS3Lead": {
+    "message": "Stays completely invisible while you browse; pinning Fy1OTP lets you check live status and unread codes at a glance."
+  },
+  "welcomePinTitle": {
+    "message": "Pin to browser toolbar"
+  },
+  "welcomePinPillPending": {
+    "message": "Recommended"
+  },
+  "welcomePinPillDone": {
+    "message": "Pinned to toolbar"
+  },
+  "welcomePinDescPrefix": {
+    "message": "Click the puzzle icon in your browser toolbar, find "
+  },
+  "welcomePinDescSuffix": {
+    "message": ", and click the pin icon. This step checks off automatically once pinned."
+  },
+  "welcomePinDescStaticSuffix": {
+    "message": ", and pin it to your toolbar for quick access to connection status and codes."
+  },
+  "welcomeU1Title": {
+    "message": "Focus & fill in one click"
+  },
+  "welcomeU1Desc": {
+    "message": "Focus any verification input to open the inline dropdown (or switch to zero-confirm auto-fill from the popup)."
+  },
+  "welcomeU2Title": {
+    "message": "Shortcut & context menu fallback"
+  },
+  "welcomeU2DescPrefix": {
+    "message": "On custom inputs, click the field and press "
+  },
+  "welcomeU2DescSuffix": {
+    "message": ", or right-click → \"Fill latest Fy1OTP code\"."
+  },
+  "welcomeLegendTitle": {
+    "message": "Status dot:"
+  },
+  "welcomeLegendOnline": {
+    "message": "Blue · Connected"
+  },
+  "welcomeLegendUnread": {
+    "message": "Orange · Active codes"
+  },
+  "welcomeLegendOffline": {
+    "message": "Red · Disconnected"
+  },
+  "welcomeBtnPrev": {
+    "message": "← Back"
+  },
+  "welcomeBtnNext": {
+    "message": "Next step →"
+  },
+  "welcomeBtnSkipNext": {
+    "message": "Skip for now →"
+  },
+  "welcomeBtnFinishConnected": {
+    "message": "Finish & open dashboard"
+  },
+  "welcomeBtnFinishOffline": {
+    "message": "Finish & close guide"
+  },
+  "welcomeFooterReopen": {
+    "message": "Reopen this guide anytime in extension settings"
   }
 }

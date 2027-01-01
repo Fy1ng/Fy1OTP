@@ -85,7 +85,7 @@ describe('WebExtension _locales & manifest i18n integrity', () => {
     const enMap = enMessages as Record<string, { message: string }>;
     const zhMap = zhCnMessages as Record<string, { message: string }>;
 
-    for (const relPath of ['src/popup/popup.html', 'src/options/options.html']) {
+    for (const relPath of ['src/popup/popup.html', 'src/options/options.html', 'src/welcome/welcome.html']) {
       const html = readExtensionTextFile(relPath);
       const attrMatches = Array.from(
         html.matchAll(/data-i18n(?:-(?:placeholder|title|aria-label))?="([^"]+)"/g)
