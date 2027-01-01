@@ -17,6 +17,7 @@
           </div>
         </div>
         <div class="lang-control">
+          <button id="btn-open-guide" type="button" class="btn btn-guide" data-i18n="optOpenGuide">Setup guide</button>
           <select id="language-select" class="lang-select" data-i18n-aria-label="optLangAria" aria-label="Display language">
             <option value="auto" data-i18n="optLangAuto">Follow browser</option>
             <option value="zh_CN" lang="zh-CN">简体中文</option>
@@ -56,6 +57,17 @@
         <div class="action-row">
           <button id="btn-test" type="button" class="btn" data-i18n="optTestConn">Test connection</button>
           <span id="test-result" class="test-result" role="status" aria-live="polite"></span>
+        </div>
+
+        <div id="install-hint-strip" class="install-hint-strip" hidden>
+          <span data-i18n="optInstallHintText">Haven't installed the local Fy1OTP desktop app yet?</span>
+          <div class="install-hint-actions">
+            <a id="opt-dl-primary" class="text-link" href="https://github.com/Fy1ng/Fy1OTP/releases/latest" target="_blank" rel="noopener noreferrer">Download client</a>
+            <span class="hint-sep" aria-hidden="true">·</span>
+            <a id="opt-dl-alt" class="text-link" href="https://gitcode.com/Fy1ng/Fy1OTP/releases" target="_blank" rel="noopener noreferrer">GitCode mirror</a>
+            <span class="hint-sep" aria-hidden="true">·</span>
+            <button id="btn-hint-open-guide" type="button" class="link-btn" data-i18n="optInstallOpenGuide">Open setup guide</button>
+          </div>
         </div>
 
         <hr class="divider" />

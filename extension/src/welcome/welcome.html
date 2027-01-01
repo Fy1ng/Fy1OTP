@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title data-i18n="welcomePageTitle">Welcome to Fy1OTP · Extension Setup Guide</title>
+    <link rel="stylesheet" href="welcome.css" />
+  </head>
+  <body>
+    <main class="onboarding-frame">
+      <div class="onboarding-shell">
+        <!-- Left Rail: Brand + Progress + Interactive Step 1-2-3 Stepper + Live Status -->
+        <aside class="step-rail" data-i18n-aria-label="welcomeRailSub" aria-label="First-run setup">
+          <div class="rail-top">
+            <div class="rail-brand">
+              <img src="icons/icon128.png" alt="" width="34" height="34" class="brand-logo" />
+              <div class="rail-brand-copy">
+                <div class="rail-brand-title" translate="no">Fy1OTP</div>
+                <div class="rail-brand-sub" data-i18n="welcomeRailSub">First-run setup</div>
+              </div>
+            </div>
+
+            <div class="progress-block">
+              <div class="progress-meta">
+                <span data-i18n="welcomeProgressLabel">Progress</span>
+                <strong id="progress-count" class="tabular">0 / 3</strong>
+              </div>
+              <div class="progress-track" aria-hidden="true">
+                <div id="progress-fill" class="progress-fill"></div>
+              </div>
+            </div>
+
+            <ol class="stepper-list" role="list">
+              <li id="nav-step-1" class="stepper-item is-active">
+                <button type="button" class="stepper-btn" data-step="1" aria-current="step">
+                  <span id="nav-ind-1" class="stepper-indicator tabular" aria-hidden="true">1</span>
+                  <span class="stepper-copy">
+                    <span class="stepper-title" data-i18n="welcomeNavTitle1">Connect Fy1OTP</span>
+                    <span class="stepper-desc" data-i18n="welcomeNavDesc1">Install desktop app or link LAN server</span>
+                  </span>
+                </button>
+              </li>
+              <li id="nav-step-2" class="stepper-item">
+                <button type="button" class="stepper-btn" data-step="2">
+                  <span id="nav-ind-2" class="stepper-indicator tabular" aria-hidden="true">2</span>
+                  <span class="stepper-copy">
+                    <span class="stepper-title" data-i18n="welcomeNavTitle2">Add OTP sources</span>
+                    <span class="stepper-desc" data-i18n="welcomeNavDesc2">Connect mailboxes or pair phone SMS</span>
+                  </span>
+                </button>
+              </li>
+              <li id="nav-step-3" class="stepper-item">
+                <button type="button" class="stepper-btn" data-step="3">
+                  <span id="nav-ind-3" class="stepper-indicator tabular" aria-hidden="true">3</span>
+                  <span class="stepper-copy">
+                    <span class="stepper-title" data-i18n="welcomeNavTitle3">Pin &amp; autofill</span>
+                    <span class="stepper-desc" data-i18n="welcomeNavDesc3">Pin toolbar icon and start filling</span>
+                  </span>
+                </button>
+              </li>
+            </ol>
+          </div>
+
+          <div class="rail-footer">
+            <div id="rail-status-pill" class="rail-status-pill" data-state="disconnected">
+              <div class="rail-status-left">
+                <span id="rail-status-dot" class="dot info"></span>
+                <span id="rail-status-text" class="rail-status-text" data-i18n="welcomeRailStatusDisc">Waiting for app</span>
+              </div>
+              <span id="rail-port" class="mono rail-port" translate="no">18492</span>
+            </div>
+            <div class="rail-privacy">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+              </svg>
+              <span data-i18n="welcomeRailPrivacy">Pure local RAM-only relay. Zero cloud servers, zero disk storage.</span>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Right Workspace: Active Step Operations -->
+        <section class="step-workspace" aria-live="polite">
+          <header class="workspace-topbar">
+            <span id="step-eyebrow" class="step-eyebrow tabular">Step 1 of 3</span>
+            <div class="workspace-tools">
+              <select id="language-select" class="lang-select" data-i18n-aria-label="optLangAria" aria-label="Display language">
+                <option value="auto" data-i18n="optLangAuto">Follow browser</option>
+                <option value="zh_CN" lang="zh-CN">简体中文</option>
+                <option value="en" lang="en">English</option>
+              </select>
+              <button id="btn-header-options" type="button" class="btn btn-sm">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 4h-7" /><path d="M10 4H3" /><path d="M21 12h-9" /><path d="M8 12H3" /><path d="M21 20h-5" /><path d="M12 20H3" /><path d="M14 2v4" /><path d="M8 10v4" /><path d="M16 18v4" />
+                </svg>
+                <span data-i18n="welcomeHeaderOptions">Settings</span>
+              </button>
+            </div>
+          </header>
+
+          <!-- STEP 1 PANEL -->
+          <div id="panel-step-1" class="workspace-body">
+            <div class="step-heading-block">
+              <h1 data-i18n="welcomeS1Heading">Install &amp; connect the Fy1OTP client</h1>
+              <p data-i18n="welcomeS1Lead">This extension uses no developer cloud. Pair it with the local desktop app or your self-hosted server to stream SMS and email codes.</p>
+            </div>
+
+            <div id="live-banner" class="live-banner" data-state="disconnected">
+              <div class="live-banner-left">
+                <span id="live-banner-dot" class="dot info"></span>
+                <div class="live-banner-copy">
+                  <div class="live-banner-title-row">
+                    <span id="live-banner-title" class="live-banner-title" data-i18n="welcomeLiveDiscTitle">Local Fy1OTP app not detected yet</span>
+                    <span id="live-banner-pill" class="pill info mono" translate="no">127.0.0.1:18492</span>
+                  </div>
+                  <span id="live-banner-desc" class="live-banner-desc" data-i18n="welcomeLiveDiscDesc">Once you launch the client, this banner turns green automatically — no manual URL setup needed.</span>
+                </div>
+              </div>
+              <div id="live-banner-actions"></div>
+            </div>
+
+            <div class="seg-tabs" role="tablist" data-i18n-aria-label="optSectionConn" aria-label="Server Connection">
+              <button id="tab-desktop" type="button" class="seg-tab" role="tab" aria-selected="true" aria-controls="deploy-desktop" data-i18n="welcomeTabDesktop">
+                Desktop (Recommended)
+              </button>
+              <button id="tab-remote" type="button" class="seg-tab" role="tab" aria-selected="false" aria-controls="deploy-remote" data-i18n="welcomeTabRemote">
+                LAN / Docker Server
+              </button>
+            </div>
+
+            <div id="deploy-desktop" class="op-panel" role="tabpanel" aria-labelledby="tab-desktop">
+              <p class="op-panel-desc">
+                <span data-i18n="welcomeDeployDesktopPrefix">Best for personal computers. Runs quietly in the system tray on </span>
+                <code class="mono" translate="no">127.0.0.1:18492</code>
+                <span data-i18n="welcomeDeployDesktopSuffix"> and connects automatically within seconds.</span>
+              </p>
+              <div class="platform-row">
+                <span class="platform-tag" translate="no">Windows 10/11</span>
+                <span class="platform-tag" translate="no">macOS</span>
+                <span class="platform-tag" translate="no">Linux</span>
+                <span class="platform-tag" data-i18n="welcomeTagAndroid">Android app included</span>
+              </div>
+              <div id="deploy-desktop-ctas" class="op-cta-row"></div>
+            </div>
+
+            <div id="deploy-remote" class="op-panel" role="tabpanel" aria-labelledby="tab-remote" hidden>
+              <p class="op-panel-desc">
+                <span data-i18n="welcomeDeployRemotePrefix">Already running Fy1OTP on a NAS or Linux host? Skip installing locally — open extension settings to scan your LAN or enter a local IP / </span>
+                <code class="mono" translate="no">https://</code>
+                <span data-i18n="welcomeDeployRemoteSuffix"> domain and session secret.</span>
+              </p>
+              <div class="op-cta-row">
+                <button id="btn-open-lan" type="button" class="btn btn-primary btn-lg">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 20h.01" /><path d="M2 8.82a15 15 0 0 1 20 0" /><path d="M5 12.859a10 10 0 0 1 14 0" /><path d="M8.5 16.429a5 5 0 0 1 7 0" />
+                  </svg>
+                  <span data-i18n="welcomeOpenLanBtn">Open Settings to Scan / Connect</span>
+                </button>
+                <a id="link-docker-docs" class="text-link" href="https://github.com/Fy1ng/Fy1OTP" target="_blank" rel="noopener noreferrer">
+                  <span data-i18n="welcomeDockerDocs">Deployment docs</span>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                  </svg>
+                </a>
+              </div>
+            </div>
+          </div>
+
+          <!-- STEP 2 PANEL -->
+          <div id="panel-step-2" class="workspace-body" hidden>
+            <div class="step-heading-block">
+              <h1 data-i18n="welcomeS2Heading">Add your OTP sources</h1>
+              <p data-i18n="welcomeS2Lead">Configuring in the browser dashboard or desktop client is identical and takes effect immediately in RAM.</p>
+            </div>
+
+            <div class="source-grid">
+              <div class="source-card">
+                <div class="source-head">
+                  <span class="source-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="2" y="4" width="20" height="16" rx="2" /><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                    </svg>
+                  </span>
+                  <h2 data-i18n="welcomeSrcEmailTitle">Direct Email Listeners</h2>
+                </div>
+                <p data-i18n="welcomeSrcEmailDesc">Supports Gmail, Outlook, iCloud, QQ, NetEase, and custom IMAP servers in read-only mode without altering unread flags.</p>
+                <div class="source-path-hint">
+                  <span data-i18n="welcomeSrcEmailPathLabel">Path: </span>
+                  <strong data-i18n="welcomeSrcEmailPathEntry">Email Listeners → Add Mailbox</strong>
+                </div>
+              </div>
+
+              <div class="source-card">
+                <div class="source-head">
+                  <span class="source-icon sms" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="5" y="2" width="14" height="20" rx="2" /><path d="M12 18h.01" />
+                    </svg>
+                  </span>
+                  <h2 data-i18n="welcomeSrcSmsTitle">Phone SMS Relay</h2>
+                </div>
+                <p data-i18n="welcomeSrcSmsDesc">Pair the native Android app via QR code (also pushes email OTPs back to phone clipboard), or use Apple Shortcuts on iPhone with zero apps.</p>
+                <div class="source-path-hint">
+                  <span data-i18n="welcomeSrcSmsPathLabel">Path: </span>
+                  <strong data-i18n="welcomeSrcSmsPathEntry">Phone Pairing</strong>
+                </div>
+              </div>
+            </div>
+
+            <div class="step2-action-strip">
+              <div id="s2-strip-copy" class="step2-action-copy"></div>
+              <div id="s2-strip-actions" class="step2-action-btns"></div>
+            </div>
+          </div>
+
+          <!-- STEP 3 PANEL -->
+          <div id="panel-step-3" class="workspace-body" hidden>
+            <div class="step-heading-block">
+              <h1 data-i18n="welcomeS3Heading">Pin the icon &amp; autofill anywhere</h1>
+              <p data-i18n="welcomeS3Lead">Stays completely invisible while you browse; pinning Fy1OTP lets you check live status and unread codes at a glance.</p>
+            </div>
+
+            <div class="pin-guide-card">
+              <div class="pin-copy">
+                <div class="pin-title-row">
+                  <h2 data-i18n="welcomePinTitle">Pin to browser toolbar</h2>
+                  <span id="pin-state-pill" class="pill info" data-i18n="welcomePinPillPending">Recommended</span>
+                </div>
+                <p class="pin-desc">
+                  <span data-i18n="welcomePinDescPrefix">Click the puzzle icon in your browser toolbar, find </span>
+                  <strong translate="no">Fy1OTP</strong>
+                  <span id="pin-desc-suffix" data-i18n="welcomePinDescSuffix">, and click the pin icon. This step checks off automatically once pinned.</span>
+                </p>
+              </div>
+
+              <div class="pin-diagram" aria-hidden="true">
+                <div class="pin-diag-bar">
+                  <span class="pin-diag-slot" id="pin-diag-toolbar-icon" hidden>
+                    <img src="icons/icon48.png" alt="" width="15" height="15" />
+                  </span>
+                  <span class="pin-diag-slot active-puzzle">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M19.439 7.85c-.049.322.059.648.289.878l1.568 1.568c.47.47.706 1.087.706 1.704s-.235 1.233-.706 1.704l-1.611 1.611a.98.98 0 0 1-.837.276c-.47-.07-.802-.48-.968-.925a2.501 2.501 0 1 0-3.214 3.214c.446.166.855.497.925.968a.979.979 0 0 1-.276.837l-1.61 1.61a2.404 2.404 0 0 1-1.705.707 2.402 2.402 0 0 1-1.704-.706l-1.568-1.568a1.026 1.026 0 0 0-.877-.29c-.493.074-.84.504-1.02.968a2.5 2.5 0 1 1-3.237-3.237c.464-.18.894-.527.967-1.02a1.026 1.026 0 0 0-.289-.877l-1.568-1.568A2.402 2.402 0 0 1 1.998 12c0-.617.236-1.234.706-1.704L4.23 8.77c.24-.24.581-.353.917-.303.515.077.877.528 1.073 1.01a2.5 2.5 0 1 0 3.259-3.259c-.482-.196-.933-.558-1.01-1.073-.05-.336.062-.676.303-.917l1.525-1.525A2.402 2.402 0 0 1 12 1.998c.617 0 1.234.236 1.704.706l1.568 1.568c.23.23.556.338.877.29.493-.074.84-.504 1.02-.968a2.5 2.5 0 1 1 3.237 3.237c-.464.18-.894.527-.967 1.02Z" />
+                    </svg>
+                  </span>
+                </div>
+                <div class="pin-diag-row">
+                  <span class="pin-diag-item">
+                    <img src="icons/icon48.png" alt="" width="16" height="16" />
+                    <span translate="no">Fy1OTP</span>
+                  </span>
+                  <span id="pin-diag-btn" class="pin-diag-pinbtn">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 17v5" /><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
+                    </svg>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div class="usage-grid">
+              <div class="usage-tile">
+                <strong data-i18n="welcomeU1Title">Focus &amp; fill in one click</strong>
+                <span data-i18n="welcomeU1Desc">Focus any verification input to open the inline dropdown (or switch to zero-confirm auto-fill from the popup).</span>
+              </div>
+              <div class="usage-tile">
+                <strong data-i18n="welcomeU2Title">Shortcut &amp; context menu fallback</strong>
+                <span>
+                  <span data-i18n="welcomeU2DescPrefix">On custom inputs, click the field and press </span>
+                  <kbd class="kbd" translate="no">Alt+Shift+O</kbd>
+                  <span data-i18n="welcomeU2DescSuffix">, or right-click → "Fill latest Fy1OTP code".</span>
+                </span>
+              </div>
+            </div>
+
+            <div class="legend-row">
+              <span class="legend-title" data-i18n="welcomeLegendTitle">Status dot:</span>
+              <span class="legend-item"><span class="legend-dot online" aria-hidden="true"></span><span data-i18n="welcomeLegendOnline">Blue · Connected</span></span>
+              <span class="legend-item"><span class="legend-dot unread" aria-hidden="true"></span><span data-i18n="welcomeLegendUnread">Orange · Active codes</span></span>
+              <span class="legend-item"><span class="legend-dot offline" aria-hidden="true"></span><span data-i18n="welcomeLegendOffline">Red · Disconnected</span></span>
+            </div>
+          </div>
+
+          <footer class="workspace-footer">
+            <div class="footer-left">
+              <button id="btn-prev" type="button" class="btn" hidden data-i18n="welcomeBtnPrev">← Back</button>
+              <span id="footer-reopen-hint" class="footer-note" data-i18n="welcomeFooterReopen">Reopen this guide anytime in extension settings</span>
+            </div>
+            <div class="footer-right">
+              <button id="btn-next" type="button" class="btn btn-primary" data-i18n="welcomeBtnNext">Next step →</button>
+            </div>
+          </footer>
+        </section>
+      </div>
+    </main>
+
+    <script type="module" src="welcome.js"></script>
+  </body>
+</html>

@@ -30,6 +30,7 @@ import { OTPOverlay } from './overlay';
 interface LocalContentState {
   connectionState: ConnectionState;
   lastError: string;
+  showInstallPrompt: boolean;
   autofillMode: AutofillMode;
   autoSubmit: boolean;
   triggerPosition: TriggerPosition;
@@ -43,6 +44,7 @@ interface LocalContentState {
 let state: LocalContentState = {
   connectionState: 'disconnected',
   lastError: '',
+  showInstallPrompt: false,
   autofillMode: 'dropdown',
   autoSubmit: false,
   triggerPosition: 'auto',
@@ -98,6 +100,13 @@ const overlay = new OTPOverlay({
   onOpenOptions: () => {
     try {
       chrome.runtime.sendMessage({ type: 'CONTENT_OPEN_OPTIONS' } satisfies ContentToSWMessage);
+    } catch {
+      // ignore if extension context invalidated
+    }
+  },
+  onOpenWelcome: () => {
+    try {
+      chrome.runtime.sendMessage({ type: 'CONTENT_OPEN_WELCOME' } satisfies ContentToSWMessage);
     } catch {
       // ignore if extension context invalidated
     }
@@ -214,6 +223,7 @@ function syncOverlay(openDropdown?: boolean): void {
   overlay.update({
     connectionState: state.connectionState,
     lastError: state.lastError,
+    showInstallPrompt: state.showInstallPrompt,
     candidates: liveCandidates,
     target: activeTarget,
     triggerPosition: state.triggerPosition,
@@ -242,6 +252,7 @@ function applyStateUpdate(next: Omit<ContentStateResponse, 'ok'>): void {
   state = {
     connectionState: next.connectionState,
     lastError: next.lastError,
+    showInstallPrompt: Boolean(next.showInstallPrompt),
     autofillMode: next.autofillMode,
     autoSubmit: next.autoSubmit,
     triggerPosition: next.triggerPosition || 'auto',

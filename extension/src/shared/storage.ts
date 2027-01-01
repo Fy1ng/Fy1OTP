@@ -1,13 +1,17 @@
 import { parseAndValidateServerUrl } from './domain';
 import { normalizeLanguagePref } from './i18n';
+import { inferLegacyAlreadyConnected } from './onboarding';
 import {
+  DEFAULT_ONBOARDING_STATE,
   DEFAULT_SETTINGS,
   type AutofillMode,
   type ExtensionSettings,
+  type OnboardingState,
   type TriggerPosition,
 } from './types';
 
 const SETTINGS_KEY = 'fy1otp_settings_v1';
+const ONBOARDING_KEY = 'fy1otp_onboarding_v1';
 const SESSION_SECRET_KEY = 'fy1otp_session_secret_v1';
 
 interface OriginBoundSecret {
@@ -144,6 +148,53 @@ export async function saveSettingsWithSecretHygiene(
   await chrome.storage.local.set({ [SETTINGS_KEY]: sanitized });
 
   return { settings: sanitized, originChanged };
+}
+
+export async function loadOnboardingState(): Promise<OnboardingState> {
+  const res = await chrome.storage.local.get([ONBOARDING_KEY, SETTINGS_KEY]);
+  const raw = res?.[ONBOARDING_KEY] as Partial<OnboardingState> | undefined;
+  if (raw && typeof raw === 'object') {
+    return {
+      hasEverConnected: raw.hasEverConnected === true,
+      welcomeOpened: raw.welcomeOpened === true,
+      step2Done: raw.step2Done === true,
+    };
+  }
+
+  const rawSettings = res?.[SETTINGS_KEY] as Partial<ExtensionSettings> | undefined;
+  if (inferLegacyAlreadyConnected(rawSettings)) {
+    const migrated: OnboardingState = {
+      hasEverConnected: true,
+      welcomeOpened: true,
+      step2Done: false,
+    };
+    await chrome.storage.local.set({ [ONBOARDING_KEY]: migrated });
+    return migrated;
+  }
+
+  return { ...DEFAULT_ONBOARDING_STATE };
+}
+
+export async function updateOnboardingState(
+  patch: Partial<OnboardingState>
+): Promise<OnboardingState> {
+  const cur = await loadOnboardingState();
+  const next: OnboardingState = {
+    hasEverConnected:
+      patch.hasEverConnected !== undefined ? Boolean(patch.hasEverConnected) : cur.hasEverConnected,
+    welcomeOpened:
+      patch.welcomeOpened !== undefined ? Boolean(patch.welcomeOpened) : cur.welcomeOpened,
+    step2Done: patch.step2Done !== undefined ? Boolean(patch.step2Done) : cur.step2Done,
+  };
+  if (
+    next.hasEverConnected === cur.hasEverConnected &&
+    next.welcomeOpened === cur.welcomeOpened &&
+    next.step2Done === cur.step2Done
+  ) {
+    return cur;
+  }
+  await chrome.storage.local.set({ [ONBOARDING_KEY]: next });
+  return next;
 }
 
 function dedupeList(list: string[]): string[] {

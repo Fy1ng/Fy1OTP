@@ -628,5 +628,311 @@
   },
   "lanStatusFilledGrant": {
     "message": "已填入 $1 ($2), 请点击下方按钮完成单机授权连接."
+  },
+  "popupSetupTitle": {
+    "message": "需要先安装并启动 Fy1OTP 客户端"
+  },
+  "popupSetupDesc": {
+    "message": "扩展本身不连接云端, 需配合本机桌面端或自托管服务实时同步短信与邮箱验证码."
+  },
+  "popupSetupDownloadGitcode": {
+    "message": "下载客户端 (GitCode)"
+  },
+  "popupSetupDownloadGithub": {
+    "message": "下载客户端 (GitHub)"
+  },
+  "popupSetupOpenGuide": {
+    "message": "查看上手指引 / 连接已有服务"
+  },
+  "popupSetupFootnote": {
+    "message": "启动客户端后将自动连上."
+  },
+  "popupSetupAltGithub": {
+    "message": "GitHub 备用"
+  },
+  "popupSetupAltGitcode": {
+    "message": "GitCode 备用"
+  },
+  "overlayEmptyInstallTitle": {
+    "message": "尚未安装或连接 Fy1OTP 客户端"
+  },
+  "overlayEmptyInstallSub": {
+    "message": "需要先启动本机桌面端或连接你的自托管服务, 启动后即可在此一键填入验证码."
+  },
+  "overlayInstallGuideBtn": {
+    "message": "下载客户端与指引"
+  },
+  "overlayConnectServerBtn": {
+    "message": "连接已有服务"
+  },
+  "optOpenGuide": {
+    "message": "上手指引"
+  },
+  "optInstallHintText": {
+    "message": "尚未安装本机 Fy1OTP 桌面端?"
+  },
+  "optInstallDownloadGitcode": {
+    "message": "下载客户端 (GitCode)"
+  },
+  "optInstallDownloadGithub": {
+    "message": "下载客户端 (GitHub)"
+  },
+  "optInstallOpenGuide": {
+    "message": "查看上手指引"
+  },
+  "welcomePageTitle": {
+    "message": "欢迎使用 Fy1OTP · 浏览器扩展上手指引"
+  },
+  "welcomeRailSub": {
+    "message": "首次安装引导"
+  },
+  "welcomeProgressLabel": {
+    "message": "完成进度"
+  },
+  "welcomeNavTitle1": {
+    "message": "连接 Fy1OTP 服务"
+  },
+  "welcomeNavDesc1": {
+    "message": "安装桌面端或接入局域网服务"
+  },
+  "welcomeNavTitle2": {
+    "message": "接入验证码来源"
+  },
+  "welcomeNavDesc2": {
+    "message": "添加邮箱监听或配对手机短信"
+  },
+  "welcomeNavTitle3": {
+    "message": "固定图标与填充"
+  },
+  "welcomeNavDesc3": {
+    "message": "固定到工具栏并开始使用"
+  },
+  "welcomeRailStatusDisc": {
+    "message": "等待本机服务"
+  },
+  "welcomeRailStatusConn": {
+    "message": "正在检测服务…"
+  },
+  "welcomeRailStatusOk": {
+    "message": "已自动连接"
+  },
+  "welcomeRailStatusOkVer": {
+    "message": "已自动连接 ($1)"
+  },
+  "welcomeRailStatusAuth": {
+    "message": "需要访问密钥"
+  },
+  "welcomeRailStatusPerm": {
+    "message": "需授权远程地址"
+  },
+  "welcomeRailPrivacy": {
+    "message": "纯本地内存流转, 零云端中转, 验证码不落盘."
+  },
+  "welcomeStepEyebrow": {
+    "message": "步骤 $1 / 3"
+  },
+  "welcomeHeaderOptions": {
+    "message": "扩展设置"
+  },
+  "welcomeS1Heading": {
+    "message": "安装并连接 Fy1OTP 客户端"
+  },
+  "welcomeS1Lead": {
+    "message": "扩展本身不经过任何云端服务器, 需要配合本机桌面端或你的自托管服务实时同步短信与邮箱验证码."
+  },
+  "welcomeLiveDiscTitle": {
+    "message": "尚未检测到本机服务"
+  },
+  "welcomeLiveDiscDesc": {
+    "message": "下载并启动客户端后, 这里会自动变成绿色已连接状态, 无需手动配置."
+  },
+  "welcomeLiveConnTitle": {
+    "message": "正在检测本机 Fy1OTP 服务…"
+  },
+  "welcomeLiveConnDesc": {
+    "message": "正在连接 $1, 如果刚启动客户端请稍候片刻."
+  },
+  "welcomeLiveOkTitle": {
+    "message": "已自动连接到 Fy1OTP 服务"
+  },
+  "welcomeLiveOkDesc": {
+    "message": "实时通道已就绪, 第 1 步已完成, 可以继续配置验证码来源或直接开始使用."
+  },
+  "welcomeLiveAuthTitle": {
+    "message": "已发现服务, 需要会话访问密钥"
+  },
+  "welcomeLiveAuthDesc": {
+    "message": "服务端已开启密钥保护, 请先在弹窗或扩展设置中输入本次会话密钥."
+  },
+  "welcomeLivePermTitle": {
+    "message": "尚未授权远程服务地址"
+  },
+  "welcomeLivePermDesc": {
+    "message": "请前往扩展设置授予该远程地址的网络访问权限."
+  },
+  "welcomeBtnRetry": {
+    "message": "重新检测"
+  },
+  "welcomeBtnChecking": {
+    "message": "检测中…"
+  },
+  "welcomeBtnUnlock": {
+    "message": "前往解锁"
+  },
+  "welcomeBtnGrant": {
+    "message": "前往授权"
+  },
+  "welcomeBtnOpenDash": {
+    "message": "打开管理面板"
+  },
+  "welcomeTabDesktop": {
+    "message": "本机桌面端 (推荐)"
+  },
+  "welcomeTabRemote": {
+    "message": "已有局域网 / Docker 服务"
+  },
+  "welcomeDeployDesktopPrefix": {
+    "message": "适合个人电脑开箱即用. 启动后常驻系统托盘, 默认监听本机 "
+  },
+  "welcomeDeployDesktopSuffix": {
+    "message": ", 扩展几秒内自动连上."
+  },
+  "welcomeTagAndroid": {
+    "message": "含 Android 客户端"
+  },
+  "welcomeDlPrimaryGitcode": {
+    "message": "从 GitCode 下载客户端"
+  },
+  "welcomeDlAltGithub": {
+    "message": "GitHub 备用"
+  },
+  "welcomeDlPrimaryGithub": {
+    "message": "从 GitHub 下载客户端"
+  },
+  "welcomeDlAltGitcode": {
+    "message": "GitCode 备用"
+  },
+  "welcomeDeployRemotePrefix": {
+    "message": "已在 NAS 或 Linux 服务器部署了无头服务? 无需再安装桌面端, 直接前往扩展设置一键扫描局域网, 或填写内网 IP / "
+  },
+  "welcomeDeployRemoteSuffix": {
+    "message": " 远程域名与访问密钥."
+  },
+  "welcomeOpenLanBtn": {
+    "message": "去扩展设置扫描 / 连接服务"
+  },
+  "welcomeDockerDocs": {
+    "message": "查看部署文档"
+  },
+  "welcomeS2Heading": {
+    "message": "接入你的验证码来源"
+  },
+  "welcomeS2Lead": {
+    "message": "在浏览器管理面板或桌面客户端中配置完全等价, 修改实时生效, 验证码仅在内存流转."
+  },
+  "welcomeSrcEmailTitle": {
+    "message": "邮箱直连监听"
+  },
+  "welcomeSrcEmailDesc": {
+    "message": "支持 QQ、网易、Gmail、Outlook、iCloud、企业邮及任意高校 / 自建 IMAP 邮箱. 全程只读拉取, 不改变原始邮件未读状态."
+  },
+  "welcomeSrcEmailPathLabel": {
+    "message": "入口: "
+  },
+  "welcomeSrcEmailPathEntry": {
+    "message": "「邮箱监听 → 添加邮箱」"
+  },
+  "welcomeSrcSmsTitle": {
+    "message": "手机短信实时接力"
+  },
+  "welcomeSrcSmsDesc": {
+    "message": "Android 安装客户端扫码配对 (同时支持把邮箱验证码反向推回手机剪贴板); iPhone 无需装 App, 用系统「快捷指令」本地推送."
+  },
+  "welcomeSrcSmsPathLabel": {
+    "message": "入口: "
+  },
+  "welcomeSrcSmsPathEntry": {
+    "message": "「手机配对」"
+  },
+  "welcomeS2StripConnectedLead": {
+    "message": "服务已在线"
+  },
+  "welcomeS2StripConnectedTail": {
+    "message": ", 浏览器管理面板与桌面客户端配置完全等价."
+  },
+  "welcomeS2StripOffline": {
+    "message": "启动服务后, 在浏览器管理面板或桌面客户端中均可完成配置 (两者完全等价)."
+  },
+  "welcomeBtnBackStep1": {
+    "message": "回到第 1 步下载"
+  },
+  "welcomeS3Heading": {
+    "message": "固定扩展图标, 在网页里一键填入"
+  },
+  "welcomeS3Lead": {
+    "message": "平时完全静默不打扰; 把 Fy1OTP 固定在工具栏后, 可随时一眼掌握连接状态与待用验证码."
+  },
+  "welcomePinTitle": {
+    "message": "固定到浏览器工具栏"
+  },
+  "welcomePinPillPending": {
+    "message": "建议操作"
+  },
+  "welcomePinPillDone": {
+    "message": "已固定到工具栏"
+  },
+  "welcomePinDescPrefix": {
+    "message": "点击浏览器右上角的拼图图标, 在列表中找到 "
+  },
+  "welcomePinDescSuffix": {
+    "message": " 并点亮右侧图钉. 固定后这里会自动标记完成."
+  },
+  "welcomePinDescStaticSuffix": {
+    "message": " 并固定到工具栏, 方便随时查看连接状态与验证码."
+  },
+  "welcomeU1Title": {
+    "message": "聚焦即弹, 点选或回车填入"
+  },
+  "welcomeU1Desc": {
+    "message": "在登录页点击验证码框即出现轻量候选下拉, 默认安全下拉确认, 也可在弹窗切换「零确认自动填入」."
+  },
+  "welcomeU2Title": {
+    "message": "快捷键与右键兜底"
+  },
+  "welcomeU2DescPrefix": {
+    "message": "遇到特殊自绘验证码框, 点进输入框后按 "
+  },
+  "welcomeU2DescSuffix": {
+    "message": ", 或右键选「填入最新 Fy1OTP 验证码」."
+  },
+  "welcomeLegendTitle": {
+    "message": "图标灯色:"
+  },
+  "welcomeLegendOnline": {
+    "message": "蓝点 · 已连接"
+  },
+  "welcomeLegendUnread": {
+    "message": "橙点 · 有待用验证码"
+  },
+  "welcomeLegendOffline": {
+    "message": "红点 · 未连接服务"
+  },
+  "welcomeBtnPrev": {
+    "message": "← 上一步"
+  },
+  "welcomeBtnNext": {
+    "message": "下一步 →"
+  },
+  "welcomeBtnSkipNext": {
+    "message": "稍后处理, 看下一步 →"
+  },
+  "welcomeBtnFinishConnected": {
+    "message": "完成并打开管理面板"
+  },
+  "welcomeBtnFinishOffline": {
+    "message": "完成并关闭指引"
+  },
+  "welcomeFooterReopen": {
+    "message": "随时可在扩展设置中重看此指引"
   }
 }

@@ -11,12 +11,14 @@ export interface OverlayCallbacks {
   onMarkCandidateRead?: (otpId: string) => void;
   onMarkAllRead?: (otpIds: string[]) => void;
   onOpenOptions: () => void;
+  onOpenWelcome?: () => void;
   onDismiss: () => void;
 }
 
 export interface OverlayRenderState {
   connectionState: ConnectionState;
   lastError: string;
+  showInstallPrompt?: boolean;
   candidates: DesensitizedCandidate[];
   target: OTPTarget | null;
   dropdownOpen: boolean;
@@ -333,6 +335,43 @@ const SHADOW_CSS = `
   color: var(--ink-faint);
   font-size: 12px;
   line-height: 1.55;
+}
+.empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.empty-btn {
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition: background-color 120ms, border-color 120ms;
+}
+.empty-btn:hover {
+  background: var(--surface-hover);
+}
+.empty-btn:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+.empty-btn-primary {
+  background: #121620;
+  border-color: #121620;
+  color: #ffffff;
+  font-weight: 600;
+}
+.empty-btn-primary:hover {
+  background: #1e2536;
+  border-color: #1e2536;
 }
 
 .dropdown-footer {
@@ -958,6 +997,7 @@ export class OTPOverlay {
   private state: OverlayRenderState = {
     connectionState: 'disconnected',
     lastError: '',
+    showInstallPrompt: false,
     candidates: [],
     target: null,
     dropdownOpen: false,
@@ -1341,6 +1381,9 @@ export class OTPOverlay {
       } else if (this.state.connectionState === 'permission_required') {
         title.textContent = t('overlayEmptyPermTitle');
         sub.textContent = t('overlayEmptyPermSub');
+      } else if (this.state.connectionState !== 'connected' && this.state.showInstallPrompt) {
+        title.textContent = t('overlayEmptyInstallTitle');
+        sub.textContent = t('overlayEmptyInstallSub');
       } else if (this.state.connectionState !== 'connected') {
         title.textContent = t('overlayEmptyOfflineTitle');
         sub.textContent = t('overlayEmptyOfflineSub');
@@ -1349,6 +1392,41 @@ export class OTPOverlay {
         sub.textContent = t('overlayEmptyConnectedSub');
       }
       empty.append(title, sub);
+
+      if (this.state.connectionState !== 'connected' && this.state.showInstallPrompt) {
+        const actions = document.createElement('div');
+        actions.className = 'empty-actions';
+
+        const guideBtn = document.createElement('button');
+        guideBtn.type = 'button';
+        guideBtn.className = 'empty-btn empty-btn-primary';
+        guideBtn.textContent = t('overlayInstallGuideBtn');
+        guideBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (this.callbacks.onOpenWelcome) {
+            this.callbacks.onOpenWelcome();
+          } else {
+            this.callbacks.onOpenOptions();
+          }
+          this.callbacks.onDismiss();
+        });
+
+        const settingsBtn = document.createElement('button');
+        settingsBtn.type = 'button';
+        settingsBtn.className = 'empty-btn';
+        settingsBtn.textContent = t('overlayConnectServerBtn');
+        settingsBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.callbacks.onOpenOptions();
+          this.callbacks.onDismiss();
+        });
+
+        actions.append(guideBtn, settingsBtn);
+        empty.appendChild(actions);
+      }
+
       this.dropdownEl.appendChild(empty);
     }
 

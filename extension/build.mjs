@@ -49,6 +49,13 @@ await Promise.all([
     outfile: path.join(distChromium, 'options.js'),
     format: 'esm',
   }),
+  // First-install Onboarding Welcome UI
+  esbuild.build({
+    ...common,
+    entryPoints: [path.join(root, 'src/welcome/welcome.ts')],
+    outfile: path.join(distChromium, 'welcome.js'),
+    format: 'esm',
+  }),
   // Trusted Offscreen Document (Chromium-only MV3 background clipboard writer)
   esbuild.build({
     ...common,
@@ -64,6 +71,8 @@ const sharedStaticFiles = [
   ['src/popup/popup.css', 'popup.css'],
   ['src/options/options.html', 'options.html'],
   ['src/options/options.css', 'options.css'],
+  ['src/welcome/welcome.html', 'welcome.html'],
+  ['src/welcome/welcome.css', 'welcome.css'],
 ];
 
 for (const [srcRel, dstName] of sharedStaticFiles) {
@@ -71,7 +80,7 @@ for (const [srcRel, dstName] of sharedStaticFiles) {
   fs.copyFileSync(path.join(root, srcRel), path.join(distFirefox, dstName));
 }
 
-const sharedBundles = ['background.js', 'content.js', 'popup.js', 'options.js'];
+const sharedBundles = ['background.js', 'content.js', 'popup.js', 'options.js', 'welcome.js'];
 for (const bundleName of sharedBundles) {
   fs.copyFileSync(path.join(distChromium, bundleName), path.join(distFirefox, bundleName));
 }

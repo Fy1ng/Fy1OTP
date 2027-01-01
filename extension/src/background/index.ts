@@ -8,10 +8,16 @@ import {
 } from '../shared/domain';
 import { setActiveLanguage, t } from '../shared/i18n';
 import {
+  shouldOpenWelcomeOnInstall,
+  shouldShowClientInstallPrompt,
+} from '../shared/onboarding';
+import {
   hardenSessionStorageAccess,
+  loadOnboardingState,
   loadSessionSecret,
   loadSettings,
   saveSettingsWithSecretHygiene,
+  updateOnboardingState,
 } from '../shared/storage';
 import { markOtpsReadBatch, normalizeMarkReadIds, type SingleMarkReadResult } from '../shared/mark-read';
 import {
@@ -31,6 +37,7 @@ import type {
   ExtensionSettings,
   MarkReadBatchResponse,
   OTPEntry,
+  OnboardingState,
   PopupStateResponse,
   SWToContentMessage,
   StatusSnapshot,
@@ -42,12 +49,15 @@ import { Fy1WSClient } from './ws-client';
 const KEEPALIVE_ALARM = 'fy1otp-sw-keepalive';
 const CONTEXT_MENU_FILL_ID = 'fy1otp-fill-focused';
 const OFFSCREEN_PATH = 'offscreen.html';
+const WELCOME_PATH = 'welcome.html';
 
 const syncState = new OTPSyncState();
 const autoCopiedOtpIds = new Set<string>();
 let cachedSettings: ExtensionSettings | null = null;
+let cachedOnboarding: OnboardingState | null = null;
 let restSnapshotAbort: AbortController | null = null;
 let settingsWriteQueue: Promise<unknown> = Promise.resolve();
+let onboardingWriteQueue: Promise<unknown> = Promise.resolve();
 let creatingOffscreen: Promise<void> | null = null;
 
 function enqueueSettingsWrite<T>(fn: () => Promise<T>): Promise<T> {
@@ -57,6 +67,56 @@ function enqueueSettingsWrite<T>(fn: () => Promise<T>): Promise<T> {
     () => undefined
   );
   return run;
+}
+
+function enqueueOnboardingWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const run = onboardingWriteQueue.then(fn, fn);
+  onboardingWriteQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+async function getOnboardingCached(): Promise<OnboardingState> {
+  if (!cachedOnboarding) {
+    cachedOnboarding = await loadOnboardingState();
+  }
+  return cachedOnboarding;
+}
+
+async function patchOnboarding(patch: Partial<OnboardingState>): Promise<OnboardingState> {
+  return enqueueOnboardingWrite(async () => {
+    const next = await updateOnboardingState(patch);
+    cachedOnboarding = next;
+    return next;
+  });
+}
+
+async function markEverConnectedAndBroadcast(): Promise<void> {
+  const cur = await getOnboardingCached();
+  if (cur.hasEverConnected) return;
+  await patchOnboarding({ hasEverConnected: true });
+  await pushUpdatesToTrackedFrames();
+  notifyOpenPopups();
+}
+
+async function openOrFocusWelcomeTab(): Promise<void> {
+  const welcomeUrl = chrome.runtime.getURL(WELCOME_PATH);
+  try {
+    const existing = await chrome.tabs.query({ url: welcomeUrl });
+    const target = existing[0];
+    if (target?.id !== undefined) {
+      await chrome.tabs.update(target.id, { active: true });
+      if (target.windowId !== undefined && chrome.windows?.update) {
+        await chrome.windows.update(target.windowId, { focused: true }).catch(() => undefined);
+      }
+      return;
+    }
+  } catch {
+    // Fall back to opening a fresh tab
+  }
+  await chrome.tabs.create({ url: welcomeUrl });
 }
 let offscreenIdleTimer: ReturnType<typeof setTimeout> | null = null;
 let offscreenOpQueue: Promise<void> = Promise.resolve();
@@ -330,6 +390,7 @@ const wsClient = new Fy1WSClient({
     notifyOpenPopups();
   },
   onConnected: () => {
+    void markEverConnectedAndBroadcast();
     void syncBrowserPresence(true);
   },
   onHeartbeat: () => {
@@ -377,6 +438,7 @@ const wsClient = new Fy1WSClient({
 async function initServiceWorker(): Promise<void> {
   await hardenSessionStorageAccess();
   cachedSettings = await loadSettings();
+  cachedOnboarding = await loadOnboardingState();
   setActiveLanguage(cachedSettings.language);
   ensureKeepaliveAlarm();
   ensureContextMenus();
@@ -396,8 +458,15 @@ function ensureKeepaliveAlarm(): void {
   }
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  void initServiceWorker();
+chrome.runtime.onInstalled.addListener((details) => {
+  void (async () => {
+    await initServiceWorker();
+    const onboarding = await getOnboardingCached();
+    if (shouldOpenWelcomeOnInstall(details, onboarding.welcomeOpened)) {
+      await patchOnboarding({ welcomeOpened: true });
+      await openOrFocusWelcomeTab();
+    }
+  })();
 });
 
 chrome.runtime.onStartup.addListener(() => {
@@ -576,9 +645,15 @@ function isTrustedOptionsOrPopup(sender: chrome.runtime.MessageSender): boolean 
 function buildDesensitizedForFrame(
   frame: TrackedFrame,
   settings: ExtensionSettings,
+  onboarding: OnboardingState,
   tabIsActive: boolean
 ): ContentStateResponse {
   const siteDisabled = isHostDisabled(frame.host, settings.disabledHosts);
+  const showInstallPrompt = shouldShowClientInstallPrompt({
+    connectionState: wsClient.state,
+    hasEverConnected: onboarding.hasEverConnected,
+    serverUrl: settings.serverUrl,
+  });
   const unused = syncState.getActiveUnused();
   const scored = unused.map((entry) => ({
     entry,
@@ -612,6 +687,7 @@ function buildDesensitizedForFrame(
     language: settings.language,
     connectionState: wsClient.state,
     lastError: wsClient.error,
+    showInstallPrompt,
     autofillMode: settings.autofillMode,
     autoSubmit: settings.autoSubmit,
     triggerPosition: settings.triggerPosition,
@@ -626,6 +702,7 @@ function buildDesensitizedForFrame(
 async function pushUpdatesToTrackedFrames(): Promise<void> {
   if (trackedFrames.size === 0) return;
   const settings = await getSettingsCached();
+  const onboarding = await getOnboardingCached();
   let activeTabIds = new Set<number>();
   try {
     const activeTabs = await chrome.tabs.query({ active: true });
@@ -635,12 +712,13 @@ async function pushUpdatesToTrackedFrames(): Promise<void> {
   }
 
   for (const [key, frame] of Array.from(trackedFrames.entries())) {
-    const payload = buildDesensitizedForFrame(frame, settings, activeTabIds.has(frame.tabId));
+    const payload = buildDesensitizedForFrame(frame, settings, onboarding, activeTabIds.has(frame.tabId));
     const msg: SWToContentMessage = {
       type: 'SW_STATE_UPDATE',
       language: payload.language,
       connectionState: payload.connectionState,
       lastError: payload.lastError,
+      showInstallPrompt: payload.showInstallPrompt,
       autofillMode: payload.autofillMode,
       autoSubmit: payload.autoSubmit,
       triggerPosition: payload.triggerPosition,
@@ -967,6 +1045,7 @@ async function handleTestConnection(
     }
 
     const versionLabel = (health.version || '').trim();
+    void markEverConnectedAndBroadcast();
     return {
       ok: true,
       authRequired,
@@ -989,6 +1068,7 @@ async function handleTestConnection(
 
 async function buildPopupState(tabOrigin?: string): Promise<PopupStateResponse> {
   const settings = await getSettingsCached();
+  const onboarding = await getOnboardingCached();
   const parsedServer = parseAndValidateServerUrl(settings.serverUrl);
   const sessionSecret = parsedServer.ok ? await loadSessionSecret(parsedServer.origin) : '';
   wsClient.ensureConnected();
@@ -1040,8 +1120,10 @@ async function buildPopupState(tabOrigin?: string): Promise<PopupStateResponse> 
     connectionState: wsClient.state,
     lastError: wsClient.error,
     serverUrl: settings.serverUrl,
+    serverVersion: wsClient.version,
     authRequired: wsClient.isAuthRequired,
     hasSessionSecret: sessionSecret.length > 0,
+    hasEverConnected: onboarding.hasEverConnected,
     activeCount: enriched.length,
     lastSeq: syncState.seq,
   };
@@ -1049,6 +1131,7 @@ async function buildPopupState(tabOrigin?: string): Promise<PopupStateResponse> 
   return {
     status,
     settings,
+    onboarding,
     otps: enriched,
     activeTabHost,
     activeTabOrigin,
@@ -1065,10 +1148,16 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
         rawMsg.type === 'CONTENT_CLAIM_OTP' ||
         rawMsg.type === 'CONTENT_MARK_READ' ||
         rawMsg.type === 'CONTENT_MARK_ALL_READ' ||
-        rawMsg.type === 'CONTENT_OPEN_OPTIONS'
+        rawMsg.type === 'CONTENT_OPEN_OPTIONS' ||
+        rawMsg.type === 'CONTENT_OPEN_WELCOME'
       ) {
         if (rawMsg.type === 'CONTENT_OPEN_OPTIONS') {
           await chrome.runtime.openOptionsPage();
+          sendResponse({ ok: true });
+          return;
+        }
+        if (rawMsg.type === 'CONTENT_OPEN_WELCOME') {
+          await openOrFocusWelcomeTab();
           sendResponse({ ok: true });
           return;
         }
@@ -1092,8 +1181,9 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
             await fetchRestSnapshotIfDisconnected(true);
           }
           const settings = await getSettingsCached();
+          const onboarding = await getOnboardingCached();
           const tabIsActive = Boolean(sender.tab?.active);
-          sendResponse(buildDesensitizedForFrame(frame, settings, tabIsActive));
+          sendResponse(buildDesensitizedForFrame(frame, settings, onboarding, tabIsActive));
           return;
         }
 
@@ -1225,6 +1315,17 @@ chrome.runtime.onMessage.addListener((rawMsg: ContentToSWMessage | TrustedUIToSW
         case 'UI_RECONNECT': {
           wsClient.reconnectNow();
           sendResponse({ ok: true });
+          return;
+        }
+        case 'UI_OPEN_WELCOME': {
+          await openOrFocusWelcomeTab();
+          sendResponse({ ok: true });
+          return;
+        }
+        case 'UI_SET_ONBOARDING_STEP2_DONE': {
+          const next = await patchOnboarding({ step2Done: Boolean(rawMsg.done) });
+          notifyOpenPopups();
+          sendResponse({ ok: true, onboarding: next });
           return;
         }
       }

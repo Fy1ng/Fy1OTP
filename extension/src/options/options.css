@@ -76,8 +76,18 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .subtitle { margin: 3px 0 0; font-size: 13px; color: var(--ink-muted); line-height: 1.55; }
 
 .lang-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-shrink: 0;
   padding-top: 2px;
+}
+.btn-guide {
+  height: 32px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
 }
 .lang-select {
   height: 32px;
@@ -240,6 +250,45 @@ h2 {
 .test-result { font-size: 12.5px; }
 .test-result.ok { color: var(--success); font-weight: 600; }
 .test-result.err { color: var(--danger); font-weight: 600; }
+
+.install-hint-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--accent-border);
+  background: #f0f9ff;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+.install-hint-strip[hidden] { display: none; }
+.install-hint-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.hint-sep { color: var(--border-strong); }
+.text-link,
+.link-btn {
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+.text-link:hover,
+.link-btn:hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 
 .divider {
   border: none;
